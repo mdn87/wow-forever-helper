@@ -157,14 +157,17 @@ class DiscussionNotebook(JournalDialog):
         self.source = ({'provider': self.session_key[0], 'session_id': self.session_key[1]}
                        if self.session_key else None)
         self.attempted = False
-        destination = self.view.session_title if self.session_key else 'No conversation selected; saving is available offline'
+        can_auto = bool(getattr(self.view, 'play_mode', False) and getattr(self.view, 'active_provider', None))
+        destination = (self.view.session_title if self.session_key
+                       else f"Play Ask ({self.view.active_provider.title()})" if can_auto
+                       else 'No conversation selected; saving is available offline')
         model_summary = self.view.model_summary.get() if self.session_key and hasattr(self.view, 'model_summary') else ''
         replace_text(self.overview, packet_overview(packet, destination=destination, model_summary=model_summary))
         replace_text(self.preview, 'DESTINATION\n' + destination + '\n\n' + packet_preview(packet))
         self.review_book.select(0)
         self.book.select(self.review_tab)
         self.save_button.configure(state='normal')
-        self.send_button.configure(state='normal' if self.session_key else 'disabled')
+        self.send_button.configure(state='normal' if (self.session_key or can_auto) else 'disabled')
         self.notice.set('Review the Overview or Full payload. Send uses the selected conversation and preserves its draft.')
         self.changed()
 
@@ -188,7 +191,8 @@ class DiscussionNotebook(JournalDialog):
     def send(self):
         if not self.valid_review() or self.attempted:
             return
-        if self.view.selection_key != self.session_key or not self.session_key:
+        can_auto = bool(getattr(self.view, 'play_mode', False) and getattr(self.view, 'active_provider', None))
+        if self.view.selection_key != self.session_key or (not self.session_key and not can_auto):
             self.notice.set('The selected conversation changed. Prepare a fresh review first.')
             return
         if self.view.send_prepared(self.packet, self.session_key, self.request_id):

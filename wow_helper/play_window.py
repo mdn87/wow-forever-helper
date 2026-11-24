@@ -463,10 +463,10 @@ class PlayChatView(ChatWindow):
         record(self.activity.storage, feature, action)
 
     def send_prepared(self, packet, session_key, request_id):
-        if not self.selected or self.selected.key != session_key:
+        if session_key is not None and (not self.selected or self.selected.key != session_key):
             self.activity_notice.set("The conversation changed. Prepare a new request.")
             return False
-        if self.jobs - {"history", "guides", "active-sessions"}:
+        if self.jobs - BACKGROUND_JOBS:
             self.activity_notice.set("Wait for the current action to finish, then try again.")
             return False
         try:
@@ -476,8 +476,38 @@ class PlayChatView(ChatWindow):
             return False
         return self.send_message(message, request_id=request_id)
 
+    def _image_result(self, result, error):
+        if error:
+            self.activity_notice.set(error)
+            return
+        self.image_name = result
+        if self._screen_dialog is not None and not self._screen_dialog.closed:
+            self._screen_dialog.apply_image(result)
+
+    def show_screen_adviser(self, *, capture_fn=None):
+        self.record_usage("screen", "open")
+        from .play_dialogs import ScreenAdviserDialog
+        if self._screen_dialog is not None and not self._screen_dialog.closed:
+            self._screen_dialog.root.lift()
+            return self._screen_dialog
+        self._screen_dialog = ScreenAdviserDialog(self, capture_fn=capture_fn)
+        return self._screen_dialog
+
+    def show_journal_sheet(self):
+        self.record_usage("journal", "open")
+        from .play_dialogs import JournalSheetDialog
+        if self._journal_sheet is not None and not self._journal_sheet.closed:
+            self._journal_sheet.reload()
+            self._journal_sheet.root.lift()
+            return self._journal_sheet
+        self._journal_sheet = JournalSheetDialog(self)
+        return self._journal_sheet
+
     def show_live_gear(self):
         from .gear_ui import GearDialog
+        if not self.selected and self.active_provider and hasattr(self.service, "create") and not (self.jobs - BACKGROUND_JOBS):
+            # Prepare local managed session stub (starts no CLI, sends nothing) so Review region has a destination.
+            self.start_session(self.active_provider)
         if self._gear_dialog:
             self._gear_dialog.root.lift()
         else:
@@ -572,6 +602,11 @@ class PlayWindow:
         self._gear_links = {}
         self._snapshot_busy = False
         self._pending_snapshot_refresh = True
+        self._last_snapshot_sig = None
+        self._auto_poll_ticks = 0
+        self._install_fn = wtf.install_addon
+        self._roots_fn = wtf.roots
+        self.onboarding_dismissed = bool(state.get("onboarding_dismissed", False))
         self.quests_drawer_open = bool(state.get("quests_drawer_open", False))
         self.quests_popout = None
         self._restore_popout_open = bool(state.get("quests_popout_open", False))
@@ -684,6 +719,55 @@ class PlayWindow:
 
         self.body = tk.Frame(surface, bg=colors.PANEL)
         self.body.pack(fill="both", expand=True)
+
+        # Inline First-run onboarding card (shown automatically when no snapshot exists and not dismissed).
+        self.onboarding_card = tk.Frame(
+            self.body, bg=colors.PANEL, padx=10, pady=8,
+            highlightthickness=1, highlightbackground=colors.ACCENT,
+        )
+        onb_hdr = tk.Frame(self.onboarding_card, bg=colors.PANEL)
+        onb_hdr.pack(fill="x")
+        tk.Label(
+            onb_hdr, text="FIRST-RUN SETUP", bg=colors.PANEL, fg=colors.ACCENT,
+            font=("Segoe UI", 8, "bold"), anchor="w",
+        ).pack(side="left")
+        self.onboarding_skip_button = ttk.Button(
+            onb_hdr, text="Skip for now", style="Agent.TButton", command=self.dismiss_onboarding,
+        )
+        self.onboarding_skip_button.pack(side="right")
+        self.onboarding_status_var = tk.StringVar(
+            master=self.root, value="Detecting your World of Warcraft folder…",
+        )
+        self.onboarding_status_label = tk.Label(
+            self.onboarding_card, textvariable=self.onboarding_status_var, bg=colors.PANEL, fg=colors.TEXT,
+            font=("Segoe UI", 9), anchor="w", justify="left", wraplength=410,
+        )
+        self.onboarding_status_label.pack(fill="x", pady=(4, 2))
+        self.onboarding_step3_label = tk.Label(
+            self.onboarding_card,
+            text='After installing: enable "WoW Companion" at character select, log in, and type /reload.',
+            bg=colors.PANEL, fg=colors.MUTED, font=("Segoe UI", 8), anchor="w", justify="left", wraplength=410,
+        )
+        self.onboarding_step3_label.pack(fill="x", pady=(0, 6))
+        onb_btns = tk.Frame(self.onboarding_card, bg=colors.PANEL)
+        onb_btns.pack(fill="x")
+        self.onb_folder_button = ttk.Button(
+            onb_btns, text="Choose folder…", style="Agent.TButton", command=self.onboarding_choose_folder,
+        )
+        self.onb_folder_button.pack(side="left", padx=(0, 4))
+        self.onb_install_button = ttk.Button(
+            onb_btns, text="Install addon", style="Primary.TButton", command=self.onboarding_install_addon,
+        )
+        self.onb_install_button.pack(side="left", padx=(0, 4))
+        self.onb_check_button = ttk.Button(
+            onb_btns, text="Check snapshot", style="Agent.TButton", command=self.onboarding_check_snapshot,
+        )
+        self.onb_check_button.pack(side="left")
+        self.onboarding_result_var = tk.StringVar(master=self.root, value="")
+        self.onboarding_result_label = tk.Label(
+            self.onboarding_card, textvariable=self.onboarding_result_var, bg=colors.PANEL, fg=colors.MUTED,
+            font=("Segoe UI", 8), anchor="w", justify="left", wraplength=410,
+        )
 
         # Next up card (reusing quests.plan ordering).
         self.next_card = tk.Frame(
@@ -823,11 +907,14 @@ class PlayWindow:
             on_clear_target=self.clear_quest_target,
         )
 
-        # Populate Actions popup menu (wired to PlayChatView dialogs).
+        # Populate Actions popup menu (wired to PlayChatView dialogs — no extra workspace window types).
         self.actions_menu.add_command(label="Gear compare…  Ctrl+Alt+F9", command=self.view.show_live_gear)
+        self.actions_menu.add_command(label="Screen adviser…", command=self.view.show_screen_adviser)
         self.actions_menu.add_command(label="Fight question… (combat log)", command=self.view.show_fight_question)
+        self.actions_menu.add_command(label="Journal & bookmarks…", command=self.view.show_journal_sheet)
+        self.actions_menu.add_separator()
         self.actions_menu.add_command(label="Bookmark this moment…", command=self.view.bookmark_moment)
-        self.actions_menu.add_command(label="Goals & resume…", command=self.view.resume_session)
+        self.actions_menu.add_command(label="Goals & wishlist…", command=self.view.show_goals)
 
         self.root.deiconify()
         self.chrome.apply_native()
@@ -1143,12 +1230,171 @@ class PlayWindow:
         self.view.status.set("Ready for a fresh conversation.")
         self.manager.schedule_save()
 
+    def _wow_roots(self):
+        settings = wtf.load_settings(self.view.activity.settings)
+        return self._roots_fn(settings.get("wow_root"))
+
+    def _snapshot_signature(self, flavor=None):
+        target = flavor or self.edition
+        try:
+            found = wtf.newest(self._wow_roots(), only=target)
+            if not found:
+                return None
+            _, path = found
+            st = path.stat()
+            return (target, str(path), st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def _update_onboarding_status(self):
+        from .setup_health_ui import inspect_editions
+        roots = self._wow_roots()
+        rows = inspect_editions(roots)
+        row = next((r for r in rows if r["flavor"] == self.edition), None)
+        edition_name = wtf.edition_label(self.edition)
+        if not roots or row is None or row["folder_state"] == "Not found":
+            self.onboarding_status_var.set(
+                f"1. WoW folder: Not found for {edition_name}. Click Choose folder… to locate World of Warcraft."
+            )
+        else:
+            self.onboarding_status_var.set(
+                f"1. {edition_name}: {row['folder_state']} · 2. Addon: {row['addon_state']} · 3. Snapshot: {row['snapshot_state']}"
+            )
+
+    def show_onboarding(self):
+        self._update_onboarding_status()
+        if not self.onboarding_card.winfo_manager():
+            self.onboarding_card.pack(fill="x", padx=8, pady=(6, 4), before=self.next_card)
+
+    def hide_onboarding(self):
+        if self.onboarding_card.winfo_manager():
+            self.onboarding_card.pack_forget()
+
+    def dismiss_onboarding(self):
+        self.onboarding_dismissed = True
+        self.state["onboarding_dismissed"] = True
+        self.hide_onboarding()
+        self.set_notice("Skipped WoW snapshot setup. You can still ask questions or reopen setup in Settings.")
+        self.manager.schedule_save()
+
+    def onboarding_choose_folder(self):
+        from tkinter import filedialog
+        chosen = filedialog.askdirectory(parent=self.root, title="Choose your World of Warcraft install folder")
+        if not chosen:
+            return
+        try:
+            wtf.save_settings(self.view.activity.settings, wow_root=chosen)
+        except OSError:
+            self._set_onboarding_result("Could not save the WoW folder setting.")
+            return
+        self._update_onboarding_status()
+        self._set_onboarding_result("Saved WoW folder. Press Install addon, or Check snapshot if already installed.")
+
+    def _set_onboarding_result(self, text):
+        self.onboarding_result_var.set(text or "")
+        if text:
+            if not self.onboarding_result_label.winfo_manager():
+                self.onboarding_result_label.pack(fill="x", pady=(4, 0))
+        elif self.onboarding_result_label.winfo_manager():
+            self.onboarding_result_label.pack_forget()
+
+    def onboarding_install_addon(self):
+        if self.view.jobs - BACKGROUND_JOBS:
+            self._set_onboarding_result("Wait for the current action to finish, then try again.")
+            return
+        flavor = self.edition
+        edition_name = wtf.edition_label(flavor)
+        self.onb_install_button.configure(state="disabled")
+        self._set_onboarding_result(f"Installing companion addon for {edition_name}…")
+
+        def work():
+            roots = self._wow_roots()
+            installed = self._install_fn(roots, only=flavor)
+            return len(installed)
+
+        def done(count, error):
+            if self.closed:
+                return
+            self.onb_install_button.configure(state="normal")
+            if error:
+                self._set_onboarding_result(str(error))
+                return
+            self._update_onboarding_status()
+            if count:
+                self._set_onboarding_result(
+                    f'Installed addon for {edition_name}. Enable "WoW Companion" at character select, log in, type /reload, then press Check snapshot.'
+                )
+            else:
+                self._set_onboarding_result(f"No {edition_name} install folder was found. Use Choose folder… first.")
+
+        if not self.view._submit("play-onboarding", work, on_result=done):
+            self.onb_install_button.configure(state="normal")
+            self._set_onboarding_result("Busy — try Install addon again in a moment.")
+
+    def onboarding_check_snapshot(self):
+        if self.view.jobs - BACKGROUND_JOBS:
+            self._set_onboarding_result("Wait for the current action to finish, then try again.")
+            return
+        flavor = self.edition
+        self.onb_check_button.configure(state="disabled")
+        self._set_onboarding_result(f"Checking snapshot for {wtf.edition_label(flavor)}…")
+
+        def work():
+            from .setup_health_ui import run_snapshot_check
+            roots = self._wow_roots()
+            has_snap = wtf.newest(roots, only=flavor) is not None
+            report_text = run_snapshot_check(roots, flavor)
+            return has_snap, report_text
+
+        def done(result, error):
+            if self.closed:
+                return
+            self.onb_check_button.configure(state="normal")
+            if error:
+                self._set_onboarding_result(str(error))
+                return
+            has_snap, report_text = result
+            self._update_onboarding_status()
+            if has_snap:
+                self._set_onboarding_result("")
+                self.set_notice(f"Snapshot confirmed for {wtf.edition_label(flavor)}.")
+                self.refresh_snapshot()
+            else:
+                first_line = (report_text or "").splitlines()[0] if report_text else "No snapshot found yet."
+                self._set_onboarding_result(first_line)
+
+        if not self.view._submit("play-onboarding", work, on_result=done):
+            self.onb_check_button.configure(state="normal")
+
     def _on_tick(self):
         if self.closed:
             return
         if self._pending_snapshot_refresh and not self.view.busy and not self._snapshot_busy:
             self._pending_snapshot_refresh = False
             self.refresh_snapshot()
+            return
+        self._auto_poll_ticks += 1
+        if self.auto_refresh.get() and self._auto_poll_ticks >= 25:
+            self._auto_poll_ticks = 0
+            self.poll_snapshot_change()
+
+    def poll_snapshot_change(self):
+        """Read-only check for a newer WoWCompanion.lua after /reload; never sends chat or game input."""
+        if self.closed or not self.auto_refresh.get() or self._snapshot_busy or self.view.busy:
+            return False
+        flavor = self.edition
+
+        def check_sig():
+            return self._snapshot_signature(flavor)
+
+        def done(sig, error):
+            if self.closed or error or flavor != self.edition:
+                return
+            if sig is not None and sig != self._last_snapshot_sig:
+                self._last_snapshot_sig = sig
+                self.refresh_snapshot()
+
+        return self.view._submit("play-watch", check_sig, on_result=done)
 
     def refresh_snapshot(self):
         if self.closed:
@@ -1162,7 +1408,9 @@ class PlayWindow:
         self.snapshot_busy_bar.set(True)
 
         def read():
-            return self.view.activity.reports(["quests", "character"], flavor)
+            sig = self._snapshot_signature(flavor)
+            reports = self.view.activity.reports(["quests", "character"], flavor)
+            return sig, reports
 
         def done(result, error):
             self._snapshot_busy = False
@@ -1173,7 +1421,10 @@ class PlayWindow:
             if error:
                 self._render_missing_snapshot(error)
                 return
-            self._apply_reports(result)
+            sig, reports = result
+            if sig is not None:
+                self._last_snapshot_sig = sig
+            self._apply_reports(reports)
 
         if not self.view._submit("play-snapshot", read, on_result=done):
             self._snapshot_busy = False
@@ -1193,6 +1444,8 @@ class PlayWindow:
         self.target_next_button.configure(state="disabled")
         if not self.setup_cta_button.winfo_manager():
             self.setup_cta_button.pack(side="right")
+        if not self.onboarding_dismissed:
+            self.show_onboarding()
         self.char_strip_var.set("Character: no snapshot yet")
         self._populate_gear_table([])
         self.quests_panel.set_report(None, edition=self.edition)
@@ -1233,6 +1486,7 @@ class PlayWindow:
     def _apply_reports(self, reports):
         self.quest_report = reports.get("quests")
         self.char_report = reports.get("character")
+        self.hide_onboarding()
         if self.setup_cta_button.winfo_manager():
             self.setup_cta_button.pack_forget()
         qdata = self.quest_report.get("data") if isinstance(self.quest_report, dict) else None
@@ -1326,6 +1580,9 @@ class PlayWindow:
         if getattr(self, "_wrap_width", None) != wrap:
             self._wrap_width = wrap
             self.notice_label.configure(wraplength=max(200, event.width - 24))
+            self.onboarding_status_label.configure(wraplength=wrap)
+            self.onboarding_step3_label.configure(wraplength=wrap)
+            self.onboarding_result_label.configure(wraplength=wrap)
             self.next_title_label.configure(wraplength=wrap)
             self.next_detail_label.configure(wraplength=wrap)
             self.char_strip_label.configure(wraplength=max(160, event.width - 110))
@@ -1359,7 +1616,7 @@ class PlayWindow:
             "quests_popout_open": pop_open,
             "quests_popout_bounds": pop_bounds,
             "character_expanded": self.char_expanded,
-            "onboarding_dismissed": self.state.get("onboarding_dismissed", False),
+            "onboarding_dismissed": self.onboarding_dismissed,
             "journal_id": self.view.journal_id,
             "chat": self.view.snapshot(self.remember.get()),
         }

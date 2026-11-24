@@ -13,7 +13,7 @@ from .response_wait import ResponseWait, elapsed
 from .activity_history import ActivityHistory
 from .theme import BusyBar, palette, apply_theme, display_font, settings_icon, menu as themed_menu
 
-BACKGROUND_JOBS = {"history", "guides", "active-sessions"}
+BACKGROUND_JOBS = {"history", "guides", "active-sessions", "play-watch"}
 SETUP_LABEL = "Connect selected Claude session…"
 
 
