@@ -308,7 +308,8 @@ class QuestLogDisplay:
         for quest in (data.get("available") or [])[:100]:
             rows.append(dict(title="Pickup · " + quest["title"],
                              detail="Not in your saved quest log. Available in the last snapshot; current availability is unverified."))
-        summary = f"{data['quest_count']} saved quests. " + " ".join(data.get("warnings", []))
+        extra = [w for w in data.get("warnings", []) if not (isinstance(w, str) and w.startswith("The snapshot is "))]
+        summary = f"{data['quest_count']} saved quests." + (" " + " ".join(extra) if extra else "")
         if data.get("available") is None:
             summary += " Nearby pickups are unavailable for this snapshot."
         candidate = display_state("questlog", dict(version=1, rows=rows, saved_at=report.get("snapshot_at"),

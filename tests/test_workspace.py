@@ -1328,8 +1328,8 @@ def test_settings_menu_puts_play_actions_first_and_groups_the_rest(manager_facto
     assert {"Session economy analysis…", "Addon troubleshooting…", "Build tutor and experiments…",
             "Dungeon route walkthrough…", "Research selected quest chain…"} <= set(tools)
     assert {"Connect selected Claude session…", "Refresh open sessions", "Save selected reply to Journal…",
-            "Pin selected reply to Play…", "Prepare opening request…", "Activity history…",
-            "Pin selected quest step to Play…"} <= set(menu_labels(window.conversation_menu))
+            "Pin selected reply as card…", "Prepare opening request…", "Activity history…",
+            "Pin selected quest step as card…"} <= set(menu_labels(window.conversation_menu))
     assert {"Open windows", "New window", "Bring all windows to this screen", "Close this window",
             "Activity layouts…", "Window setup…", "Save window preset…", "Load window preset…"} <= set(
         menu_labels(window.arrange_menu))

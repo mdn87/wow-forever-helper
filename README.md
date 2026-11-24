@@ -69,7 +69,7 @@ The quest companion's parser, advice order, and CLI are tested against synthetic
 
 **Linked journal and Resume session** now saves reviewed chat replies with their original evidence and optional next steps. Use **Save selected reply to Journal…** in the chat menu, then **Resume session** in Journal to reopen the conversation without sending anything. Follow-ups require preview and explicit Send. See [saving and resuming advice](docs/CHAT.md#save-advice-and-resume-its-conversation).
 
-**Compact pinned advice** keeps a reviewed objective and next step in a small Play card. Pin a selected chat reply, saved Journal note, or quest step; Expand shows the saved advice and evidence, and Open source returns to its conversation without sending. Cards keep their content and separate Play/Desk sizes after restart. See [pinned advice](docs/CHAT.md#compact-pinned-advice).
+**Compact pinned cards** keep a reviewed objective and next step in a small card. Pin a selected chat reply, saved Journal note, or quest step (**Pin selected reply as card…**); **Expand** shows the saved advice and evidence, **Compact** shrinks it back, and **Open source** returns to its conversation without sending. Cards keep their content and separate Compact/Expanded sizes after restart (preserving existing `kind: "play"` saved records). See [pinned advice](docs/CHAT.md#compact-pinned-advice).
 
 **Quest chains and prerequisites** researches one selected chain, separates sourced claims from saved progress, and sends reviewed updates to its Quest chat. See [quest-chain discussion](docs/CHAT.md#quest-chains-and-prerequisites).
 

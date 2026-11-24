@@ -859,7 +859,7 @@ class WindowManager:
             return
         previous = window.caption
         if window.card:
-            window.caption = "Pinned advice · " + ("Play" if window.mode == "play" else "Desk")
+            window.caption = "Pinned card · " + ("Compact" if window.mode == "play" else "Expanded")
         elif window.kind in DISPLAY_TYPES:
             window.caption = DISPLAY_TYPES[window.kind]
         elif window.view:

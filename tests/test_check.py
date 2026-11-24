@@ -93,7 +93,7 @@ def test_text_and_json_carry_no_zone_quest_title_or_path():
     report = result(flavor="_classic_beta_")
     text = check.as_text(report)
     lines = text.splitlines()
-    assert lines[0] == "Snapshot check from just now (edition _classic_beta_): 13 confirmed, 0 missing, 0 mismatched."
+    assert lines[0] == "Snapshot check from just now (Classic Forever): 13 confirmed, 0 missing, 0 mismatched."
     assert lines[1] == "  confirmed  addon_version: addon 0.4.1 saved this snapshot"
     assert len(lines) == 14
     for leak in ("Testvale", "Example", "Synthetic", "Otherfield", "\\", "/"):

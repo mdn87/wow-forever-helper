@@ -90,7 +90,7 @@ So the helper uses only what the game reports. For the full picture of what to p
 The same snapshot also holds character status: gold, rested XP, equipped items (slot, item ID, item level, and durability; no item names), and free bag slots. The addon refreshes it on money, equipment, durability, and bag changes as well as the quest-log events. Events a client does not know are skipped.
 
 ```console
-python -m wow_helper character --text   # "Character status from just now: 12g 34s 56c gold, ..."
+python -m wow_helper character --text   # "Character status from just now: 12g 34s 56c, ..."
 python -m wow_helper character          # JSON, with a Wowhead link per item
 ```
 

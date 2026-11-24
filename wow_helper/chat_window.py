@@ -148,7 +148,7 @@ class ChatWindow:
         self.menus.conversation.add_command(label="Refresh open sessions", command=self.refresh)
         self.menus.conversation.add_command(label="Model & usage…", command=self.show_model_settings)
         self.menus.conversation.add_command(label="Save selected reply to Journal…", command=self.save_to_journal)
-        self.menus.conversation.add_command(label="Pin selected reply to Play…", command=self.pin_to_play)
+        self.menus.conversation.add_command(label="Pin selected reply as card…", command=self.pin_to_play)
         self.menus.conversation.add_command(label="Stop browser openings for this chat",
                                             command=self.revoke_browser_access, state="disabled")
         self.revoke_browser_menu_index = self.menus.conversation.index("end")
@@ -969,7 +969,7 @@ class ChatWindow:
                 popup.add_separator()
             popup.add_command(label="Copy reply", command=lambda m=target: self._reply_action(m, "copy"))
             popup.add_command(label="Save reply to Journal…", command=lambda m=target: self._reply_action(m, "save"))
-            popup.add_command(label="Pin reply to Play…", command=lambda m=target: self._reply_action(m, "pin"))
+            popup.add_command(label="Pin reply as card…", command=lambda m=target: self._reply_action(m, "pin"))
         if popup.index("end") is not None:
             try:
                 popup.tk_popup(event.x_root, event.y_root)

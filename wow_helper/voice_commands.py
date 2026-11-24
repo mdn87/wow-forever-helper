@@ -347,6 +347,8 @@ class Interpreter:
         return Outcome("refused", "That dialog has no Close button.")
 
     def press(self, target):
+        target = re.sub(r"^pin to play$", "pin card", target)
+        target = re.sub(r"^back to play$", "compact", target)
         top = self.dialog()
         candidates = self._buttons(top) if top is not None else []
         view = self.view()
@@ -633,6 +635,7 @@ class Interpreter:
         return self.menu_command(target)
 
     def menu_command(self, target, *, toggle=None, bare=False):
+        target = re.sub(r"\bpin\b(.*?)\bto play\b", r"pin\1as card", target)
         rows = self._menu_rows()
         if bare:
             # A bare utterance is a command only when it names an entry exactly.

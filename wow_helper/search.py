@@ -21,7 +21,7 @@ SETTINGS_ACTIONS = (("interface", "Interface and transparency"), ("layouts", "Ac
                     ("setup_health", "WoW setup and addon health"),
                     ("model_settings", "Model and usage settings"),
                     ("bookmark", "Bookmark this moment"),
-                    ("pin_reply", "Pin selected reply to Play"),
+                    ("pin_reply", "Pin selected reply as card"),
                     ("build", "Build tutor and experiments"), ("route", "Dungeon route walkthrough"),
                     ("addon", "Addon troubleshooting"),
                     ("economy", "Session economy analysis"),
@@ -56,7 +56,7 @@ def search_index(manager):
     for window in manager.windows:
         add("window", window.caption, f"Open window {window.number}", window.id)
         if window.card:
-            add("window", window.pin["objective"], "Pinned advice", window.id, window.pin["text"])
+            add("window", window.pin["objective"], "Pinned card", window.id, window.pin["text"])
         views = [window.view] if window.view else list(getattr(window.display, "views", {}).values())
         for view in views:
             for chat in [view, *view.quest_chats.values()]:

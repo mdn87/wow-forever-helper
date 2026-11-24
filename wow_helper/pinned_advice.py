@@ -38,7 +38,7 @@ class PinAdviceDialog(JournalDialog):
     def __init__(self, view, selection):
         self.selection = deepcopy(selection)
         self.saved = False
-        super().__init__(view, "Pin to Play")
+        super().__init__(view, "Pin advice card")
         self.notice.set("Review this frozen selection. The card is saved locally even with chat retention off. Later replies never replace it.")
         self.objective = self.tk.StringVar(master=self.root, value=selection.get("objective", getattr(view, "quest_title", "Selected advice")))
         self.next_step = self.tk.StringVar(master=self.root, value=selection.get("next_step", ""))
@@ -55,7 +55,7 @@ class PinAdviceDialog(JournalDialog):
         book.add(evidence, text="Source & evidence")
         self.body = self.text(advice, selection["text"], editable=True)
         self.text(evidence, note_summary(selection))
-        self.ttk.Button(self.actions, text="Pin to Play", command=self.save).pack(side="right", padx=6)
+        self.ttk.Button(self.actions, text="Pin card", command=self.save).pack(side="right", padx=6)
         self.show()
 
     def save(self):
@@ -138,7 +138,7 @@ class AdviceCard:
             body += ("\n\nSnapshot: " + timestamp(snapshot) + "\nPrepared: " + timestamp(prepared)
                      + "\nReply time: Unknown\nPinned: " + pin["at"] + "\n\n" + note_summary(pin))
         replace_text(self.text, body)
-        self.expand.configure(text="Expand" if self.window.mode == "play" else "Back to Play")
+        self.expand.configure(text="Expand" if self.window.mode == "play" else "Compact")
 
     def poll(self):
         if self._after is not None:

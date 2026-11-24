@@ -391,7 +391,7 @@ class ResumeDialog(JournalDialog):
         self.ttk.Button(buttons, text="Continue conversation", command=self.continue_conversation).grid(row=0, column=0, sticky="ew")
         self.ttk.Button(buttons, text="Research / follow-up…", command=self.prepare_followup).grid(row=0, column=1, sticky="ew", padx=5)
         self.ttk.Button(buttons, text="Step done / reopen", command=self.mark_done).grid(row=1, column=0, sticky="ew", pady=(5, 0))
-        self.ttk.Button(buttons, text="Pin to Play…", command=self.pin_selected).grid(row=1, column=1, sticky="ew", padx=5, pady=(5, 0))
+        self.ttk.Button(buttons, text="Pin card…", command=self.pin_selected).grid(row=1, column=1, sticky="ew", padx=5, pady=(5, 0))
         self.ttk.Button(buttons, text="New goal…", command=lambda: self.edit_goal(new=True)).grid(row=2, column=0, sticky="ew", pady=(5, 0))
         self.ttk.Button(buttons, text="Edit / make goal…", command=self.edit_goal).grid(row=2, column=1, sticky="ew", padx=5, pady=(5, 0))
         buttons.columnconfigure((0, 1), weight=1)

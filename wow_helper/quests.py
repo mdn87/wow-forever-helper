@@ -249,6 +249,17 @@ def _age(seconds):
     return f"{round(seconds / 3600)} hours ago"
 
 
+def _text_warnings(warnings):
+    """Avoid repeating the snapshot age already stated in a report header."""
+    cleaned = []
+    for warning in warnings:
+        if isinstance(warning, str) and warning.startswith("The snapshot is ") and "; " in warning:
+            cleaned.append("Snapshot is stale; " + warning.split("; ", 1)[1])
+        else:
+            cleaned.append(warning)
+    return cleaned
+
+
 def as_text(result):
     """A short readable (and speakable) version of report()."""
     player = result["player"]
@@ -273,5 +284,5 @@ def as_text(result):
         lines.append("The game lists no quests to pick up on this map; Questie or Wowhead may know more.")
     if result.get("completed_count") is not None:
         lines.append(f"{result['completed_count']} quests completed on this character.")
-    lines += result["warnings"]
+    lines += _text_warnings(result["warnings"])
     return "\n".join(lines)

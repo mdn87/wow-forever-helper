@@ -63,7 +63,7 @@ def run_snapshot_check(install_roots, flavor):
     """Run read-only snapshot verification for one flavor and return path-free report text."""
     found = wtf.newest(install_roots, only=flavor)
     if found is None:
-        return (f"No saved snapshot was found for {flavor}.\n\n"
+        return (f"No saved snapshot was found for {wtf.edition_label(flavor)}.\n\n"
                 "Install the companion addon, enable WoW Companion at character select, "
                 "log in, and run /reload in game, then check again.")
     found_flavor, path = found
@@ -328,8 +328,9 @@ class SetupHealthDialog(JournalDialog):
         def done(installed):
             self.refresh()
             if installed:
+                editions = ", ".join(dict.fromkeys(wtf.edition_label(f) for f in installed))
                 self.notice.set(
-                    f"Installed WoW Companion v{check.ADDON_VERSION} for {', '.join(installed)}. "
+                    f"Installed WoW Companion v{check.ADDON_VERSION} for {editions}. "
                     "Enable WoW Companion at character select and run /reload in game."
                 )
             else:

@@ -31,7 +31,7 @@ def test_status_sums_up_gold_rest_gear_and_bags():
 
 def test_text_is_one_speakable_line_plus_warnings():
     lines = character.as_text(result()).splitlines()
-    assert lines[0] == ("Character status from just now: 12g 34s 56c gold, rested for 50% of a level, "
+    assert lines[0] == ("Character status from just now: 12g 34s 56c, rested for 50% of a level, "
                         "2 of 40 bag slots free, most worn item 20% (legs), average item level 14.")
     assert lines[1:] == ["Repair soon: the legs item is at 20%.", "Bags nearly full: 2 free slots."]
 

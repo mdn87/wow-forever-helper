@@ -16,6 +16,20 @@ PROBE_ADDON = "WoWCompanionProbe"
 PROBE_SOURCE = ADDON_SOURCE.parent / PROBE_ADDON
 DEFAULT_ROOTS = (r"C:\Program Files (x86)\World of Warcraft", r"C:\Program Files\World of Warcraft")
 UNINSTALL = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+EDITION_LABELS = {
+    "_forever_": "Classic Forever",
+    "_classic_beta_": "Classic Forever",
+    "_classic_": "Classic",
+    "_classic_era_": "Classic Era",
+    "_retail_": "Retail",
+}
+
+
+def edition_label(flavor):
+    """Human-readable game edition name for a WoW flavor folder (e.g. _forever_ -> Classic Forever)."""
+    if not isinstance(flavor, str) or not flavor:
+        return "Unknown"
+    return EDITION_LABELS.get(flavor, flavor)
 
 
 def registry_roots():

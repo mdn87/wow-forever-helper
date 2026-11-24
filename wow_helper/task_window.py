@@ -170,7 +170,7 @@ class TaskWindow(ChatWindow):
             self.gear_button = self._button(actions, "Find better gear", self.find_gear)
         if self.kind == "quests":
             self.quest_chat_button = self._button(actions, "Quest chat", self.open_quest_chat)
-            self.menus.conversation.add_command(label="Pin selected quest step to Play…", command=self.pin_quest_step)
+            self.menus.conversation.add_command(label="Pin selected quest step as card…", command=self.pin_quest_step)
             self.menus.tools.add_command(label="Research selected quest chain…", command=self.show_quest_chain)
         self.ask_button = self._button(actions, "Ask agent", lambda: self.prepare_request(review=False))
         self.setup_button = self._button(actions, "Setup", self.show_setup)
@@ -251,7 +251,36 @@ class TaskWindow(ChatWindow):
                 self.gear_research_tab = tk.Frame(self.character_book, bg=palette(self.root).PANEL)
                 self.character_book.add(self.character_status_tab, text="Character & gear")
                 self.character_book.add(self.gear_research_tab, text="Gear research")
-                self.report_text = text_box(tk, self.character_status_tab)
+                summary_holder = tk.Frame(self.character_status_tab, bg=palette(self.root).PANEL)
+                summary_holder.pack(fill="x")
+                self.report_text = text_box(tk, summary_holder)
+                self.report_text.configure(height=4)
+                self.gear_repair_notice = tk.StringVar(master=self.root, value="")
+                self.gear_repair_label = tk.Label(
+                    self.character_status_tab, textvariable=self.gear_repair_notice,
+                    bg=palette(self.root).PANEL, fg=palette(self.root).ACCENT,
+                    anchor="w", justify="left", padx=8, pady=2, font=("Segoe UI", 9, "bold"),
+                )
+                self._gear_frame = tk.Frame(self.character_status_tab, bg=palette(self.root).PANEL, padx=6, pady=4)
+                self._gear_frame.pack(fill="both", expand=True)
+                self.gear_tree = ttk.Treeview(
+                    self._gear_frame, columns=("ilvl", "durability"), show="tree headings",
+                    selectmode="browse", height=6, style="Journal.Treeview",
+                )
+                self.gear_tree.heading("#0", text="Slot")
+                self.gear_tree.heading("ilvl", text="Item level")
+                self.gear_tree.heading("durability", text="Durability")
+                self.gear_tree.column("#0", width=150, minwidth=95, stretch=True)
+                self.gear_tree.column("ilvl", width=85, minwidth=65, anchor="e", stretch=False)
+                self.gear_tree.column("durability", width=110, minwidth=80, anchor="e", stretch=False)
+                gear_scroll = ttk.Scrollbar(self._gear_frame, command=self.gear_tree.yview)
+                self.gear_tree.configure(yscrollcommand=gear_scroll.set)
+                gear_scroll.pack(side="right", fill="y")
+                self.gear_tree.pack(side="left", fill="both", expand=True)
+                self._gear_links = {}
+                self._refresh_gear_theme()
+                self.gear_tree.bind("<Double-1>", self._open_gear_link)
+                self.gear_tree.bind("<Return>", self._open_gear_link)
                 self.gear_research_text = text_box(tk, self.gear_research_tab)
                 style_text(self.gear_research_text, self.appearance)
                 replace_text(self.gear_research_text, "Choose a slot and build/goal above, then press Find better gear to research upgrades.")
@@ -290,6 +319,8 @@ class TaskWindow(ChatWindow):
                 style_text(getattr(self, name), self.appearance, composer=name == "note")
         if hasattr(self, "quest_tree"):
             self.quest_tree.set_appearance(self.appearance)
+        if hasattr(self, "gear_tree"):
+            self._refresh_gear_theme()
         for view in self.quest_chats.values():
             view.set_appearance(self.appearance)
 
@@ -608,27 +639,94 @@ class TaskWindow(ChatWindow):
         if self._submit("activity", lambda: self.activity.reports([self.kind], flavor), on_result=self._report_result):
             self.activity_notice.set("Reading snapshot…")
 
+    def _refresh_gear_theme(self):
+        from .journal_ui import style_journal_tree
+        if not hasattr(self, "gear_tree"):
+            return
+        style_journal_tree(self.gear_tree)
+        colors = palette(self.gear_tree)
+        self.gear_tree.tag_configure("low", foreground=colors.ACCENT)
+        self.gear_tree._companion_theme_refresh = self._refresh_gear_theme
+        if hasattr(self, "gear_repair_label"):
+            self.gear_repair_label.configure(bg=colors.PANEL, fg=colors.ACCENT)
+
+    def _open_gear_link(self, _event=None):
+        import webbrowser
+        from .markdown_text import valid_http_url
+        if not hasattr(self, "gear_tree"):
+            return
+        sel = self.gear_tree.selection()
+        url = self._gear_links.get(sel[0]) if sel else None
+        safe = valid_http_url(url or "")
+        if safe:
+            try:
+                webbrowser.open(safe)
+            except (OSError, webbrowser.Error):
+                pass
+            return "break"
+
+    def _populate_gear_table(self, gear):
+        if not hasattr(self, "gear_tree"):
+            return
+        self.gear_tree.delete(*self.gear_tree.get_children())
+        self._gear_links.clear()
+        low_slots = []
+        if not gear:
+            self.gear_tree.insert("", "end", text="No equipped gear recorded in this snapshot.", values=("", ""))
+        else:
+            for idx, item in enumerate(gear):
+                slot = str(item.get("slot") or "").title()
+                ilvl = str(item.get("ilvl")) if item.get("ilvl") else "—"
+                dur = item.get("durability_percent")
+                tags = ()
+                if dur is None:
+                    dur_str = "—"
+                elif dur == 0:
+                    dur_str = "Broken [LOW]"
+                    low_slots.append(slot)
+                    tags = ("low",)
+                elif dur < 35:
+                    dur_str = f"{dur}% [LOW]"
+                    low_slots.append(slot)
+                    tags = ("low",)
+                else:
+                    dur_str = f"{dur}%"
+                iid = f"gear-{idx}"
+                self.gear_tree.insert("", "end", iid=iid, text=slot, values=(ilvl, dur_str), tags=tags)
+                if item.get("link"):
+                    self._gear_links[iid] = item["link"]
+        if low_slots:
+            self.gear_repair_notice.set(f"Repair check: low durability (<35%) on {', '.join(low_slots)}.")
+            if not self.gear_repair_label.winfo_manager():
+                self.gear_repair_label.pack(fill="x", before=self._gear_frame)
+        else:
+            self.gear_repair_notice.set("")
+            if self.gear_repair_label.winfo_manager():
+                self.gear_repair_label.pack_forget()
+
     @staticmethod
     def _format_equipment_table(gear):
         if not gear:
             return "EQUIPMENT\nNo equipped gear recorded in this snapshot."
-        header = f"{'Slot':<14} {'Item ID':<10} {'iLvl':<7} {'Durability'}"
+        header = f"{'Slot':<14} {'iLvl':<7} {'Durability'}"
         rule = "-" * len(header)
         rows = [header, rule]
         low_slots = []
         for item in gear:
             slot = str(item.get("slot") or "").title()[:14]
-            item_id = str(item.get("id") or "—")[:10]
             ilvl = str(item.get("ilvl") or "—")[:7]
             dur = item.get("durability_percent")
             if dur is None:
                 dur_str = "—"
+            elif dur == 0:
+                dur_str = "Broken [LOW]"
+                low_slots.append(slot)
             elif dur < 35:
-                dur_str = f"{dur}%  [LOW]"
+                dur_str = f"{dur}% [LOW]"
                 low_slots.append(slot)
             else:
                 dur_str = f"{dur}%"
-            rows.append(f"{slot:<14} {item_id:<10} {ilvl:<7} {dur_str}")
+            rows.append(f"{slot:<14} {ilvl:<7} {dur_str}")
         if low_slots:
             rows.append(f"\nRepair check: low durability (<35%) on {', '.join(low_slots)}.")
         return "EQUIPMENT\n" + "\n".join(rows)
@@ -645,16 +743,21 @@ class TaskWindow(ChatWindow):
         self._report_generation += 1
         report = result[self.kind]
         if self.kind == "quests":
+            from .quests import _age as snapshot_age
             self._guide_queue.clear()
-            self.quest_tree.load(report["data"], self.profile["flavor"], self.profile["guide_tier"])
+            data = report["data"]
+            self.quest_tree.load(data, self.profile["flavor"], self.profile["guide_tier"])
             self.guide_keys = {key: value for key, value in self.guide_keys.items() if key in self.quest_tree.quests}
-            self.activity_notice.set(f"{report['data']['quest_count']} quests · snapshot {report['data']['age_seconds']}s old. "
-                                     + " ".join(report["data"]["warnings"]))
+            extra = [w for w in data["warnings"] if not (isinstance(w, str) and w.startswith("The snapshot is "))]
+            stale = any(isinstance(w, str) and w.startswith("The snapshot is ") for w in data["warnings"])
+            hint = "Snapshot is stale; /reload in game, then Refresh." if stale else "/reload in game, then Refresh for current quests."
+            parts = [f"{data['quest_count']} quests", f"Snapshot {snapshot_age(data['age_seconds'])}", hint, *extra]
+            self.activity_notice.set(" · ".join(parts))
             self.on_change()
             return
         body = report["text"]
         if self.kind == "character":
-            body += "\n\n" + self._format_equipment_table(report["data"].get("gear", []))
+            self._populate_gear_table(report["data"].get("gear", []))
         replace_text(self.report_text, body)
         self._panel_base = body
         if self.kind == "character" and self._gear_guide:

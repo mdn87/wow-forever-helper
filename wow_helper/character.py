@@ -3,7 +3,7 @@
 Advice for the player to read, like quests.py. Nothing here sends input or chooses an action.
 """
 
-from .quests import STALE_AFTER, VARIABLE, _age, _int, _str
+from .quests import STALE_AFTER, VARIABLE, _age, _int, _str, _text_warnings
 from .savedvars import SavedVariablesError, as_list
 
 SLOTS = {1: "head", 2: "neck", 3: "shoulders", 4: "shirt", 5: "chest", 6: "waist", 7: "legs", 8: "feet",
@@ -90,14 +90,18 @@ def as_text(result):
     """One or two short, speakable lines."""
     parts = []
     if result["gold"]:
-        parts.append(f"{result['gold']} gold")
+        parts.append(result["gold"])
     if result["rested_percent_of_level"]:
         parts.append(f"rested for {result['rested_percent_of_level']}% of a level")
     if result["bags"]:
         parts.append(f"{result['bags']['free']} of {result['bags']['total']} bag slots free")
     if result["lowest_durability"]:
-        parts.append(f"most worn item {result['lowest_durability']['percent']}% ({result['lowest_durability']['slot']})")
+        lowest = result["lowest_durability"]
+        if lowest["percent"] >= 100:
+            parts.append("gear at 100% durability")
+        else:
+            parts.append(f"most worn item {lowest['percent']}% ({lowest['slot']})")
     if result["average_item_level"]:
         parts.append(f"average item level {result['average_item_level']:g}")
     line = f"Character status from {_age(result['age_seconds'])}: " + (", ".join(parts) or "no details saved") + "."
-    return "\n".join([line] + result["warnings"])
+    return "\n".join([line] + _text_warnings(result["warnings"]))

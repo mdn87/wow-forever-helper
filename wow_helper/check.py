@@ -8,9 +8,9 @@ issue or a commit message as evidence of what a game client confirmed.
 import re
 
 from .character import zeroed_unload_reads
-from .quests import SCHEMA, STALE_AFTER, VARIABLE, _age, _int, _str
+from .quests import SCHEMA, STALE_AFTER, VARIABLE, _age, _int, _str, _text_warnings
 from .savedvars import SavedVariablesError, as_list
-from .wtf import ADDON_SOURCE
+from .wtf import ADDON_SOURCE, edition_label
 
 # The addon version this helper ships. 0.4.0 was the first to save client build info and API sources; 0.4.1 keeps
 # earlier money and experience when the client reads them as zero while the UI unloads.
@@ -155,8 +155,8 @@ def report(parsed, mtime, *, flavor=None, now, interfaces=None):
 def as_text(result):
     """Readable lines: a summary, one line per check, then warnings. Safe to paste as evidence."""
     counts = result["counts"]
-    edition = f" (edition {result['flavor']})" if result["flavor"] else ""
+    edition = f" ({edition_label(result['flavor'])})" if result["flavor"] else ""
     lines = [f"Snapshot check from {_age(result['age_seconds'])}{edition}: {counts[CONFIRMED]} confirmed, "
              f"{counts[MISSING]} missing, {counts[MISMATCH]} mismatched."]
     lines += [f"  {c['result']:<10} {c['check']}: {c['detail']}" for c in result["checks"]]
-    return "\n".join(lines + result["warnings"])
+    return "\n".join(lines + _text_warnings(result["warnings"]))

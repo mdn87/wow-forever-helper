@@ -114,14 +114,17 @@ def test_u14_quest_master_detail_priority_groups_and_character_gear_table(manage
     qt._open_url("javascript:alert(1)")
     assert opened == ["https://example.org/quest-102"]
 
-    # Character status formats an aligned equipment table with [LOW] durability callout & separate Gear research tab.
+    # Character status renders an aligned equipment Treeview (no raw item IDs), [LOW] durability callout & Gear research tab.
     cwin = manager.new_window(kind="character")
     cview = cwin.view
     settle(cview)
-    report_body = cview.report_text.get("1.0", "end-1c")
-    assert "EQUIPMENT" in report_body
-    assert "20%  [LOW]" in report_body
-    assert "Repair check: low durability (<35%) on Chest." in report_body
+    rows = [
+        (cview.gear_tree.item(iid, "text"), cview.gear_tree.item(iid, "values"))
+        for iid in cview.gear_tree.get_children()
+    ]
+    assert rows == [("Chest", ("15", "20% [LOW]")), ("Hands", ("14", "95%"))]
+    assert "1001" not in str(rows) and "1002" not in str(rows)
+    assert cview.gear_repair_notice.get() == "Repair check: low durability (<35%) on Chest."
 
     cview._gear_guide = {
         "status": "completed",
