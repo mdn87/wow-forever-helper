@@ -1,7 +1,7 @@
 # Play mode UX plan
 
-**Status: Approved plan — PR 1 implemented (synthetic isolated-desktop verified); PRs 2–6 remain proposed (not current behavior).**
-This document plans a streamlined **Play mode** as the default companion experience while preserving today's multi-window workspace as **Dev mode**. PR 1 (copy, freshness, aligned gear table, and Pinned-card label cleanup) is implemented; Play mode itself (PRs 2–6) is **proposed and not yet implemented**. Current shipped behavior is documented in [README.md](../README.md), [CHAT.md](CHAT.md), [QUESTS.md](QUESTS.md), [HANDSFREE.md](HANDSFREE.md), and [UX_IMPROVEMENT_PLAN.md](UX_IMPROVEMENT_PLAN.md). Code audit baseline: `main` at `a121109`. Live in-game verification on a clean Windows test machine has **not** been run.
+**Status: Slices 1–6 implemented (verified on synthetic isolated-desktop tests; live in-game verification on a clean Windows test machine is not yet run).**
+This document records the design, approved decisions, surface audit, and slice delivery of **Play mode** (default single-window companion for fresh installs) alongside **Dev mode** (today's full multi-window workspace with every existing feature preserved). Current shipped behavior is documented in [README.md](../README.md), [CHAT.md](CHAT.md), [QUESTS.md](QUESTS.md), [HANDSFREE.md](HANDSFREE.md), and [UX_IMPROVEMENT_PLAN.md](UX_IMPROVEMENT_PLAN.md). Code audit baseline: `main` at `a121109`. Live in-game verification on a clean Windows test machine has **not** been run yet.
 
 ---
 
@@ -460,11 +460,11 @@ All automated tests run via `python -m pytest -q -p no:cacheprovider` using synt
 | PR | Scope | Independently shippable value |
 | --- | --- | --- |
 | **PR 1** | **Copy, freshness, gear table & Pinned-card label cleanup** | **Implemented (synthetic verified; live unverified).** Fixes all 5 clean-machine copy/table bugs (`_forever_`, `"13s 79c gold"`, `"most worn item 100%"`, duplicate age, drifting gear table) and reconciles Pinned advice's `"Play/Desk"` UI labels to `"Compact/Expanded"` with zero disk-format change. |
-| **PR 2** | **Play/Dev mode toggle, lossless state split & Play window shell** | Adds Play/Dev mode switching without touching Dev `windows.json`, plus the single always-on-top Play window with **Next up** (`quests.plan`), compact **Character strip** + aligned gear table, and simplified `⚙` menu. |
-| **PR 3** | **Play mode Ask (single managed chat & auto-picked provider)** | Adds the single running conversation inside Play mode with auto-picked provider, no session/model/ID plumbing, Next up one-click Ask, preserved drafts, and `UsageDialog` safety parity. |
-| **PR 4** | **Quests drawer / non-overlapping pop-out + quest targeting chip** | Adds docked/pop-out Quests list, removable `About: <quest>` composer chip, 2–3 quick questions per quest, `quest_chat.quest_context` injection on Send, and Refresh chip reconciliation. |
-| **PR 5** | **Play Actions dialogs & First-run onboarding flow** | Opens Gear compare, Fight question, Screen adviser, and Journal as dialogs from the Play window; adds inline First-run setup reusing `setup_health_ui` (plus auto-refresh on SavedVariables change if approved). |
-| **PR 6** | **Hands-free voice parity, theme/size polish & docs sync** | Ensures `voice_commands.py` / `handsfree.py` work seamlessly across Play and Dev modes (including new Play commands), polishes Classic/Modern themes at min sizes, and updates `README.md`, `CHAT.md`, and `HANDSFREE.md`. |
+| **PR 2** | **Play/Dev mode toggle, lossless state split & Play window shell** | **Implemented (synthetic verified; live unverified).** Adds Play/Dev mode switching without touching Dev `windows.json`, plus the single always-on-top Play window with **Next up** (`quests.plan`), compact **Character strip** + aligned gear table, and simplified `⚙` menu. |
+| **PR 3** | **Play mode Ask (single managed chat & auto-picked provider)** | **Implemented (synthetic verified; live unverified).** Adds the single running conversation inside Play mode with auto-picked provider icon (click toggles when both CLIs installed), no session/model/ID plumbing, Next up one-click Ask, preserved drafts, and `UsageDialog` safety parity. |
+| **PR 4** | **Quests drawer / non-overlapping pop-out + quest targeting chip** | **Implemented (synthetic verified; live unverified).** Adds docked/pop-out Quests list, removable `About: <quest>` composer chip, 2–3 quick questions per quest, `quest_chat.quest_context` injection on Send, and Refresh chip reconciliation. |
+| **PR 5** | **Play Actions dialogs, First-run onboarding & auto-refresh** | **Implemented (synthetic verified; live unverified).** Opens Gear compare, Fight question, Screen adviser, and Journal as dialogs from the Play window; adds inline First-run setup reusing `setup_health_ui` and automatic read-only local snapshot re-reads when `WoWCompanion.lua` changes. |
+| **PR 6** | **Hands-free voice parity, theme/size polish & docs sync** | **Implemented (synthetic verified; live unverified).** Ensures `voice_commands.py` / `handsfree.py` work seamlessly across Play and Dev modes (including Play commands), polishes Classic/Modern themes at minimum sizes, and updates `README.md`, `CHAT.md`, and `HANDSFREE.md`. |
 
 ---
 

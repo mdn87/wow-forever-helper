@@ -398,13 +398,14 @@ class PlayChatView(ChatWindow):
             billing_consent=billing_consent, decision_parent=decision_parent,
         )
 
-    def send_context_question(self, label, question, *, reports=None, instructions=None, clear_draft=False):
+    def send_context_question(self, label, question, *, reports=None, instructions=None,
+                              clear_draft=False, request_id=None, on_delivery=None):
         """Explicitly send one question bundled with local read-only WoW context."""
         raw_question = question.strip()
         if self.jobs - BACKGROUND_JOBS or self._usage_dialog or not raw_question:
             return False
         edition = wtf.edition_label(self.profile["flavor"])
-        request_id = str(uuid.uuid4())
+        request_id = request_id or str(uuid.uuid4())
         packet = {
             "window": f"Play question · {label}" if label else "Play question",
             "edition": edition,
@@ -420,19 +421,38 @@ class PlayChatView(ChatWindow):
         except (OSError, ValueError):
             self.status.set("Could not prepare context for this question. Nothing was sent.")
             return False
-        on_delivery = None
-        if clear_draft:
-            def _clear_on_delivery(_result, error):
-                if error is not None or self.closed:
-                    return
+
+        def _delivered(result, error):
+            if clear_draft and error is None and not self.closed:
                 if self.editor.get("1.0", "end-1c").strip() == raw_question:
                     self.editor.delete("1.0", "end")
                     if self.selection_key:
                         self.drafts[self.selection_key] = ""
                     self._resize_editor()
                     self.on_change()
-            on_delivery = _clear_on_delivery
-        return self.send_message(body, request_id=request_id, on_delivery=on_delivery, clear_draft=False)
+            if on_delivery is not None:
+                on_delivery(result, error)
+
+        cb = _delivered if (clear_draft or on_delivery is not None) else None
+        return self.send_message(body, request_id=request_id, on_delivery=cb, clear_draft=False)
+
+    def send_handsfree(self, text, *, request_id=None, on_delivery=None, reports_for_quest=None):
+        """Send one hands-free spoken question in Play mode, auto-creating session and carrying quest target."""
+        raw = str(text or "").strip()
+        if not raw:
+            return False
+        if self.quest_target and reports_for_quest is not None:
+            quest = self.quest_target["quest"]
+            return self.send_context_question(
+                quest.get("title") or "Quest",
+                raw,
+                reports=reports_for_quest(quest),
+                instructions=QUEST_INSTRUCTIONS + "\n\n" + PLAY_INSTRUCTIONS,
+                clear_draft=False,
+                request_id=request_id,
+                on_delivery=on_delivery,
+            )
+        return self.send_message(raw, request_id=request_id, on_delivery=on_delivery, clear_draft=False)
 
     def on_tick(self):
         if not self.closed and self._on_tick_cb is not None:
@@ -919,10 +939,28 @@ class PlayWindow:
         self.root.deiconify()
         self.chrome.apply_native()
         self.opacity = WindowOpacity(self.root, lambda: manager.display_settings)
+        self.body._companion_theme_refresh = self._refresh_play_theme
         self.refresh_menu()
         if self._restore_popout_open:
             self.quests_drawer_open = False
             self.pop_out_quests(save=False)
+
+    def _refresh_play_theme(self):
+        if self.closed or not self.root.winfo_exists():
+            return
+        colors = palette(self.root)
+        self.onboarding_card.configure(highlightbackground=colors.ACCENT)
+        self.next_card.configure(highlightbackground=colors.EDGE)
+        self.char_wrap.configure(highlightbackground=colors.EDGE)
+        self.quests_panel.frame.configure(highlightbackground=colors.EDGE)
+        self.view.target_bar.configure(highlightbackground=colors.EDGE)
+        self.view.target_chip_label.configure(fg=colors.ACCENT)
+        self._refresh_gear_theme()
+        self.quests_panel._refresh_theme()
+        self.view.provider_icon.draw()
+        if self.quests_popout is not None and not self.quests_popout.closed:
+            self.quests_popout.panel.frame.configure(highlightbackground=colors.EDGE)
+            self.quests_popout.panel._refresh_theme()
 
     @property
     def minimum(self):

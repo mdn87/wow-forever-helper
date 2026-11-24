@@ -196,6 +196,31 @@ class HandsFree:
             if current != text and not current.endswith("\n" + text):
                 view.replace_draft("\n".join(filter(None, (current, text))))
 
+        if view is not None and getattr(view, "play_mode", False):
+            if not view.selected and not getattr(view, "active_provider", None):
+                keep_question()
+                detail = "No AI provider detected. Install Codex or Claude Code first. Your spoken question is in the draft."
+                self.bridge.report(request_id, "rejected", detail)
+                self._note(text, "refused", detail)
+                return
+
+            def play_delivered(result, error):
+                if error:
+                    keep_question()
+                self.bridge.report(request_id, "failed" if error else "sent", error or "")
+                self._note(text, "failed" if error else "sent", error or "Sent.")
+
+            reports_fn = getattr(self.window, "_quest_reports_payload", None)
+            if view.send_handsfree(text, request_id=request_id, on_delivery=play_delivered, reports_for_quest=reports_fn):
+                if view.selection_key:
+                    self._last_chat = view.selection_key
+            else:
+                keep_question()
+                detail = view.status.get() or "The chat is busy. Your question is in the draft."
+                self.bridge.report(request_id, "rejected", detail)
+                self._note(text, "refused", detail)
+            return
+
         if view is None or view.selected is None:
             if view:
                 keep_question()

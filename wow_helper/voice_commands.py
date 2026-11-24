@@ -15,12 +15,13 @@ import re
 import unicodedata
 
 MAX_SPOKEN = 1200
-HELP = ("Say a menu item, like open Journal or turn on keep above other windows. In a dialog, say press and a "
-        "button name, check or uncheck a box, choose an option, show a tab, type some text, read it, send, or close. "
-        "For chat, say switch to a session name, new Codex chat, type then send, read the reply, or just talk. "
-        "With the gear comparison open and its shortcut enabled, say compare. For the voice browser, say open the "
-        "browser, look up and a name, open the first result, read the page, read more, scroll down, or go back. "
-        "Say stop hands free to disconnect.")
+HELP = ("Say a menu item, like open Journal or turn on keep above other windows. In Play mode, say what's next, "
+        "refresh quests, pop out quests, dock quests, target quest and a name, clear quest, or switch to Dev mode. "
+        "In a dialog, say press and a button name, check or uncheck a box, choose an option, show a tab, type some "
+        "text, read it, send, or close. For chat, say switch to a session name, new Codex chat, type then send, read "
+        "the reply, or just talk. With the gear comparison open and its shortcut enabled, say compare. For the voice "
+        "browser, say open the browser, look up and a name, open the first result, read the page, read more, scroll "
+        "down, or go back. Say stop hands free to disconnect.")
 
 
 @dataclass(frozen=True)
@@ -196,9 +197,14 @@ class Interpreter:
             getattr(getattr(window, "display", None), "active", None))
         return view if view is not None and hasattr(view, "editor") else None
 
+    def _is_play(self):
+        return getattr(self.window, "kind", None) == "play_mode"
+
     def dialog(self):
         mains = {str(w.root) for w in self.manager.windows}
         for top in reversed(toplevels(self.manager.root)):
+            if getattr(top, "_companion_popout", False):
+                continue
             if str(top) not in mains and str(top) not in self.exclude:
                 return top
         return None
@@ -253,6 +259,15 @@ class Interpreter:
          "browser_more"),
         (r"(?:what's|what is) (?:on )?(?:the |my )?(?:browser|page)(?: showing| on)?|browser status|where is the browser",
          "browser_where"),
+        (r"(?:what'?s next|what is next|next up|next quest|suggest next)", "play_next_up"),
+        (r"(?:refresh quests|refresh snapshot|reload snapshot|update quests)", "play_refresh"),
+        (r"(?:pop out|popout) (?:the )?quests?|open quests window", "play_popout_quests"),
+        (r"dock (?:the )?quests?", "play_dock_quests"),
+        (r"(?:show|open) (?:the )?quests?(?: list| drawer)?", "play_show_quests"),
+        (r"(?:hide|close) (?:the )?quests?(?: list| drawer| window)?", "play_hide_quests"),
+        (r"(?:target|ask about|focus|select) quest (.+)", "play_target_quest"),
+        (r"(?:clear|remove|untarget|stop targeting) (?:the )?quest(?: target)?", "play_clear_quest"),
+        (r"(?:switch to|enter|open) (play|dev) mode", "switch_ui_mode"),
         (r"(?:cancel|never mind|nevermind|close(?: (?:this|the|that))?(?: (?:dialog|panel|popup|box|form))?)", "close"),
         (r"(?:press|click|hit|push|tap) (?:the )?(.+?)(?: button)?", "press"),
         (r"(?:check|tick|turn on|enable|switch on) (.+)", "check_on"),
@@ -314,6 +329,76 @@ class Interpreter:
     def browser_where(self):
         return Outcome("browser", "where")
 
+    # -- Play mode local helpers & mode switch
+    def play_next_up(self):
+        if not self._is_play():
+            return None
+        title = self.window.next_title_var.get().strip()
+        detail = self.window.next_detail_var.get().strip()
+        fresh = self.window.freshness_var.get().strip()
+        parts = [p for p in (title, detail, fresh) if p]
+        return Outcome("done", ". ".join(parts)[:MAX_SPOKEN] or "No Next up suggestion is loaded yet.")
+
+    def play_refresh(self):
+        if not self._is_play():
+            return None
+        self.later(self.window.refresh_snapshot)
+        return Outcome("done", "Refreshing your local WoW snapshot.")
+
+    def play_popout_quests(self):
+        if not self._is_play():
+            return None
+        self.later(self.window.pop_out_quests)
+        return Outcome("done", "Popped out Quests.")
+
+    def play_dock_quests(self):
+        if not self._is_play():
+            return None
+        self.later(self.window.dock_quests)
+        return Outcome("done", "Docked Quests.")
+
+    def play_show_quests(self):
+        if not self._is_play():
+            return None
+        if self.window.quests_popout is not None and not self.window.quests_popout.closed:
+            self.later(self.window.quests_popout.root.lift)
+            return Outcome("done", "Showing Quests window.")
+        self.later(self.window.open_quests_drawer)
+        return Outcome("done", "Showing Quests.")
+
+    def play_hide_quests(self):
+        if not self._is_play():
+            return None
+        def _hide():
+            self.window.close_quests_drawer()
+            self.window.close_quests_popout()
+        self.later(_hide)
+        return Outcome("done", "Hid Quests.")
+
+    def play_target_quest(self, name):
+        if not self._is_play():
+            return None
+        quest = self.window.find_quest_by_name(name)
+        if quest is None:
+            return Outcome("refused", f"No quest matching {name} is in the current snapshot.")
+        self.later(lambda q=quest: self.window.target_quest(q))
+        return Outcome("done", f"Targeting {quest['title']}. Ask a question or say a quick question.")
+
+    def play_clear_quest(self):
+        if not self._is_play():
+            return None
+        if not self.window.view.quest_target:
+            return Outcome("done", "No quest was targeted.")
+        self.later(self.window.clear_quest_target)
+        return Outcome("done", "Cleared quest target.")
+
+    def switch_ui_mode(self, mode):
+        mode = mode.lower()
+        if self.manager.ui_mode == mode:
+            return Outcome("done", f"Already in {'Play' if mode == 'play' else 'Dev'} mode.")
+        self.later(lambda: self.manager.switch_mode(mode))
+        return Outcome("done", f"Switching to {'Play' if mode == 'play' else 'Dev'} mode.")
+
     # -- general
     def help(self):
         return Outcome("done", HELP)
@@ -353,8 +438,25 @@ class Interpreter:
         candidates = self._buttons(top) if top is not None else []
         view = self.view()
         if view is not None and top is None:
-            candidates += [(text_of(b), b) for b in (view.send_button, view.new_chat_button, view.model_button)
-                           if visible(b)]
+            if self._is_play():
+                play_buttons = [
+                    view.send_button,
+                    self.window.quests_button,
+                    self.window.refresh_snapshot_button,
+                    self.window.ask_how_button,
+                    self.window.ask_why_button,
+                    self.window.target_next_button,
+                    self.window.gear_toggle_button,
+                    self.window.ask_gear_button,
+                    self.window.onb_install_button,
+                    self.window.onb_check_button,
+                    self.window.onboarding_skip_button,
+                    *list(getattr(view, "quick_buttons", ())),
+                ]
+                candidates += [(text_of(b), b) for b in play_buttons if visible(b)]
+            else:
+                candidates += [(text_of(b), b) for b in (view.send_button, view.new_chat_button, view.model_button)
+                               if visible(b)]
         if not candidates:
             return None  # Leave "press ..." to a menu entry of that name, then chat.
         button, close = best(target, candidates)
@@ -524,10 +626,18 @@ class Interpreter:
         view = self.view()
         if view is None or not view.editor.get("1.0", "end-1c").strip():
             return Outcome("refused", "The draft is empty. Say type and your message first, or just talk.")
+        draft = view.editor.get("1.0", "end-1c").strip()
+        if self._is_play():
+            if view.selected is None and not getattr(view, "active_provider", None):
+                return Outcome("refused", "No AI provider detected. Install Codex or Claude Code first.")
+            sent = (self.window.send_targeted_composer(draft) if view.quest_target
+                    else view.send_message(draft, clear_draft=True))
+            if not sent:
+                return Outcome("refused", view.status.get() or "The draft was kept.")
+            return Outcome("done", "Draft sent.")
         if view.selected is None:
             view.choose_chat()
             return Outcome("refused", "Your draft is here. Say switch to a chat name or new Codex chat, then send.")
-        draft = view.editor.get("1.0", "end-1c").strip()
         if not view.send_message(draft, clear_draft=True):
             return Outcome("refused", view.status.get() or "The draft was kept.")
         return Outcome("done", "Draft sent.")
@@ -621,6 +731,26 @@ class Interpreter:
     def _menu_rows(self):
         rows = [(label, ("menu", menu, index, kind)) for label, menu, index, kind, _ in
                 menu_entries(self.window.options_menu)]
+        if self._is_play():
+            rows += [(label, ("menu", menu, index, kind)) for label, menu, index, kind, _ in
+                     menu_entries(self.window.actions_menu)]
+            view = self.view()
+            if view is not None:
+                play_aliases = [
+                    ("Journal", view.show_journal_sheet),
+                    ("Screen adviser", view.show_screen_adviser),
+                    ("Live gear comparison", view.show_live_gear),
+                    ("Gear compare", view.show_live_gear),
+                    ("Ask about the last fight", view.show_fight_question),
+                    ("Fight question", view.show_fight_question),
+                    ("Bookmark this moment", view.bookmark_moment),
+                    ("Goals and wishlist", view.show_goals),
+                ]
+                names = {spoken_label(row[0]) for row in rows}
+                for title, fn in play_aliases:
+                    if spoken_label(title) not in names:
+                        rows.append((title, ("play_action", fn, title)))
+            return rows
         from .search import TYPES, SETTINGS_ACTIONS
         names = {spoken_label(row[0]) for row in rows}
         for kind, (title, _) in TYPES.items():
@@ -645,6 +775,12 @@ class Interpreter:
             return Outcome("refused", "Did you mean " + " or ".join(close) + "?")
         if found is None:
             return None
+        if found[0] == "play_action":
+            if toggle is not None:
+                return None
+            _, fn, title = found
+            self.later(fn)
+            return Outcome("done", f"Opening {spoken_label(title)}.")
         if found[0] == "search":
             _, kind, action, title = found
             from .search import open_row
