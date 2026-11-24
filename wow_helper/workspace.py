@@ -825,7 +825,10 @@ class WindowManager:
         apply_theme(self.root, self.display_settings["theme"])
         for window in self.windows:
             if not window.closed:
-                window.opacity.apply()
+                if hasattr(window, "apply_opacity"):
+                    window.apply_opacity()
+                else:
+                    window.opacity.apply()
 
     def _load(self):
         if not self.layout_path:
@@ -1023,6 +1026,8 @@ class WindowManager:
             return
         for window in self.windows:
             window.root.withdraw()
+            if hasattr(window, "hide_auxiliary"):
+                window.hide_auxiliary()
 
     def reveal(self, window):
         if self.closed or window not in self.windows:
@@ -1039,6 +1044,8 @@ class WindowManager:
         else:
             window._place()
         window.root.lift()
+        if hasattr(window, "reveal_auxiliary"):
+            window.reveal_auxiliary()
 
     def arrange(self, source):
         """Recover all windows on the source monitor through an explicit menu action."""

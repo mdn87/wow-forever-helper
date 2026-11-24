@@ -12,6 +12,7 @@ from .chat import ChatError, MAX_MESSAGE
 from .chat_window import BACKGROUND_JOBS, ChatWindow
 from .interface import WindowOpacity
 from .journal_ui import style_journal_tree
+from .play_quests import QuestListPanel, QuestsPopoutWindow, quick_questions_for
 from .play_state import (
     PLAY_DEFAULT_BOUNDS,
     PLAY_MINIMUM,
@@ -20,7 +21,7 @@ from .play_state import (
     next_up_summary,
     pick_provider,
 )
-from .quest_chat import INSTRUCTIONS as QUEST_INSTRUCTIONS, quest_context
+from .quest_chat import INSTRUCTIONS as QUEST_INSTRUCTIONS, quest_context, quest_identity
 from .response_wait import elapsed
 from .theme import BusyBar, is_modern, menu as themed_menu, palette, settings_icon
 from .window_frame import WindowFrame
@@ -125,7 +126,9 @@ class PlayChatView(ChatWindow):
 
     def __init__(self, root, service, *, activity, window_id, edition="_forever_",
                  journal_id=None, state=None, on_change=None, open_session_keys=None,
-                 provider_probe=None, preferred_provider=None, on_tick_cb=None, on_provider_change=None):
+                 provider_probe=None, preferred_provider=None, on_tick_cb=None,
+                 on_provider_change=None, on_quick_question=None, on_send_targeted=None,
+                 on_clear_target=None):
         self.kind = "chat"
         self.activity = activity
         self.window_id = str(window_id)
@@ -147,11 +150,16 @@ class PlayChatView(ChatWindow):
         self.provider_probe = provider_probe
         self.preferred_provider = preferred_provider
         self._on_provider_change = on_provider_change
+        self._on_quick_question = on_quick_question
+        self._on_send_targeted = on_send_targeted
+        self._on_clear_target = on_clear_target
         self._provider_list = []
         self.active_provider = None
         self._on_tick_cb = on_tick_cb
         self.activity_notice = None
         self._hover_saved_status = None
+        self.quest_target = None
+        self.quick_buttons = []
         super().__init__(
             root, service, embedded=True, state=state, on_change=on_change,
             open_session_keys=open_session_keys,
@@ -163,6 +171,27 @@ class PlayChatView(ChatWindow):
         self.subtitle_label.pack_forget()
         self.draft_anchor.pack_forget()
         self._reply_pin_btn.pack_forget()
+        # Quest target chip + 2-3 tailored quick questions bar (hidden until a quest is targeted).
+        from tkinter import ttk
+        colors = palette(root)
+        self.target_bar = self.tk.Frame(
+            self.root, bg=colors.PANEL, padx=6, pady=4,
+            highlightthickness=1, highlightbackground=colors.EDGE,
+        )
+        chip_row = self.tk.Frame(self.target_bar, bg=colors.PANEL)
+        chip_row.pack(fill="x")
+        self.target_chip_var = self.tk.StringVar(master=root, value="")
+        self.target_chip_label = self.tk.Label(
+            chip_row, textvariable=self.target_chip_var, bg=colors.PANEL, fg=colors.ACCENT,
+            font=("Segoe UI", 8, "bold"), anchor="w", justify="left", wraplength=340,
+        )
+        self.target_chip_label.pack(side="left", fill="x", expand=True)
+        self.target_clear_button = ttk.Button(
+            chip_row, text="×", style="Window.TButton", command=self._clear_target_clicked,
+        )
+        self.target_clear_button.pack(side="right", padx=(4, 0))
+        self.quick_row = self.tk.Frame(self.target_bar, bg=colors.PANEL)
+        self.quick_row.pack(fill="x", pady=(3, 0))
         # Compact provider icon beside the Send button (auto-picked, click toggles if both installed).
         self.provider_icon = ProviderIcon(
             self._composer, on_click=self.cycle_provider, on_hover=self._provider_hover,
@@ -170,6 +199,54 @@ class PlayChatView(ChatWindow):
         self.provider_icon.canvas.pack(side="right", anchor="s", padx=(4, 0), before=self.send_button)
         self._refresh_provider_choice()
         self.status.set("Ready · Ask any WoW question")
+
+    def _clear_target_clicked(self):
+        if self._on_clear_target:
+            self._on_clear_target()
+        else:
+            self.set_quest_target(None)
+
+    def set_quest_target(self, target):
+        from tkinter import ttk
+        self.quest_target = deepcopy(target) if target else None
+        for btn in self.quick_buttons:
+            btn.destroy()
+        self.quick_buttons = []
+        if not self.quest_target:
+            self.target_chip_var.set("")
+            if self.target_bar.winfo_manager():
+                self.target_bar.pack_forget()
+            return
+        quest = self.quest_target["quest"]
+        title = quest.get("title") or "Quest"
+        self.target_chip_var.set(f"About: {title}")
+        for label, question in quick_questions_for(quest):
+            btn = ttk.Button(
+                self.quick_row, text=label, style="Agent.TButton",
+                command=lambda q=question: self._quick_clicked(q),
+            )
+            btn.pack(side="left", padx=(0, 4))
+            self.quick_buttons.append(btn)
+        if not self.target_bar.winfo_manager():
+            self.target_bar.pack(before=self._composer, fill="x", padx=2, pady=(2, 3))
+
+    def _quick_clicked(self, question):
+        if self._on_quick_question:
+            self._on_quick_question(question)
+
+    def send(self, _event=None):
+        if _event is not None and self._held_enter:
+            return "break"
+        if _event is not None:
+            self._held_enter = True
+        text = self.editor.get("1.0", "end-1c").strip()
+        if not text:
+            return "break"
+        if self.quest_target and self._on_send_targeted:
+            self._on_send_targeted(text)
+            return "break"
+        self.send_message(text, clear_draft=True)
+        return "break"
 
     def _refresh_provider_choice(self):
         probe = self.provider_probe or detect_available_providers
@@ -322,15 +399,16 @@ class PlayChatView(ChatWindow):
         )
 
     def send_context_question(self, label, question, *, reports=None, instructions=None, clear_draft=False):
-        """Explicitly send one question bundled with local read-only WoW context, keeping unsent drafts intact."""
-        if self.jobs - BACKGROUND_JOBS or self._usage_dialog or not question.strip():
+        """Explicitly send one question bundled with local read-only WoW context."""
+        raw_question = question.strip()
+        if self.jobs - BACKGROUND_JOBS or self._usage_dialog or not raw_question:
             return False
         edition = wtf.edition_label(self.profile["flavor"])
         request_id = str(uuid.uuid4())
         packet = {
             "window": f"Play question · {label}" if label else "Play question",
             "edition": edition,
-            "task": question.strip()[:2000],
+            "task": raw_question[:2000],
             "instructions": instructions or PLAY_INSTRUCTIONS,
             "skills": [],
             "reports": deepcopy(reports) if reports else {},
@@ -342,7 +420,19 @@ class PlayChatView(ChatWindow):
         except (OSError, ValueError):
             self.status.set("Could not prepare context for this question. Nothing was sent.")
             return False
-        return self.send_message(body, request_id=request_id, clear_draft=clear_draft)
+        on_delivery = None
+        if clear_draft:
+            def _clear_on_delivery(_result, error):
+                if error is not None or self.closed:
+                    return
+                if self.editor.get("1.0", "end-1c").strip() == raw_question:
+                    self.editor.delete("1.0", "end")
+                    if self.selection_key:
+                        self.drafts[self.selection_key] = ""
+                    self._resize_editor()
+                    self.on_change()
+            on_delivery = _clear_on_delivery
+        return self.send_message(body, request_id=request_id, on_delivery=on_delivery, clear_draft=False)
 
     def on_tick(self):
         if not self.closed and self._on_tick_cb is not None:
@@ -482,6 +572,9 @@ class PlayWindow:
         self._gear_links = {}
         self._snapshot_busy = False
         self._pending_snapshot_refresh = True
+        self.quests_drawer_open = bool(state.get("quests_drawer_open", False))
+        self.quests_popout = None
+        self._restore_popout_open = bool(state.get("quests_popout_open", False))
 
         tk = manager.tk
         self.tk = tk
@@ -632,6 +725,10 @@ class PlayWindow:
             next_actions, text="Ask why", style="Agent.TButton", command=self.ask_next_why, state="disabled",
         )
         self.ask_why_button.pack(side="left", padx=(0, 4))
+        self.target_next_button = ttk.Button(
+            next_actions, text="Target", style="Agent.TButton", command=self.target_next_quest, state="disabled",
+        )
+        self.target_next_button.pack(side="left", padx=(0, 4))
         self.setup_cta_button = ttk.Button(
             next_actions, text="Set up WoW addon…", style="Primary.TButton",
             command=lambda: manager.show_setup_health(self),
@@ -693,6 +790,18 @@ class PlayWindow:
         if self.char_expanded:
             self.gear_drawer.pack(fill="x", pady=(4, 0))
 
+        # Collapsible docked Quests drawer (can also be popped out to an adjacent non-overlapping window).
+        self.quests_panel = QuestListPanel(
+            self.body,
+            mode="docked",
+            on_select=self.target_quest,
+            on_toggle_popout=self.pop_out_quests,
+            on_refresh=self.refresh_snapshot,
+            on_close=self.close_quests_drawer,
+        )
+        if self.quests_drawer_open and not self._restore_popout_open:
+            self.quests_panel.frame.pack(fill="x", padx=8, pady=(0, 4))
+
         # Ask conversation host (fills remaining height).
         self.chat_host = tk.Frame(self.body, bg=colors.PANEL)
         self.chat_host.pack(fill="both", expand=True, padx=4, pady=(0, 4))
@@ -709,6 +818,9 @@ class PlayWindow:
             preferred_provider=self.preferred_provider,
             on_tick_cb=self._on_tick,
             on_provider_change=self._provider_changed,
+            on_quick_question=self.ask_targeted_quick,
+            on_send_targeted=self.send_targeted_composer,
+            on_clear_target=self.clear_quest_target,
         )
 
         # Populate Actions popup menu (wired to PlayChatView dialogs).
@@ -721,6 +833,9 @@ class PlayWindow:
         self.chrome.apply_native()
         self.opacity = WindowOpacity(self.root, lambda: manager.display_settings)
         self.refresh_menu()
+        if self._restore_popout_open:
+            self.quests_drawer_open = False
+            self.pop_out_quests(save=False)
 
     @property
     def minimum(self):
@@ -751,8 +866,25 @@ class PlayWindow:
 
     def set_topmost(self):
         self.root.update_idletasks()
-        self.root.attributes("-topmost", self.topmost.get())
+        value = self.topmost.get()
+        self.root.attributes("-topmost", value)
+        if self.quests_popout is not None:
+            self.quests_popout.set_topmost(value)
         self.manager.schedule_save()
+
+    def apply_opacity(self):
+        self.opacity.apply()
+        if self.quests_popout is not None and not self.quests_popout.closed:
+            self.quests_popout.opacity.apply()
+
+    def hide_auxiliary(self):
+        if self.quests_popout is not None and not self.quests_popout.closed:
+            self.quests_popout.root.withdraw()
+
+    def reveal_auxiliary(self):
+        if self.quests_popout is not None and not self.quests_popout.closed:
+            self.quests_popout.root.deiconify()
+            self.quests_popout.root.lift()
 
     def set_edition(self, flavor):
         if flavor not in FLAVORS.values() or flavor == self.edition:
@@ -762,6 +894,8 @@ class PlayWindow:
         self.caption = f"WoW Forever Helper · {wtf.edition_label(flavor)}"
         self.root.title(self.caption)
         self.chrome.caption.set(self.caption)
+        if self.quests_popout is not None:
+            self.quests_popout.set_edition_title(flavor)
         self.view.set_edition(flavor)
         self.manager.schedule_save()
         self.refresh_snapshot()
@@ -815,8 +949,138 @@ class PlayWindow:
         self.manager.schedule_save()
 
     def toggle_quests(self):
-        # Implemented in Slice 4; safe no-op notice in Slice 2 shell.
-        self.set_notice("Refresh reads your saved quests; quest targeting drawer lands in the next slice.")
+        if self.quests_popout is not None and not self.quests_popout.closed:
+            self.quests_popout.root.deiconify()
+            self.quests_popout.root.lift()
+            return
+        if self.quests_drawer_open:
+            self.close_quests_drawer()
+        else:
+            self.open_quests_drawer()
+
+    def open_quests_drawer(self, *, save=True):
+        if self.quests_popout is not None and not self.quests_popout.closed:
+            self.quests_popout.close(save=False)
+        self.quests_drawer_open = True
+        self.state["quests_drawer_open"] = True
+        self.state["quests_popout_open"] = False
+        if not self.quests_panel.frame.winfo_manager():
+            self.quests_panel.frame.pack(fill="x", padx=8, pady=(0, 4), before=self.chat_host)
+        self.quests_panel.set_report(
+            self.quest_report, edition=self.edition, targeted_identity=self.targeted_quest_identity(),
+        )
+        if save:
+            self.manager.schedule_save()
+
+    def close_quests_drawer(self, *, save=True):
+        self.quests_drawer_open = False
+        self.state["quests_drawer_open"] = False
+        if self.quests_panel.frame.winfo_manager():
+            self.quests_panel.frame.pack_forget()
+        if save:
+            self.manager.schedule_save()
+
+    def pop_out_quests(self, *, save=True):
+        if self.quests_drawer_open:
+            self.close_quests_drawer(save=False)
+        if self.quests_popout is not None and not self.quests_popout.closed:
+            self.quests_popout.root.deiconify()
+            self.quests_popout.root.lift()
+            return self.quests_popout
+        self.state["quests_popout_open"] = True
+        self.quests_popout = QuestsPopoutWindow(self)
+        if save:
+            self.manager.schedule_save()
+        return self.quests_popout
+
+    def dock_quests(self):
+        if self.quests_popout is not None and not self.quests_popout.closed:
+            self.quests_popout.close(save=False)
+        self.open_quests_drawer(save=True)
+
+    def close_quests_popout(self):
+        if self.quests_popout is not None and not self.quests_popout.closed:
+            self.quests_popout.close(save=True)
+
+    def targeted_quest_identity(self):
+        return self.view.quest_target["identity"] if self.view.quest_target else None
+
+    def target_quest(self, quest):
+        if not isinstance(quest, dict) or not quest.get("title"):
+            return
+        ident = quest_identity(quest, wtf.edition_label(self.edition))
+        if self.view.quest_target and self.view.quest_target["identity"] == ident and self.view.quest_target["quest"] == quest:
+            self.view.editor.focus_set()
+            return
+        self.view.set_quest_target({"identity": ident, "quest": deepcopy(quest)})
+        self.quests_panel.select_quest_identity(ident)
+        if self.quests_popout is not None:
+            self.quests_popout.select_quest_identity(ident)
+        self.view.editor.focus_set()
+
+    def target_next_quest(self):
+        quest = self._top_quest()
+        if quest is None:
+            self.set_notice("Refresh a WoW snapshot with an active quest first.")
+            return
+        self.target_quest(quest)
+
+    def clear_quest_target(self, *, notice=None):
+        self.view.set_quest_target(None)
+        self.quests_panel.select_quest_identity(None)
+        if self.quests_popout is not None:
+            self.quests_popout.select_quest_identity(None)
+        if notice:
+            self.set_notice(notice)
+
+    def find_quest_by_name(self, query):
+        """Find a quest or nearby pickup by exact or partial case-insensitive title."""
+        needle = str(query or "").strip().casefold()
+        if not needle or not isinstance(self.quest_report, dict):
+            return None
+        qdata = self.quest_report.get("data") or {}
+        candidates = list(qdata.get("plan") or [])
+        for raw in qdata.get("available") or []:
+            candidates.append({
+                "action": "pickup",
+                "id": raw.get("id"),
+                "title": raw.get("title") or "",
+                "zone": (qdata.get("player") or {}).get("zone"),
+                "level": None,
+                "remaining": [],
+                "notes": [raw["quest_line"]] if raw.get("quest_line") else [],
+                "link": raw.get("link"),
+            })
+        exact = next((q for q in candidates if (q.get("title") or "").strip().casefold() == needle), None)
+        if exact is not None:
+            return exact
+        return next((q for q in candidates if needle in (q.get("title") or "").casefold()), None)
+
+    def ask_targeted_quick(self, question):
+        target = self.view.quest_target
+        if not target:
+            return False
+        quest = target["quest"]
+        return self.view.send_context_question(
+            quest.get("title") or "Quest",
+            question,
+            reports=self._quest_reports_payload(quest),
+            instructions=QUEST_INSTRUCTIONS + "\n\n" + PLAY_INSTRUCTIONS,
+            clear_draft=False,
+        )
+
+    def send_targeted_composer(self, question):
+        target = self.view.quest_target
+        if not target:
+            return self.view.send_message(question, clear_draft=True)
+        quest = target["quest"]
+        return self.view.send_context_question(
+            quest.get("title") or "Quest",
+            question,
+            reports=self._quest_reports_payload(quest),
+            instructions=QUEST_INSTRUCTIONS + "\n\n" + PLAY_INSTRUCTIONS,
+            clear_draft=True,
+        )
 
     def _provider_changed(self, provider):
         self.preferred_provider = provider
@@ -926,10 +1190,45 @@ class PlayWindow:
         self.next_detail_var.set(str(error))
         self.ask_how_button.configure(state="disabled")
         self.ask_why_button.configure(state="disabled")
+        self.target_next_button.configure(state="disabled")
         if not self.setup_cta_button.winfo_manager():
             self.setup_cta_button.pack(side="right")
         self.char_strip_var.set("Character: no snapshot yet")
         self._populate_gear_table([])
+        self.quests_panel.set_report(None, edition=self.edition)
+        if self.quests_popout is not None:
+            self.quests_popout.refresh_report(None, self.edition)
+
+    def _reconcile_quest_target(self, qdata):
+        target = self.view.quest_target
+        if not target:
+            return
+        edition_name = wtf.edition_label(self.edition)
+        target_id = target["identity"]
+        plan = qdata.get("plan") or [] if isinstance(qdata, dict) else []
+        for item in plan:
+            if quest_identity(item, edition_name) == target_id:
+                self.view.set_quest_target({"identity": target_id, "quest": deepcopy(item)})
+                return
+        # Check nearby pickups too if the user targeted a pickup.
+        if target["quest"].get("action") == "pickup" and isinstance(qdata, dict):
+            here = (qdata.get("player") or {}).get("zone")
+            for raw in qdata.get("available") or []:
+                pickup = {
+                    "action": "pickup",
+                    "id": raw.get("id"),
+                    "title": raw.get("title") or "",
+                    "zone": here,
+                    "level": None,
+                    "remaining": [],
+                    "notes": [raw["quest_line"]] if raw.get("quest_line") else [],
+                    "link": raw.get("link"),
+                }
+                if quest_identity(pickup, edition_name) == target_id:
+                    self.view.set_quest_target({"identity": target_id, "quest": pickup})
+                    return
+        old_title = target["quest"].get("title") or "that quest"
+        self.clear_quest_target(notice=f"Cleared quest target — \"{old_title}\" is no longer in your quest log.")
 
     def _apply_reports(self, reports):
         self.quest_report = reports.get("quests")
@@ -949,6 +1248,12 @@ class PlayWindow:
             has_quest = summary["quest"] is not None
             self.ask_how_button.configure(state="normal" if has_quest else "disabled")
             self.ask_why_button.configure(state="normal" if has_quest else "disabled")
+            self.target_next_button.configure(state="normal" if has_quest else "disabled")
+        self._reconcile_quest_target(qdata)
+        targeted_id = self.targeted_quest_identity()
+        self.quests_panel.set_report(self.quest_report, edition=self.edition, targeted_identity=targeted_id)
+        if self.quests_popout is not None:
+            self.quests_popout.refresh_report(self.quest_report, self.edition, targeted_identity=targeted_id)
         cdata = self.char_report.get("data") if isinstance(self.char_report, dict) else None
         strip = character_strip_summary(cdata)
         self.char_strip_var.set(strip["text"])
@@ -1024,6 +1329,8 @@ class PlayWindow:
             self.next_title_label.configure(wraplength=wrap)
             self.next_detail_label.configure(wraplength=wrap)
             self.char_strip_label.configure(wraplength=max(160, event.width - 110))
+            self.quests_panel.set_wrap(event.width)
+            self.view.target_chip_label.configure(wraplength=max(160, event.width - 70))
         if self.root.state() == "normal" and self.root.winfo_width() > 1:
             self.capture_bounds()
             self.manager.schedule_save()
@@ -1037,6 +1344,9 @@ class PlayWindow:
         return dict(self.bounds)
 
     def play_snapshot(self):
+        pop_open = bool(self.quests_popout is not None and not self.quests_popout.closed)
+        pop_bounds = (self.quests_popout.capture_bounds() if pop_open
+                      else self.state.get("quests_popout_bounds"))
         return {
             "version": 1,
             "bounds": self.capture_bounds(),
@@ -1045,9 +1355,9 @@ class PlayWindow:
             "edition": self.edition,
             "provider": self.preferred_provider,
             "auto_refresh": self.auto_refresh.get(),
-            "quests_drawer_open": self.state.get("quests_drawer_open", False),
-            "quests_popout_open": self.state.get("quests_popout_open", False),
-            "quests_popout_bounds": self.state.get("quests_popout_bounds"),
+            "quests_drawer_open": bool(self.quests_drawer_open and not pop_open),
+            "quests_popout_open": pop_open,
+            "quests_popout_bounds": pop_bounds,
             "character_expanded": self.char_expanded,
             "onboarding_dismissed": self.state.get("onboarding_dismissed", False),
             "journal_id": self.view.journal_id,
@@ -1058,6 +1368,8 @@ class PlayWindow:
         if self.closed:
             return
         self.closed = True
+        if self.quests_popout is not None and not self.quests_popout.closed:
+            self.quests_popout.close(save=False)
         if self.manager._voice_dialog and self.manager._voice_dialog.window is self:
             self.manager._voice_dialog.close()
         if self.manager._handsfree_dialog and self.manager._handsfree_dialog.window is self:
