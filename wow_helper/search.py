@@ -28,7 +28,9 @@ SETTINGS_ACTIONS = (("interface", "Interface and transparency"), ("layouts", "Ac
                     ("fight", "Ask about the last fight (combat log)"),
                     ("goals", "Personal goals and wishlist"),
                     ("history", "Activity history"),
-                    ("chain", "Selected quest chain and prerequisites"))
+                    ("chain", "Selected quest chain and prerequisites"),
+                    ("switch_play_mode", "Switch to Play mode"),
+                    ("switch_dev_mode", "Switch to Dev mode"))
 
 
 def folded(text):
@@ -148,6 +150,10 @@ def open_row(manager, window, row):
         show_display_setup(manager, window.root)
     elif target == "setup_health":
         manager.show_setup_health(window)
+    elif target == "switch_play_mode":
+        manager.switch_mode("play")
+    elif target == "switch_dev_mode":
+        manager.switch_mode("dev")
     elif target in {"appearance", "setup"} and view:
         (view.show_appearance if target == "appearance" else view.show_setup)()
     elif target in {"live_gear", "combat", "model_settings", "bookmark", "pin_reply",

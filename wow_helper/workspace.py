@@ -119,6 +119,7 @@ class CompanionWindow:
         self.preferences_menu.add_command(label="WoW companion displays…", command=lambda: show_display_setup(manager, self.root))
         self.preferences_menu.add_command(label="WoW setup & addon health…", command=lambda: manager.show_setup_health(self))
         self.preferences_menu.add_separator()
+        self.preferences_menu.add_command(label="Switch to Play mode", command=lambda: manager.switch_mode("play"))
         self.preferences_menu.add_command(label="Usage study…", command=lambda: manager.show_usage_study(self))
         self.notice = tk.StringVar(master=self.root)
         self._system_notice = ""
@@ -385,18 +386,29 @@ class CompanionWindow:
 
 class WindowManager:
     def __init__(self, root, *, service_factory=ChatService, activity_factory=None, layout_path=LAYOUT_PATH, areas=None,
-                 handsfree_factory=None):
+                 handsfree_factory=None, settings_path=None, ui_mode=None, provider_probe=None):
         import tkinter as tk
+        from .play_state import load_play_state, read_ui_mode
 
         self.tk, self.root = tk, root
         self.service_factory = service_factory
         self.layout_path = Path(layout_path) if layout_path is not None else None
+        self.play_path = self.layout_path.with_name("play.json") if self.layout_path is not None else None
         self.saved_layouts = SavedLayouts(self.layout_path.with_name("activity-layouts.json") if self.layout_path else None)
         self.activity_factory = activity_factory or (lambda: ActivityService(self.layout_path.parent if self.layout_path else CHAT_STATE))
+        if settings_path is not None:
+            self.settings_path = Path(settings_path)
+        elif self.layout_path is not None and self.layout_path != LAYOUT_PATH:
+            self.settings_path = self.layout_path.with_name("companion.json")
+        else:
+            self.settings_path = self.activity_factory().settings
+        self.provider_probe = provider_probe
         from .activity_history import ActivityHistory
         self.activity_history = ActivityHistory(self.activity_factory().storage)
         self.lock = LayoutLock(self.layout_path)
         self.windows = []
+        self._saved_dev_windows = []
+        self._saved_play_state = None
         self.closed = False
         self.loading = True
         self._save_after = None
@@ -419,35 +431,21 @@ class WindowManager:
         self.interface = interface_settings(None)
         self.next_number = 1
         self.areas = areas or display_workareas(root)
+        self.ui_mode = ui_mode if ui_mode in {"play", "dev"} else read_ui_mode(self.settings_path, self.layout_path)
         root.withdraw()
         root.report_callback_exception = self._callback_error
         try:
             layout = self._load()
             self.interface = interface_settings(layout.get("interface"))
             apply_theme(root, self.interface["theme"])
-            records = layout.get("windows", [])
-            records = records[:MAX_WINDOWS] if isinstance(records, list) else []
-            used_ids, used_numbers = set(), set()
-            for raw in records:
-                if not isinstance(raw, dict) or raw.get("kind") not in (*TYPES, *DISPLAY_TYPES, "chooser", "play"):
-                    continue
-                record = dict(raw)
-                try:
-                    record["id"] = str(uuid.UUID(str(record.get("id"))))
-                except ValueError:
-                    record["id"] = str(uuid.uuid4())
-                if record["id"] in used_ids:
-                    record["id"] = str(uuid.uuid4())
-                number = record.get("number")
-                if type(number) is not int or not 1 <= number <= 100_000 or number in used_numbers:
-                    number = self.next_number
-                record["number"] = number
-                used_ids.add(record["id"])
-                used_numbers.add(number)
-                self.next_number = max(self.next_number, number + 1)
-                self._add(record)
-            if not self.windows:
-                self.new_window(kind="chat")
+            raw_windows = layout.get("windows", [])
+            self._saved_dev_windows = deepcopy(raw_windows[:MAX_WINDOWS]) if isinstance(raw_windows, list) else []
+            if self.ui_mode == "play":
+                play_data = load_play_state(self.play_path)
+                self._saved_play_state = deepcopy(play_data)
+                self._open_play_window(play_data)
+            else:
+                self._open_dev_windows(self._saved_dev_windows)
             self.loading = False
             self.handsfree.restore(layout.get("handsfree"))
             self.record_usage("companion", "start")
@@ -459,6 +457,78 @@ class WindowManager:
                 window.dispose()
             self.lock.close()
             raise
+
+    def _open_play_window(self, play_data):
+        from .play_window import PlayWindow
+        window = PlayWindow(self, play_data)
+        self.windows.append(window)
+        return window
+
+    def _open_dev_windows(self, records):
+        used_ids, used_numbers = set(), set()
+        for raw in records[:MAX_WINDOWS]:
+            if not isinstance(raw, dict) or raw.get("kind") not in (*TYPES, *DISPLAY_TYPES, "chooser", "play"):
+                continue
+            record = dict(raw)
+            try:
+                record["id"] = str(uuid.UUID(str(record.get("id"))))
+            except ValueError:
+                record["id"] = str(uuid.uuid4())
+            if record["id"] in used_ids:
+                record["id"] = str(uuid.uuid4())
+            number = record.get("number")
+            if type(number) is not int or not 1 <= number <= 100_000 or number in used_numbers:
+                number = self.next_number
+            record["number"] = number
+            used_ids.add(record["id"])
+            used_numbers.add(number)
+            self.next_number = max(self.next_number, number + 1)
+            self._add(record)
+        if not self.windows:
+            self.new_window(kind="chat")
+
+    def switch_mode(self, target_mode):
+        """Switch between Play mode and Dev mode without losing either mode's saved state."""
+        from .play_state import load_play_state, save_ui_mode
+        if self.closed or target_mode not in {"play", "dev"} or target_mode == self.ui_mode:
+            return True
+        if not self.save_layout():
+            return False
+        if self.ui_mode == "play" and self.windows:
+            self._saved_play_state = self.windows[0].play_snapshot()
+        elif self.ui_mode == "dev":
+            self._saved_dev_windows = [w.snapshot() for w in self.windows]
+        try:
+            save_ui_mode(self.settings_path, target_mode)
+        except OSError:
+            for window in self.windows:
+                window.set_notice("Could not save mode choice. Keeping current windows.")
+            return False
+        was_hf = self.handsfree.connected
+        if was_hf:
+            self.handsfree.disconnect("Reconnecting after mode switch…")
+        self.loading = True
+        try:
+            for window in list(self.windows):
+                window.dispose()
+            self.windows.clear()
+            self.ui_mode = target_mode
+            if target_mode == "play":
+                play_data = (deepcopy(self._saved_play_state) if self._saved_play_state is not None
+                             else load_play_state(self.play_path))
+                self._open_play_window(play_data)
+            else:
+                self._open_dev_windows(self._saved_dev_windows)
+        finally:
+            self.loading = False
+        if was_hf:
+            candidate = next((w for w in self.windows if w.view and hasattr(w.view, "editor")), None)
+            if candidate is not None:
+                self.handsfree.connect(candidate)
+        self.refresh_menus()
+        self.refresh_mode_badges()
+        self.save_layout()
+        return True
 
     def show_voice_input(self, window):
         from .voice_ui import VoiceDialog
@@ -884,6 +954,9 @@ class WindowManager:
 
     def refresh_menus(self):
         for window in self.windows:
+            if hasattr(window, "refresh_menu"):
+                window.refresh_menu()
+                continue
             window.new_button.configure(state="disabled" if len(self.windows) >= MAX_WINDOWS else "normal")
             window.arrange_menu.entryconfigure(
                 window.hide_menu_index, state="normal" if self.can_reopen else "disabled",
@@ -1006,6 +1079,7 @@ class WindowManager:
         self._save_after = self.root.after(500, self.save_layout)
 
     def save_layout(self):
+        from .play_state import save_play_state
         if self.closed:
             return True
         if self._save_after is not None:
@@ -1014,9 +1088,22 @@ class WindowManager:
         if self.layout_path is None:
             return True
         try:
-            data = {"version": 1, "interface": dict(self.interface), "handsfree": self.handsfree.settings(),
-                    "windows": [window.snapshot() for window in self.windows]}
-            write_json(self.layout_path, data)
+            if self.ui_mode == "play":
+                if self.windows:
+                    play_data = self.windows[0].play_snapshot()
+                    save_play_state(self.play_path, play_data)
+                    self._saved_play_state = deepcopy(play_data)
+                # Keep Dev windows untouched while persisting shared interface & handsfree settings.
+                if self.layout_path.exists() or self._saved_dev_windows:
+                    data = {"version": 1, "interface": dict(self.interface), "handsfree": self.handsfree.settings(),
+                            "windows": deepcopy(self._saved_dev_windows)}
+                    write_json(self.layout_path, data)
+            else:
+                dev_windows = [window.snapshot() for window in self.windows]
+                data = {"version": 1, "interface": dict(self.interface), "handsfree": self.handsfree.settings(),
+                        "windows": dev_windows}
+                write_json(self.layout_path, data)
+                self._saved_dev_windows = deepcopy(dev_windows)
         except (OSError, ChatError):
             for window in self.windows:
                 window.set_notice("Could not save windows. Keep the companion open and try again.", system=True)

@@ -157,12 +157,13 @@ def manager_factory(tmp_path, desktop):
     tk, parent = desktop
     managers, views = [], []
 
-    def create(path=tmp_path / "windows.json", service=Service, activity=None):
+    def create(path=tmp_path / "windows.json", service=Service, activity=None, **kwargs):
+        kwargs.setdefault("ui_mode", "dev")
         root = tk.Toplevel(parent)
         root.withdraw()
         manager = WindowManager(root, service_factory=service,
                                 activity_factory=activity or (lambda: SyntheticActivities(tmp_path / "activities")),
-                                layout_path=path)
+                                layout_path=path, **kwargs)
         managers.append(manager)
         root.update()
         for window in manager.windows:
