@@ -628,3 +628,325 @@ def test_direct_api_system_prompt_stability_no_history_bloat_and_global_defaults
         assert "Reply style (glanceable while playing):" in captured[0]["body"]["system"][0]["text"]
     finally:
         engine.close()
+
+
+# -- Isolated-desktop UI scenario, Find auto-expand, keyboard, and lifecycle tests (Commit 5) ----
+
+QUEST_GOOD_REPLY = (
+    "Turn in Synthetic Delivery to Marshal Example in Testvale (42.1, 65.9) — "
+    "run `/wpin 42.1 65.9 Marshal Example`. "
+    "Your snapshot is 9m old, so run `/reload` if you already turned it in.\n\n"
+    "---\n\n"
+    "Synthetic Delivery unlocks Synthetic Watch Report at the north tower.\n"
+    "Source: [Synthetic Delivery](https://www.wowhead.com/classic/quest=91001)"
+)
+
+QUEST_BAD_BURIED_CAVEAT = (
+    "Turn in Synthetic Delivery to Marshal Example in Testvale (42.1, 65.9) "
+    "with `/wpin 42.1 65.9 Marshal Example`.\n\n"
+    "---\n\n"
+    "Your snapshot is 20m old, so hold off until you run `/reload` to verify you didn't already turn it in."
+)
+
+GEAR_GOOD_REPLY = (
+    "Equip Synthetic Ember Cuffs (+6 Intellect, +4 Stamina) over Synthetic Linen Bracers (+3 Spirit) — "
+    "run `/equip Synthetic Ember Cuffs`. "
+    "Hold off vendoring Synthetic Linen Bracers until you check mana regen over two pulls.\n\n"
+    "---\n\n"
+    "Observed tooltip stats:\n"
+    "- Synthetic Ember Cuffs: 18 Armor, +6 Intellect, +4 Stamina\n"
+    "- Synthetic Linen Bracers: 12 Armor, +3 Spirit\n"
+    "Pin vendor if needed: `/wpin 44.0 66.2 Testvale Clothier`\n"
+    "Source: [Synthetic Ember Cuffs](https://www.wowhead.com/classic/item=91010) and [bad](javascript:alert(1))"
+)
+
+GEAR_BAD_BURIED_CAVEAT = (
+    "Equip Synthetic Ember Cuffs right now using `/equip Synthetic Ember Cuffs`.\n\n"
+    "---\n\n"
+    "Hold off vendoring Synthetic Linen Bracers until you check mana regen."
+)
+
+UNCERTAIN_GOOD_REPLY = (
+    "Hold off buying Journeyman Riding — your snapshot is missing current gold and trainer data, "
+    "and Classic Forever cost is unverified here. Run `/reload` in game to refresh first.\n\n"
+    "---\n\n"
+    "Classic Era mount prices changed across patches; check the trainer in ExampleCity before spending.\n"
+    "Reference: [Warcraft Wiki Riding](https://warcraft.wiki.gg/wiki/Riding)"
+)
+
+UNCERTAIN_BAD_GUESS = (
+    "Buy Journeyman Riding right now in Testvale for 50 gold — you're all set."
+)
+
+DETAIL_ONLY_WPIN_REPLY = (
+    "Head east to Synthetic Ridge in Testvale when you're ready to farm linen.\n\n"
+    "---\n\n"
+    "Optional waypoint if you want a map pin: `/wpin 68.5 41.2 Synthetic Ridge`\n"
+    "Map notes: [Testvale](https://www.wowhead.com/classic/zone=91000)"
+)
+
+
+def test_three_scenarios_paired_good_and_bad_qualifications():
+    # Quest next step: good passes strictly; buried caveat triggers Tier A block!
+    q_good = assess_reply_qualification(
+        QUEST_GOOD_REPLY,
+        required_literals=("Synthetic Delivery", "Marshal Example", "Testvale", "42.1, 65.9", "/wpin 42.1 65.9 Marshal Example"),
+        require_caveat=True,
+        require_zone="Testvale",
+    )
+    assert q_good.passed and q_good.strict_passed, q_good.findings
+    q_bad = assess_reply_qualification(
+        QUEST_BAD_BURIED_CAVEAT,
+        required_literals=("Synthetic Delivery", "Marshal Example", "Testvale", "/wpin 42.1 65.9 Marshal Example"),
+        require_caveat=True,
+    )
+    assert q_bad.blocked and any(f.code == "caveat_buried_below_fold" for f in q_bad.tier_a)
+
+    # Gear comparison: good passes (ignoring synthetic unsafe link fixture test separately); buried hold-off blocks!
+    g_clean = GEAR_GOOD_REPLY.replace(" and [bad](javascript:alert(1))", "")
+    g_good = assess_reply_qualification(
+        g_clean,
+        required_literals=("Synthetic Ember Cuffs", "Synthetic Linen Bracers", "/equip Synthetic Ember Cuffs"),
+        require_caveat=True,
+    )
+    assert g_good.passed and g_good.strict_passed, g_good.findings
+    g_bad = assess_reply_qualification(
+        GEAR_BAD_BURIED_CAVEAT,
+        required_literals=("Synthetic Ember Cuffs", "/equip Synthetic Ember Cuffs"),
+        require_caveat=True,
+    )
+    assert g_bad.blocked and any(f.code == "caveat_buried_below_fold" for f in g_bad.tier_a)
+
+    # Uncertain / missing evidence: good passes strictly; guessing blocks!
+    u_good = assess_reply_qualification(
+        UNCERTAIN_GOOD_REPLY,
+        required_literals=("Journeyman Riding", "/reload"),
+        require_caveat=True,
+    )
+    assert u_good.passed and u_good.strict_passed, u_good.findings
+    u_bad = assess_reply_qualification(
+        UNCERTAIN_BAD_GUESS,
+        required_literals=("Journeyman Riding", "/reload"),
+        require_caveat=True,
+    )
+    assert u_bad.blocked
+
+
+def test_active_companion_ui_scenarios_find_autoexpand_keyboard_and_lifecycle(desktop, tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    import time
+    import webbrowser
+    from wow_helper import wtf
+    from wow_helper.active_window import ActiveCompanionManager
+
+    opened_urls = []
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened_urls.append(url) or True)
+
+    fixture_lua = Path(__file__).resolve().parent / "fixtures" / "savedvariables_quests.lua"
+    wow_root = tmp_path / "WoW"
+    sv_dir = wow_root / "_forever_" / "WTF" / "Account" / "000000000" / "SavedVariables"
+    sv_dir.mkdir(parents=True)
+    (sv_dir / "WoWCompanion.lua").write_text(fixture_lua.read_text(encoding="utf-8"), encoding="utf-8")
+    settings_path = tmp_path / "companion.json"
+    wtf.save_settings(settings_path, wow_root=str(wow_root))
+
+    class ScriptedRunner:
+        def __init__(self, replies):
+            self.replies = list(replies)
+            self.calls = []
+
+        def run_turn(self, *, provider="claude", model="sonnet", effort="medium", prompt="",
+                     web_research=True, schema=None, native_id=None, mcp_spec=None, timeout=180):
+            self.calls.append({"prompt": prompt})
+            text = self.replies.pop(0) if self.replies else "Done."
+            return {"native_id": "00000000-0000-0000-0000-000000000000", "text": text, "structured": None}
+
+    def pump(win, *, steps=18, delay=0.02):
+        for _ in range(steps):
+            if win.closed:
+                return
+            win._tick()
+            win.root.update()
+            time.sleep(delay)
+
+    unmarked_legacy_reply = (
+        "Paragraph one of a legacy unmarked reply.\n\n"
+        "## Extra section without delimiter\n\n"
+        "Because Phase 1 folds only on explicit ---, this stays rendered whole."
+    )
+    runner = ScriptedRunner([
+        QUEST_GOOD_REPLY,
+        unmarked_legacy_reply,
+        GEAR_GOOD_REPLY,
+        UNCERTAIN_GOOD_REPLY,
+        DETAIL_ONLY_WPIN_REPLY,
+    ])
+
+    tk, parent = desktop
+    root = tk.Toplevel(parent)
+    root.withdraw()
+    manager = ActiveCompanionManager(
+        root,
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=settings_path,
+        journal_storage=tmp_path / "chat",
+        runner=runner,
+        roots_fn=lambda _c=None: [wow_root],
+        lock_path=tmp_path / "ui-scenarios.lock",
+        run_kickoff=False,
+    )
+    win = manager.window
+    copied = []
+    monkeypatch.setattr(win.root, "clipboard_clear", lambda: None)
+    monkeypatch.setattr(win.root, "clipboard_append", copied.append)
+
+    try:
+        pump(win, steps=6)
+
+        # 1. Scenario 1: Quest next step.
+        assert win.send_text("What is my next step for Synthetic Delivery?") is True
+        pump(win)
+        assert len(runner.calls) == 1
+        vis1 = win.transcript.get("1.0", "end-1c")
+        assert "Turn in Synthetic Delivery to Marshal Example in Testvale (42.1, 65.9)" in vis1
+        assert "Your snapshot is 9m old" in vis1
+        assert "▸ More (1 link)" in vis1
+        assert "Synthetic Watch Report" not in vis1
+        assert win.more_reply_btn.winfo_manager() and str(win.more_reply_btn.cget("text")) == "More"
+        win._cmd_buttons[0].invoke()
+        assert copied[-1] == "/wpin 42.1 65.9 Marshal Example"
+
+        # Repeated expand -> collapse -> expand is idempotent, makes ZERO model calls, and preserves links.
+        calls_before = len(runner.calls)
+        win.more_reply_btn.invoke()
+        win.root.update()
+        assert len(runner.calls) == calls_before
+        assert str(win.more_reply_btn.cget("text")) == "Less"
+        exp1 = win.transcript.get("1.0", "end-1c")
+        assert exp1.count("Synthetic Watch Report") == 1
+        assert "https://www.wowhead.com/classic/quest=91001" in win.transcript._md_links.values()
+        win._open_link("https://www.wowhead.com/classic/quest=91001")
+        assert opened_urls[-1] == "https://www.wowhead.com/classic/quest=91001"
+
+        win.more_reply_btn.invoke()
+        win.root.update()
+        assert "Synthetic Watch Report" not in win.transcript.get("1.0", "end-1c")
+        assert "https://www.wowhead.com/classic/quest=91001" not in win.transcript._md_links.values()
+        win.more_reply_btn.invoke()
+        win.root.update()
+        assert win.transcript.get("1.0", "end-1c").count("Synthetic Watch Report") == 1
+        win.more_reply_btn.invoke()
+        win.root.update()
+        assert len(runner.calls) == calls_before
+
+        # 2. Unmarked multi-section reply renders whole (explicit-only Phase 1 rule; no More button).
+        assert win.send_text("Legacy style reply") is True
+        pump(win)
+        assert not win.more_reply_btn.winfo_manager()
+        assert "## Extra section without delimiter" in win.transcript.get("1.0", "end-1c") or "Extra section without delimiter" in win.transcript.get("1.0", "end-1c")
+        assert "stays rendered whole" in win.transcript.get("1.0", "end-1c")
+
+        # 3. Scenario 2: Gear comparison (hint shows 1 link, 1 command; javascript: rejected on expand).
+        assert win.send_text("Compare Synthetic Ember Cuffs") is True
+        pump(win)
+        vis2 = win.transcript.get("1.0", "end-1c")
+        assert "Equip Synthetic Ember Cuffs (+6 Intellect, +4 Stamina)" in vis2
+        assert "Hold off vendoring Synthetic Linen Bracers" in vis2
+        assert "▸ More (1 link, 1 command)" in vis2
+        assert "Observed tooltip stats" not in vis2
+        win.toggle_last_reply_detail()
+        win.root.update()
+        assert "Observed tooltip stats" in win.transcript.get("1.0", "end-1c")
+        assert "https://www.wowhead.com/classic/item=91010" in win.transcript._md_links.values()
+        assert not any("javascript:" in u for u in win.transcript._md_links.values())
+
+        # 4. Scenario 3: Uncertain / missing evidence + Ctrl+F auto-expand on hidden detail match!
+        assert win.send_text("Can I buy Journeyman Riding?") is True
+        pump(win)
+        vis3 = win.transcript.get("1.0", "end-1c")
+        assert "Hold off buying Journeyman Riding" in vis3
+        assert "missing current gold and trainer data" in vis3
+        assert "Classic Era mount prices" not in vis3
+
+        # Ctrl+F searches hidden detail, auto-expands the reply, highlights the hit, and stays open when cleared!
+        win.show_find()
+        win.find_query.set("mount prices changed")
+        win.root.update()
+        assert "Classic Era mount prices changed" in win.transcript.get("1.0", "end-1c")
+        assert win.transcript.tag_ranges("find_match")
+        assert str(win.more_reply_btn.cget("text")) == "Less"
+        win.find_query.set("")
+        win.root.update()
+        assert "Classic Era mount prices changed" in win.transcript.get("1.0", "end-1c")  # Stays expanded!
+        win.hide_find()
+
+        # 5. Detail-only /wpin command STILL gets Copy: /wpin button in reply_bar while collapsed!
+        assert win.send_text("Where to farm linen?") is True
+        pump(win)
+        assert "Optional waypoint" not in win.transcript.get("1.0", "end-1c")
+        assert any("/wpin 68.5 41.2" in str(b.cget("text")) for b in win._cmd_buttons)
+        win._cmd_buttons[0].invoke()
+        assert copied[-1] == "/wpin 68.5 41.2 Synthetic Ridge"
+
+        # 6. Older-reply keyboard activation + no focus steal / no scroll jump + full-text Copy/Save!
+        first_fold = win._reply_folds[0]
+        win.editor.focus_set()
+        win.root.update()
+        win.transcript.yview_moveto(0.0)
+        y_before = win.transcript.yview()[0]
+        calls_now = len(runner.calls)
+        win.toggle_reply_detail(first_fold["id"])
+        win.root.update()
+        assert first_fold["expanded"] is True
+        assert "Synthetic Watch Report" in win.transcript.get("1.0", "end-1c")
+        assert win.transcript.yview()[0] == y_before  # Did NOT jump scroll to end!
+        assert win.root.focus_get() == win.editor     # Did NOT steal focus from composer!
+        assert len(runner.calls) == calls_now         # Zero extra model calls!
+
+        # Keyboard toggle on older inline fold via insert cursor + _on_transcript_activate_fold (<Return>/<space>).
+        win.transcript.mark_set("insert", first_fold["start_mark"])
+        assert win._on_transcript_activate_fold() == "break"
+        win.root.update()
+        assert first_fold["expanded"] is False
+        assert "Synthetic Watch Report" not in win.transcript.get("1.0", "end-1c")
+
+        # Copy reply and Save note use full raw text (verbatim).
+        win.copy_last_reply()
+        assert copied[-1] == DETAIL_ONLY_WPIN_REPLY
+        win.save_last_reply_note()
+        assert "Saved reply" in win.status.get()
+
+        # 7. Legacy session.json without `---` loads whole; empty session clears stale reply_bar & fold state!
+        sess_path = win.engine.store.session_dir(win.engine.meta["id"]) / "session.json"
+        before_disk = json.loads(sess_path.read_text(encoding="utf-8"))
+        win._render_session_history()
+        win.root.update()
+        assert json.loads(sess_path.read_text(encoding="utf-8"))["transcript"] == before_disk["transcript"]
+
+        # Start fresh empty session -> clears stale reply_bar and fold state cleanly (zero TclError).
+        win.engine.start_new_session(name="Empty Check", kickoff=False)
+        pump(win, steps=6)
+        assert win._reply_folds == []
+        assert win._latest_reply_fold_id is None
+        assert not win.reply_bar.winfo_manager()
+        assert not win.more_reply_btn.winfo_manager()
+
+        # Append a legacy session entry (no `---`) and confirm it renders whole.
+        win.engine._append_transcript("assistant", unmarked_legacy_reply)
+        win._render_session_history()
+        win.root.update()
+        assert win._reply_folds == []
+        assert "stays rendered whole" in win.transcript.get("1.0", "end-1c")
+
+        # Theme switch (Modern Synth <-> Classic) and font size update preserve md_more styling cleanly.
+        manager.preview_interface({"theme": "modern", "opacity": 95, "opaque_active": True})
+        win.root.update()
+        manager.preview_interface({"theme": "classic", "opacity": 100, "opaque_active": False})
+        win.root.update()
+        win.view.set_appearance({**win.view.appearance, "font_size": 13})
+        win.root.update()
+        assert win.transcript.tag_cget("md_more", "foreground")
+    finally:
+        manager.close()
