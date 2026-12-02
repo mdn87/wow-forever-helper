@@ -13,9 +13,10 @@ import time
 import uuid
 
 from .codex_chat import ChatError, CodexClient, process_options
+from .runtime_paths import REPO_ROOT, runtime_root
 
-ROOT = Path(__file__).resolve().parents[1]
-CHAT_STATE = ROOT / ".runtime" / "chat"
+ROOT = REPO_ROOT
+CHAT_STATE = runtime_root() / "chat"
 MAX_MESSAGE = 6000
 
 

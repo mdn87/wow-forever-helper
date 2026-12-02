@@ -321,6 +321,20 @@ class SessionReviewDialog(JournalDialog):
                 )
         else:
             lines.append("  No scout subagent runs recorded yet.")
+        api_u = review.get("api_usage") or {}
+        if api_u.get("turns"):
+            lines += [
+                "",
+                "API USAGE & ESTIMATED COST",
+                f"  Turns: {api_u['turns']} · Input tokens: {api_u['input_tokens']:,} "
+                f"(cached: {api_u['cached_tokens']:,}) · Output: {api_u['output_tokens']:,} · "
+                f"Est. cost: ${api_u['est_usd']:.4f}",
+            ]
+            for tier_name, tstats in sorted((api_u.get("by_tier") or {}).items()):
+                lines.append(
+                    f"  • {tier_name}: {tstats['turns']} turn(s), "
+                    f"in {tstats['input_tokens']:,}, out {tstats['output_tokens']:,}, ~${tstats['est_usd']:.4f}"
+                )
         self.box = self.text(self.surface, "\n".join(lines))
         self.show(allow_activate=False)
 
@@ -486,6 +500,7 @@ class ActiveCompanionWindow:
         self._sessions_dialog = None
         self._review_dialog = None
         self._confirm_dialog = None
+        self._api_access_dialog = None
         self._after_id = None
         self._last_visual_tick_at = 0.0
         self._last_snapshot_poll_at = 0.0
@@ -824,8 +839,11 @@ class ActiveCompanionWindow:
         return self.options_menu.index(RESTART_LABEL)
 
     def _ready_status_text(self):
+        summary = self.engine.api_status_summary()
         if self.engine.advanced_mode:
-            return "Ready · Claude Sonnet · Enter sends · Shift+Enter newline"
+            return f"Ready · {summary} · Enter sends · Shift+Enter newline"
+        if self.engine.is_api_mode:
+            return f"Ready · {summary} · Ask anything"
         return "Ready · Ask anything (Enter sends, Shift+Enter new line)"
 
     def _settings_catalog(self):
@@ -834,6 +852,8 @@ class ActiveCompanionWindow:
             # Section 1: Game & Setup
             {"kind": "command", "label": "WoW setup & addon health…",
              "command": lambda: self.manager.show_setup_health(self), "advanced_only": False},
+            {"kind": "command", "label": "AI access & API key…",
+             "command": self.show_api_access, "advanced_only": False},
             {"kind": "cascade", "label": "Game edition", "menu": self.edition_menu, "advanced_only": False},
             {"kind": "command", "label": "Refresh WoW snapshot now",
              "command": self.refresh_snapshot_now, "advanced_only": False},
@@ -1236,7 +1256,7 @@ class ActiveCompanionWindow:
         if adv:
             self.ribbon_detail_var.set(
                 f"{sub_txt}Activity ({act.get('confidence', 'low')}): {act.get('summary', '')} · "
-                f"Model: {self.engine.config['provider'].title()} {self.engine.config['model']} · "
+                f"Route: {self.engine.api_status_summary()} · "
                 f"Frames saved: {self.engine.meta.get('frame_count', 0)}"
             )
         else:
@@ -1314,6 +1334,13 @@ class ActiveCompanionWindow:
             self._review_dialog.root.lift()
             return
         self._review_dialog = SessionReviewDialog(self)
+
+    def show_api_access(self):
+        from .api_access_ui import AIAccessDialog
+        if self._api_access_dialog is not None and not self._api_access_dialog.closed:
+            self._api_access_dialog.root.lift()
+            return
+        self._api_access_dialog = AIAccessDialog(self)
 
     # -- Transcript & Discovery cards rendering ---------------------------------------------------
 
@@ -2193,13 +2220,22 @@ class ActiveCompanionWindow:
             self._render_discoveries(preserve_scroll=False)
             self._sync_observer_chrome()
             self._render_coach()
+        elif kind in ("access_changed", "api_usage_updated"):
+            self._sync_observer_chrome()
+            if not self._main_busy:
+                self.status.set(self._ready_status_text())
+            if self._api_access_dialog is not None and not self._api_access_dialog.closed:
+                self._api_access_dialog._refresh_views()
         elif kind == "main_busy":
             busy = bool(evt.get("busy"))
             self._main_busy = busy
             self.busy_bar.set(busy)
             self.send_button.configure(state="disabled" if busy else "normal")
             if busy:
-                self.status.set("Claude Sonnet is replying…" if self.engine.advanced_mode else "Companion is replying…")
+                self.status.set(
+                    f"{self.engine.api_status_summary()} is replying…"
+                    if self.engine.advanced_mode else "Companion is replying…"
+                )
             else:
                 self.status.set(self._ready_status_text())
         elif kind == "notice":
@@ -2249,7 +2285,7 @@ class ActiveCompanionWindow:
             except Exception:
                 pass
             self._after_id = None
-        for dlg in (self._mask_dialog, self._sessions_dialog, self._review_dialog, self._confirm_dialog):
+        for dlg in (self._mask_dialog, self._sessions_dialog, self._review_dialog, self._confirm_dialog, self._api_access_dialog):
             if dlg is not None and not dlg.closed:
                 dlg.close()
         self.manager.handsfree.window_closed(self)
@@ -2264,6 +2300,7 @@ class ActiveCompanionManager:
 
     def __init__(self, root, *, session_root=ACTIVE_ROOT, config_path=ACTIVE_CONFIG_PATH,
                  settings_path=None, journal_storage=CHAT_STATE,
+                 credential_path=None, api_transport=None,
                  runner=None, capture_fn=None, roots_fn=None, clock=time.time,
                  handsfree_factory=None, run_kickoff=True, lock_path=None):
         import tkinter as tk
@@ -2296,6 +2333,8 @@ class ActiveCompanionManager:
             config_path=self.config_path,
             settings_path=self.settings_path,
             journal_storage=self.journal_storage,
+            credential_path=credential_path,
+            api_transport=api_transport,
             runner=runner,
             capture_fn=capture_fn,
             roots_fn=roots_fn,

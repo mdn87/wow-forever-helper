@@ -10,10 +10,12 @@ import shutil
 import sys
 from pathlib import Path
 
+from .runtime_paths import addon_source
+
 ADDON = "WoWCompanion"
-ADDON_SOURCE = Path(__file__).resolve().parents[1] / "wow_addon" / ADDON
+ADDON_SOURCE = addon_source(ADDON)
 PROBE_ADDON = "WoWCompanionProbe"
-PROBE_SOURCE = ADDON_SOURCE.parent / PROBE_ADDON
+PROBE_SOURCE = addon_source(PROBE_ADDON)
 DEFAULT_ROOTS = (r"C:\Program Files (x86)\World of Warcraft", r"C:\Program Files\World of Warcraft")
 UNINSTALL = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
 EDITION_LABELS = {

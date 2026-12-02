@@ -41,9 +41,18 @@ from .active_state import (
     sanitize_discovery,
     save_active_config,
 )
-from .active_tools import COMPANION_TOOL_SERVER, COMPANION_TOOL_TOKEN
+from .active_tools import ActiveToolRuntime, COMPANION_TOOL_SERVER, COMPANION_TOOL_TOKEN
 from .activities import FLAVORS
 from .agent_sessions import CLAUDE_BASE_TOOLS, CLAUDE_TOOLS, claude_command, output as parse_agent_output
+from .api_client import (
+    ACCESS_MODES,
+    API_PRESETS,
+    APIBudgetError,
+    DirectAPIRunner,
+    check_api_access,
+    normalize_api_config,
+)
+from .api_keys import CredentialStore
 from .chat import CHAT_STATE, ChatError, ROOT, write_json
 from .codex_chat import codex_executable, process_options
 from .model_settings import validate as validate_model
@@ -177,11 +186,17 @@ def build_kickoff_prompt(session_name, edition, narrative_summary, preset_name, 
     )
 
 
-def build_vision_prompt(frame_path, narrative_summary):
+def build_vision_prompt(frame_path, narrative_summary, *, inline_image=False):
+    if inline_image:
+        image_line = "Inspect the attached game screenshot."
+    else:
+        image_line = (
+            f"Inspect the local game screenshot at: {json.dumps(str(Path(frame_path).resolve()))}\n"
+            "Use your local image-reading tool (`Read`) to view it."
+        )
     return (
         "You are the 30-second Visual Narrative Observer for a World of Warcraft desktop companion.\n"
-        f"Inspect the local game screenshot at: {json.dumps(str(Path(frame_path).resolve()))}\n"
-        "Use your local image-reading tool (`Read`) to view it.\n"
+        f"{image_line}\n"
         f"PREVIOUS NARRATIVE STATE (untrusted local data): {json.dumps(narrative_summary, ensure_ascii=False)}\n\n"
         "Extract ONLY what is genuinely visible in this frame:\n"
         "- screen_type: use 'dungeon' ONLY inside an instanced 5-player dungeon or raid (never open-world mines, caves, or city interiors — use 'gameplay' or 'combat' for those),\n"
@@ -378,6 +393,45 @@ class ProviderCLIRunner:
                         pass
 
 
+class ActiveTurnRunner:
+    """Dispatches Active Companion turns to either DirectAPIRunner (Sponsored/BYOK) or ProviderCLIRunner (BYOS)."""
+
+    supports_extended_turn = True
+
+    def __init__(self, work_dir, *, credential_store=None, api_transport=None):
+        self.cli_runner = ProviderCLIRunner(work_dir)
+        self.api_runner = DirectAPIRunner(credential_store=credential_store, transport=api_transport)
+
+    def run_turn(self, *, provider="claude", model="sonnet", effort="medium", prompt="",
+                 web_research=True, schema=None, native_id=None, mcp_spec=None, timeout=180,
+                 access_mode="byos", api_config=None, tier="main",
+                 image_path=None, tool_runtime=None, history_path=None):
+        if access_mode in ("sponsored", "byok") or provider == "api":
+            return self.api_runner.run_api_turn(
+                api_config=api_config or {},
+                access_mode=access_mode if access_mode in ("sponsored", "byok") else "byok",
+                tier=tier,
+                prompt=prompt,
+                image_path=image_path,
+                web_research=web_research,
+                schema=schema,
+                tool_runtime=tool_runtime,
+                history_path=history_path,
+                timeout=timeout,
+            )
+        return self.cli_runner.run_turn(
+            provider=provider,
+            model=model,
+            effort=effort,
+            prompt=prompt,
+            web_research=web_research,
+            schema=schema,
+            native_id=native_id,
+            mcp_spec=mcp_spec,
+            timeout=timeout,
+        )
+
+
 def _default_capture_image(storage, flavor):
     from PIL import Image
     name = capture_game(storage, flavor)
@@ -396,14 +450,21 @@ class ActiveCompanionEngine:
 
     def __init__(self, *, session_root=ACTIVE_ROOT, config_path=ACTIVE_CONFIG_PATH,
                  settings_path=None, journal_storage=CHAT_STATE,
+                 credential_path=None, api_transport=None,
                  runner=None, capture_fn=None, roots_fn=None, clock=time.time):
         self.session_root = Path(session_root)
         self.config_path = Path(config_path)
         self.settings_path = Path(settings_path) if settings_path else self.config_path.with_name("companion.json")
         self.journal_storage = Path(journal_storage)
+        self.credentials = CredentialStore(credential_path or self.config_path.with_name("api-credentials.json"))
+        self.api_transport = api_transport
         self.store = ActiveSessionStore(self.session_root)
         self.config = load_active_config(self.config_path)
-        self.runner = runner or ProviderCLIRunner(self.session_root / "_runs")
+        self.runner = runner or ActiveTurnRunner(
+            self.session_root / "_runs",
+            credential_store=self.credentials,
+            api_transport=api_transport,
+        )
         self.capture_fn = capture_fn or (lambda flavor: _default_capture_image(self.journal_storage, flavor))
         self.roots_fn = roots_fn or wtf.roots
         self.clock = clock
@@ -422,6 +483,15 @@ class ActiveCompanionEngine:
         self._subagent_timestamps = []
         self._active_subagents = 0
         self._mcp_token = secrets.token_hex(24)
+        self._session_usage = {
+            "turns": 0,
+            "input_tokens": 0,
+            "cached_tokens": 0,
+            "output_tokens": 0,
+            "web_searches": 0,
+            "est_usd": 0.0,
+        }
+        self._gateway_balance = {}
 
         self._main_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="active-main")
         self._vision_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="active-vision")
@@ -495,6 +565,198 @@ class ActiveCompanionEngine:
     @property
     def show_tooltips(self):
         return bool(self.config.get("show_tooltips", True))
+
+    @property
+    def access_mode(self):
+        mode = self.config.get("access_mode", "byos")
+        return mode if mode in ACCESS_MODES else "byos"
+
+    @property
+    def is_api_mode(self):
+        return self.access_mode in ("sponsored", "byok")
+
+    @property
+    def api_config(self):
+        return normalize_api_config(self.config.get("api"))
+
+    def api_status_summary(self):
+        mode = self.access_mode
+        if mode == "byos":
+            prov = self.config.get("provider", "claude")
+            if prov == "codex":
+                return f"Codex {self.config.get('model') or 'CLI'} (BYOS)"
+            return f"Claude {str(self.config.get('model') or 'sonnet').title()}"
+        cfg = self.api_config
+        bal = dict(self._gateway_balance)
+        rem = bal.get("remaining_usd")
+        label = bal.get("label") or cfg.get("label")
+        if mode == "sponsored":
+            tag = f"API · {label}" if label else "Sponsored API"
+            if isinstance(rem, (int, float)):
+                return f"{tag} · ${rem:.2f} left"
+            return tag
+        preset_name = API_PRESETS.get(cfg["preset"], {}).get("label", cfg["preset"].title())
+        short = preset_name.split("(")[0].strip()
+        if isinstance(rem, (int, float)):
+            return f"BYOK · {short} · ${rem:.2f} left"
+        return f"BYOK · {short}"
+
+    def session_usage_snapshot(self):
+        with self._lock:
+            return {
+                "session": dict(self._session_usage),
+                "gateway": dict(self._gateway_balance),
+                "credentials": self.credentials.status(),
+            }
+
+    def check_cli_availability(self):
+        out = {"claude": False, "codex": False}
+        try:
+            claude_command()
+            out["claude"] = True
+        except ChatError:
+            pass
+        try:
+            codex_executable()
+            out["codex"] = True
+        except ChatError:
+            pass
+        return out
+
+    def set_access_settings(self, *, access_mode, provider=None, api_config=None, api_key=None, clear_key=False):
+        if access_mode not in ACCESS_MODES:
+            raise ChatError("Choose Tester/Sponsored Key, BYOK, or Local Subscription CLI.")
+        if clear_key:
+            self.credentials.clear()
+        if api_key is not None and str(api_key).strip():
+            self.credentials.save(str(api_key))
+        self.config["access_mode"] = access_mode
+        if api_config is not None:
+            self.config["api"] = normalize_api_config(api_config)
+        if access_mode == "byos":
+            if provider in ("claude", "codex"):
+                self.config["provider"] = provider
+            elif self.config.get("provider") not in ("claude", "codex"):
+                self.config["provider"] = "claude"
+        else:
+            self.config["provider"] = "api"
+        self._save_config()
+        if self.meta is not None:
+            self.store.append_trace(self.meta["id"], "access_mode_changed", mode=access_mode)
+        self._emit("access_changed", access_mode=access_mode, summary=self.api_status_summary())
+        return self.config
+
+    def check_api_access_now(self, *, api_config=None, api_key=None, access_mode=None):
+        cfg = normalize_api_config(api_config if api_config is not None else self.config.get("api"))
+        mode = access_mode if access_mode in ACCESS_MODES else self.access_mode
+        key = api_key if (api_key is not None and str(api_key).strip()) else self.credentials.load()
+        if not key:
+            raise ChatError("Paste an invite token or API key first.")
+        info = check_api_access(cfg, key, access_mode=mode, transport=self.api_transport)
+        with self._lock:
+            self._gateway_balance = {
+                k: v for k, v in info.items()
+                if k in ("label", "budget_usd", "spent_usd", "remaining_usd", "expires_at", "revoked", "kind")
+            }
+        self._emit("api_usage_updated", **self.session_usage_snapshot())
+        return info
+
+    def apply_default_chat_mask(self):
+        """Add a sensible bottom-left WoW chat-box privacy mask if not already present."""
+        default_box = [0.0, 0.68, 0.36, 1.0]
+        masks = list(self.config.get("privacy_masks") or [])
+        if default_box not in masks:
+            masks.append(default_box)
+            self.set_privacy_masks(masks)
+            return True
+        return False
+
+    def _tool_runtime(self):
+        if not self.meta:
+            return None
+        return ActiveToolRuntime(
+            self.store,
+            self.meta["id"],
+            settings_path=self.settings_path,
+            config_path=self.config_path,
+            journal_storage=self.journal_storage,
+            roots_fn=self.roots_fn,
+        )
+
+    def _run_turn(self, *, tier, provider, model, effort, prompt, web_research=True,
+                  schema=None, native_id=None, mcp_spec=None, image_path=None,
+                  tool_runtime=None, history_path=None, timeout=180):
+        try:
+            if getattr(self.runner, "supports_extended_turn", False):
+                res = self.runner.run_turn(
+                    provider="api" if self.is_api_mode else provider,
+                    model=model,
+                    effort=effort,
+                    prompt=prompt,
+                    web_research=web_research,
+                    schema=schema,
+                    native_id=native_id,
+                    mcp_spec=mcp_spec,
+                    timeout=timeout,
+                    access_mode=self.access_mode,
+                    api_config=self.api_config,
+                    tier=tier,
+                    image_path=image_path,
+                    tool_runtime=tool_runtime,
+                    history_path=history_path,
+                )
+            else:
+                res = self.runner.run_turn(
+                    provider=provider,
+                    model=model,
+                    effort=effort,
+                    prompt=prompt,
+                    web_research=web_research,
+                    schema=schema,
+                    native_id=native_id,
+                    mcp_spec=mcp_spec,
+                    timeout=timeout,
+                )
+        except APIBudgetError as error:
+            if error.budget_info:
+                with self._lock:
+                    self._gateway_balance.update(error.budget_info)
+            if self._armed:
+                self.set_armed(False)
+            if self.meta is not None:
+                self.store.append_trace(self.meta["id"], "api_budget_exhausted", tier=tier)
+            self._emit("api_usage_updated", **self.session_usage_snapshot())
+            raise
+
+        usage = res.get("usage") if isinstance(res, dict) else None
+        gateway = res.get("gateway") if isinstance(res, dict) else None
+        if isinstance(usage, dict) or (isinstance(gateway, dict) and gateway):
+            with self._lock:
+                if isinstance(usage, dict):
+                    self._session_usage["turns"] += 1
+                    self._session_usage["input_tokens"] += int(usage.get("input_tokens") or 0)
+                    self._session_usage["cached_tokens"] += int(usage.get("cached_tokens") or 0)
+                    self._session_usage["output_tokens"] += int(usage.get("output_tokens") or 0)
+                    self._session_usage["web_searches"] += int(usage.get("web_searches") or 0)
+                    self._session_usage["est_usd"] = round(
+                        self._session_usage["est_usd"] + float(usage.get("est_usd") or 0.0), 6
+                    )
+                if isinstance(gateway, dict) and gateway:
+                    self._gateway_balance.update(gateway)
+            if self.meta is not None and isinstance(usage, dict):
+                self.store.append_trace(
+                    self.meta["id"],
+                    "api_turn_done",
+                    tier=tier,
+                    model=str(res.get("model") or ""),
+                    input_tokens=int(usage.get("input_tokens") or 0),
+                    cached_tokens=int(usage.get("cached_tokens") or 0),
+                    output_tokens=int(usage.get("output_tokens") or 0),
+                    web_searches=int(usage.get("web_searches") or 0),
+                    est_usd=round(float(usage.get("est_usd") or 0.0), 6),
+                )
+            self._emit("api_usage_updated", **self.session_usage_snapshot())
+        return res
 
     def beginner_scout_cap_reached(self):
         if self.advanced_mode or self.discoveries is None:
@@ -648,7 +910,8 @@ class ActiveCompanionEngine:
         def work():
             try:
                 try:
-                    res = self.runner.run_turn(
+                    res = self._run_turn(
+                        tier="kickoff",
                         provider=self.config["provider"],
                         model=self.config["kickoff_model"],
                         effort=self.config["kickoff_effort"],
@@ -658,19 +921,26 @@ class ActiveCompanionEngine:
                     )
                     text = res["text"].strip()
                 except ChatError:
-                    # Deterministic local fallback if CLI isn't signed in yet—UI stays immediately usable!
+                    # Deterministic local fallback if CLI or API key isn't configured yet—UI stays immediately usable!
                     ribbon = self.narrative.context_ribbon_text(now=self.clock())
+                    setup_hint = (
+                        " Open Settings → AI access & API key… to paste your tester invite or BYOK key."
+                        if self.is_api_mode and not self.credentials.status()["present"]
+                        else ""
+                    )
                     if adv:
                         text = (
                             f"Started session \"{session_name}\" ({ribbon}). "
                             "Click Start Observing for 30s visual tracking and nearby rare/loot scouting, "
                             "or ask a question right now. Say \"switch to <session>\" or change presets anytime."
+                            + setup_hint
                         )
                     else:
                         text = (
                             f"Welcome! ({ribbon}). "
                             "Click Start Observing to watch your game and surface nearby finds automatically, "
                             "or type any WoW question below."
+                            + setup_hint
                         )
                 if self._closed or self.meta["id"] != session_id:
                     return
@@ -887,22 +1157,28 @@ class ActiveCompanionEngine:
         self._persist_session()
         session_id = self.meta["id"]
         native_id = self.meta.get("agent_session_id")
-        first_turn = not bool(native_id)
+        api_mode = self.is_api_mode
+        first_turn = not bool(native_id) if not api_mode else True
         prompt_text = raw
-        if image_path:
+        if image_path and not api_mode:
             prompt_text += f"\n\nAttached local screenshot to inspect with Read: {json.dumps(str(Path(image_path).resolve()))}"
+        elif image_path and api_mode:
+            prompt_text += "\n\n(Inspect the attached game screenshot.)"
         prompt = build_main_companion_prompt(
             prompt_text,
             self.narrative.prompt_summary(),
             self.discoveries.active() if self.discoveries else [],
             first_turn=first_turn,
         )
-        mcp = self._mcp_spec()
+        mcp = None if api_mode else self._mcp_spec()
+        tool_rt = self._tool_runtime() if api_mode else None
+        history_path = (self.store.session_dir(session_id) / "api_messages.json") if api_mode else None
         self._emit("main_busy", busy=True)
 
         def work():
             try:
-                res = self.runner.run_turn(
+                res = self._run_turn(
+                    tier="main",
                     provider=self.config["provider"],
                     model=self.config["model"],
                     effort=self.config["main_effort"],
@@ -910,6 +1186,9 @@ class ActiveCompanionEngine:
                     web_research=True,
                     native_id=native_id,
                     mcp_spec=mcp,
+                    image_path=image_path if api_mode else None,
+                    tool_runtime=tool_rt,
+                    history_path=history_path,
                     timeout=360,
                 )
                 reply = res["text"].strip()
@@ -982,14 +1261,17 @@ class ActiveCompanionEngine:
                 self.meta["frame_bytes"] = used_bytes + size_now
                 self._last_thumb = thumb
 
-                prompt = build_vision_prompt(frame_path, self.narrative.prompt_summary())
-                res = self.runner.run_turn(
+                api_mode = self.is_api_mode
+                prompt = build_vision_prompt(frame_path, self.narrative.prompt_summary(), inline_image=api_mode)
+                res = self._run_turn(
+                    tier="vision",
                     provider=self.config["provider"],
                     model=self.config["vision_model"],
                     effort=self.config["vision_effort"],
                     prompt=prompt,
                     web_research=False,
                     schema=VISION_DELTA_SCHEMA,
+                    image_path=frame_path if api_mode else None,
                     timeout=90,
                 )
                 delta = res.get("structured")
@@ -1097,7 +1379,8 @@ class ActiveCompanionEngine:
         def run_scout(category=cat, summary=nar_snap, z=zone, sid=session_id, known=known_now):
             try:
                 prompt = build_scout_prompt(category, summary, already_known=known)
-                res = self.runner.run_turn(
+                res = self._run_turn(
+                    tier="scout",
                     provider=self.config["provider"],
                     model=self.config["subagent_model"],
                     effort=self.config["subagent_effort"],
@@ -1125,6 +1408,9 @@ class ActiveCompanionEngine:
                             self.store.append_trace(sid, "discovery_surfaced", category=saved["category"])
                 if added and not self._closed and self.meta["id"] == sid:
                     self._emit("discoveries_added", items=added)
+            except APIBudgetError as error:
+                self.store.append_trace(sid, "subagent_error", category=category)
+                self._emit("notice", text=str(error))
             except ChatError:
                 self.store.append_trace(sid, "subagent_error", category=category)
             finally:

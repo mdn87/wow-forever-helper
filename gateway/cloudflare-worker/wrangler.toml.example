@@ -1,0 +1,19 @@
+# Copy to wrangler.toml (gitignored if you add custom IDs) and fill in your D1 database_id.
+name = "wow-companion-gateway"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "wow-companion-gateway"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[vars]
+# Optional comma-separated model allowlist (leave empty to use the built-in cost-safe defaults).
+ALLOWED_MODELS = ""
+# Optional upstream OpenAI-compatible base URL (default: https://api.openai.com/v1; can also use https://openrouter.ai/api/v1).
+OPENAI_UPSTREAM_BASE = "https://api.openai.com/v1"
+# Set secrets via `wrangler secret put`:
+#   wrangler secret put ADMIN_TOKEN
+#   wrangler secret put ANTHROPIC_API_KEY
+#   wrangler secret put OPENAI_API_KEY   (optional, if using OpenAI/OpenRouter protocol)

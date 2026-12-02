@@ -70,3 +70,7 @@ SavedVariables/
 
 # Local audit receipts (may contain machine paths)
 .lugos-audit/
+
+# Deployed Cloudflare Worker config (may contain real D1 database IDs / custom routes)
+gateway/cloudflare-worker/wrangler.toml
+gateway/cloudflare-worker/.wrangler/

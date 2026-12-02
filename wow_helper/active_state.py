@@ -17,12 +17,14 @@ import uuid
 
 from . import wtf
 from .activities import FLAVORS, current_flavor
+from .api_client import ACCESS_MODES, default_api_config, normalize_api_config
 from .chat import CHAT_STATE, ChatError, ROOT, identifier, read_json, write_json
 from .markdown_text import valid_http_url
 from .quests import _age as snapshot_age
+from .runtime_paths import runtime_root
 
-ACTIVE_ROOT = ROOT / ".runtime" / "active-sessions"
-ACTIVE_CONFIG_PATH = ROOT / ".runtime" / "active-companion.json"
+ACTIVE_ROOT = runtime_root() / "active-sessions"
+ACTIVE_CONFIG_PATH = runtime_root() / "active-companion.json"
 
 ACTIVE_MIN_WIDTH, ACTIVE_MIN_HEIGHT = 420, 560
 ACTIVE_MINIMUM = (ACTIVE_MIN_WIDTH, ACTIVE_MIN_HEIGHT)
@@ -93,6 +95,7 @@ PRESETS = {
 def default_active_config():
     return {
         "version": 1,
+        "access_mode": "byos",
         "provider": "claude",
         "model": "sonnet",
         "kickoff_model": "sonnet",
@@ -102,6 +105,7 @@ def default_active_config():
         "main_effort": "medium",
         "subagent_model": "sonnet",
         "subagent_effort": "low",
+        "api": default_api_config("gateway"),
         "advanced_mode": False,
         "show_tooltips": True,
         "coach_completed": [],
@@ -156,8 +160,11 @@ def normalize_active_config(raw):
             if isinstance(item, str) and item in COACH_MILESTONES and item not in seen:
                 seen.append(item)
         cfg["coach_completed"] = seen
-    if raw.get("provider") in ("claude", "codex"):
+    if raw.get("access_mode") in ACCESS_MODES:
+        cfg["access_mode"] = raw["access_mode"]
+    if raw.get("provider") in ("claude", "codex", "api"):
         cfg["provider"] = raw["provider"]
+    cfg["api"] = normalize_api_config(raw.get("api"))
     for key in ("model", "kickoff_model", "vision_model", "subagent_model"):
         if isinstance(raw.get(key), str) and len(raw[key]) <= 80:
             cfg[key] = raw[key]
@@ -1127,6 +1134,15 @@ def session_review(root=None, session_id=None):
         "discoveries_surfaced": 0,
         "engagements": {},
         "by_category": {},
+        "api_usage": {
+            "turns": 0,
+            "input_tokens": 0,
+            "cached_tokens": 0,
+            "output_tokens": 0,
+            "web_searches": 0,
+            "est_usd": 0.0,
+            "by_tier": {},
+        },
     }
     for folder in targets:
         trace_path = folder / "trace.jsonl"
@@ -1166,6 +1182,25 @@ def session_review(root=None, session_id=None):
                 if cat:
                     bucket = totals["by_category"].setdefault(cat, {"dispatched": 0, "surfaced": 0, "engaged": 0, "dismissed": 0})
                     bucket["surfaced"] += 1
+            elif kind == "api_turn_done":
+                u = totals["api_usage"]
+                u["turns"] += 1
+                in_t = int(rec.get("input_tokens") or 0)
+                ca_t = int(rec.get("cached_tokens") or 0)
+                out_t = int(rec.get("output_tokens") or 0)
+                ws = int(rec.get("web_searches") or 0)
+                usd = float(rec.get("est_usd") or 0.0)
+                u["input_tokens"] += in_t
+                u["cached_tokens"] += ca_t
+                u["output_tokens"] += out_t
+                u["web_searches"] += ws
+                u["est_usd"] = round(u["est_usd"] + usd, 6)
+                tier = str(rec.get("tier") or "main")
+                tb = u["by_tier"].setdefault(tier, {"turns": 0, "input_tokens": 0, "output_tokens": 0, "est_usd": 0.0})
+                tb["turns"] += 1
+                tb["input_tokens"] += in_t + ca_t
+                tb["output_tokens"] += out_t
+                tb["est_usd"] = round(tb["est_usd"] + usd, 6)
             elif kind in ("tell_me_more", "opened_link", "copied_pin", "saved_note", "pinned", "dismissed", "cleared_unpinned"):
                 inc = int(rec.get("count", 1)) if kind == "cleared_unpinned" else 1
                 totals["engagements"][kind] = totals["engagements"].get(kind, 0) + inc

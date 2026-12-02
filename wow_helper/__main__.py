@@ -160,7 +160,26 @@ def main(argv=None):
     publication_status.add_argument("--grant-id", required=True)
     publication_server = publication_actions.add_parser("serve", help="Serve a single authenticated grant over MCP stdio")
     publication_server.add_argument("--grant-id", required=True)
+    api_cmd = commands.add_parser("api", help="Configure Sponsored Tester Key, BYOK, or BYOS access and check credit")
+    api_actions = api_cmd.add_subparsers(dest="api_action", required=True)
+    api_status = api_actions.add_parser("status", help="Show configured AI access mode and key status (never prints keys or paths)")
+    api_status.add_argument("--check", action="store_true", help="Test live API connectivity and fetch remaining credit")
+    api_byos = api_actions.add_parser("set-byos", help="Use local Claude Code or Codex subscription CLI")
+    api_byos.add_argument("--provider", choices=("claude", "codex"), default="claude")
+    api_cfg = api_actions.add_parser("configure", help="Save an invite token or BYOK API key read from stdin (encrypted locally)")
+    api_cfg.add_argument("--preset", choices=("gateway", "anthropic", "openrouter", "openai", "gemini", "custom"))
+    api_cfg.add_argument("--base-url", help="HTTPS endpoint URL (required for gateway/custom unless using wfh1: invite)")
+    api_cfg.add_argument("--protocol", choices=("anthropic", "openai"))
+    api_cfg.add_argument("--label", default="")
+    api_cfg.add_argument("--ack-privacy", action="store_true", help="Confirm awareness that API mode sends questions/armed screenshots")
+    api_actions.add_parser("clear-key", help="Remove the locally saved encrypted API key")
+    api_inv = api_actions.add_parser("make-invite", help="Encode a single-paste wfh1: tester invite token (reads raw key from stdin)")
+    api_inv.add_argument("--url", required=True, help="HTTPS URL of your deployed Cloudflare Worker gateway")
+    api_inv.add_argument("--protocol", choices=("anthropic", "openai"), default="anthropic")
+    api_inv.add_argument("--label", default="", help="Safe tester display label (e.g. tester-01)")
     args = parser.parse_args(argv)
+    if args.command == "api":
+        return api_cli(args)
     if args.command == "published-tools":
         from .publications import PublicationService
         from .chat import ChatError
@@ -446,6 +465,107 @@ def companion(args, *, now=None, wait=1.0):
         return 2
     except OSError:
         print(json.dumps({"status": "error", "message": "The WoW folder could not be read or written."}))
+        return 3
+
+
+def api_cli(args, *, config_path=None, credential_path=None, stdin_text=None, transport=None):
+    """CLI handler for Sponsored Tester Key, BYOK, and BYOS configuration (never prints secrets or paths)."""
+    import sys
+    from .active_state import ACTIVE_CONFIG_PATH, load_active_config, save_active_config
+    from .api_client import API_PRESETS, check_api_access, default_api_config, normalize_api_config
+    from .api_keys import CredentialStore, detect_key_input, encode_invite_token, redact_secrets
+    from .chat import ChatError
+
+    cfg_path = Path(ACTIVE_CONFIG_PATH if config_path is None else config_path)
+    cred_path = Path(credential_path) if credential_path is not None else cfg_path.with_name("api-credentials.json")
+    creds = CredentialStore(cred_path)
+    try:
+        if args.api_action == "status":
+            cfg = load_active_config(cfg_path)
+            api_cfg = normalize_api_config(cfg.get("api"))
+            status = {
+                "access_mode": cfg.get("access_mode", "byos"),
+                "provider": cfg.get("provider", "claude"),
+                "preset": api_cfg["preset"],
+                "protocol": api_cfg["protocol"],
+                "label": api_cfg["label"],
+                "models": {
+                    "main": api_cfg["main_model"],
+                    "kickoff": api_cfg["kickoff_model"],
+                    "vision": api_cfg["vision_model"],
+                    "scout": api_cfg["scout_model"],
+                },
+                "privacy_acknowledged": api_cfg["privacy_acknowledged"],
+                "credentials": creds.status(),
+            }
+            if args.check and status["access_mode"] in ("sponsored", "byok"):
+                key = creds.load()
+                if not key:
+                    raise ChatError("No API key is configured.")
+                status["check"] = check_api_access(
+                    api_cfg, key, access_mode=status["access_mode"], transport=transport,
+                )
+            print(json.dumps(status, allow_nan=False))
+            return 0
+        if args.api_action == "set-byos":
+            cfg = load_active_config(cfg_path)
+            cfg["access_mode"] = "byos"
+            cfg["provider"] = args.provider
+            save_active_config(cfg, cfg_path)
+            print(json.dumps({"status": "ok", "access_mode": "byos", "provider": args.provider}))
+            return 0
+        if args.api_action == "clear-key":
+            removed = creds.clear()
+            print(json.dumps({"status": "ok", "removed": removed}))
+            return 0
+        if args.api_action == "make-invite":
+            raw_key = (sys.stdin.read() if stdin_text is None else stdin_text).strip()
+            invite = encode_invite_token(args.url, raw_key, protocol=args.protocol, label=args.label)
+            print(json.dumps({"status": "ok", "invite_token": invite}))
+            return 0
+        if args.api_action == "configure":
+            raw_input = (sys.stdin.read() if stdin_text is None else stdin_text).strip()
+            detected = detect_key_input(raw_input)
+            cfg = load_active_config(cfg_path)
+            if detected["kind"] == "invite":
+                mode = "sponsored"
+                api_cfg = default_api_config("gateway")
+                api_cfg["base_url"] = detected["base_url"]
+                api_cfg["protocol"] = detected["protocol"]
+                api_cfg["label"] = args.label or detected.get("label", "")
+            else:
+                preset = args.preset or detected.get("preset") or "anthropic"
+                mode = "sponsored" if preset == "gateway" else "byok"
+                api_cfg = default_api_config(preset)
+                if args.base_url:
+                    api_cfg["base_url"] = args.base_url
+                if args.protocol:
+                    api_cfg["protocol"] = args.protocol
+                if args.label:
+                    api_cfg["label"] = args.label
+            if not api_cfg["base_url"]:
+                raise ChatError("Pass --base-url or provide a wfh1: invite token.")
+            api_cfg["privacy_acknowledged"] = bool(args.ack_privacy)
+            saved_meta = creds.save(detected["api_key"])
+            cfg["access_mode"] = mode
+            cfg["provider"] = "api"
+            cfg["api"] = normalize_api_config(api_cfg)
+            save_active_config(cfg, cfg_path)
+            print(json.dumps({
+                "status": "ok",
+                "access_mode": mode,
+                "preset": cfg["api"]["preset"],
+                "protocol": cfg["api"]["protocol"],
+                "label": cfg["api"]["label"],
+                "credentials": saved_meta,
+            }))
+            return 0
+        return 2
+    except ChatError as error:
+        print(json.dumps({"status": "refused", "message": redact_secrets(str(error))}))
+        return 2
+    except OSError:
+        print(json.dumps({"status": "error", "message": "Local API configuration storage is unavailable."}))
         return 3
 
 
