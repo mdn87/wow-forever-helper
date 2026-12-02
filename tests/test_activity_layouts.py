@@ -95,7 +95,7 @@ def test_limits_and_invalid_window_references_are_rejected(tmp_path, monkeypatch
         store.save("Two", [record()])
     monkeypatch.setattr(activity_layouts, "MAX_BYTES", len(before) + 10)
     changed = deepcopy(record())
-    changed["chat"]["profile"] = {"instructions": "🧭" * 100}
+    changed["chat"]["profile"] = {"instructions": "🧭" * 500}
     with pytest.raises(ChatError, match="full"):
         store.save("One", [changed], replace=True)
     assert store.path.read_bytes() == before
