@@ -44,6 +44,7 @@ from .active_state import (
 from .active_tools import ActiveToolRuntime, COMPANION_TOOL_SERVER, COMPANION_TOOL_TOKEN
 from .activities import FLAVORS
 from .agent_sessions import CLAUDE_BASE_TOOLS, CLAUDE_TOOLS, claude_command, output as parse_agent_output
+from .agy_chat import agy_command
 from .api_client import (
     ACCESS_MODES,
     API_PRESETS,
@@ -356,6 +357,12 @@ class ProviderCLIRunner:
             if schema_path is not None:
                 args += ["--output-schema", str(schema_path)]
             args += ["-"]
+        elif provider == "agy":
+            args = agy_command() + ["-p", "--output-format", "stream-json"]
+            if model and model not in ("sonnet", "haiku", "opus"):
+                args += ["--model", model]
+            if native_id:
+                args += ["--conversation", str(native_id)]
         else:
             raise ChatError("Unsupported provider for Active Companion.")
 
@@ -585,6 +592,8 @@ class ActiveCompanionEngine:
             prov = self.config.get("provider", "claude")
             if prov == "codex":
                 return f"Codex {self.config.get('model') or 'CLI'} (BYOS)"
+            if prov == "agy":
+                return "Agy CLI (BYOS)"
             return f"Claude {str(self.config.get('model') or 'sonnet').title()}"
         cfg = self.api_config
         bal = dict(self._gateway_balance)
@@ -610,7 +619,7 @@ class ActiveCompanionEngine:
             }
 
     def check_cli_availability(self):
-        out = {"claude": False, "codex": False}
+        out = {"claude": False, "codex": False, "agy": False}
         try:
             claude_command()
             out["claude"] = True
@@ -619,6 +628,11 @@ class ActiveCompanionEngine:
         try:
             codex_executable()
             out["codex"] = True
+        except ChatError:
+            pass
+        try:
+            agy_command()
+            out["agy"] = True
         except ChatError:
             pass
         return out
@@ -634,9 +648,9 @@ class ActiveCompanionEngine:
         if api_config is not None:
             self.config["api"] = normalize_api_config(api_config)
         if access_mode == "byos":
-            if provider in ("claude", "codex"):
+            if provider in ("claude", "codex", "agy"):
                 self.config["provider"] = provider
-            elif self.config.get("provider") not in ("claude", "codex"):
+            elif self.config.get("provider") not in ("claude", "codex", "agy"):
                 self.config["provider"] = "claude"
         else:
             self.config["provider"] = "api"

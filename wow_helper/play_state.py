@@ -20,7 +20,7 @@ POPOUT_DEFAULT_SIZE = (360, 620)
 
 MAX_PLAY_STATE_BYTES = 8_000_000
 VALID_MODES = ("play", "dev")
-VALID_PROVIDERS = ("codex", "claude")
+VALID_PROVIDERS = ("codex", "claude", "agy")
 
 
 def default_play_state():
@@ -134,10 +134,11 @@ def save_ui_mode(settings_path, mode):
 def detect_available_providers():
     """Check which supported agent CLIs are installed without spawning any subprocess."""
     from .agent_sessions import claude_command
+    from .agy_chat import agy_command
     from .codex_chat import codex_executable
 
     available = []
-    for name, check_fn in (("codex", codex_executable), ("claude", claude_command)):
+    for name, check_fn in (("codex", codex_executable), ("claude", claude_command), ("agy", agy_command)):
         try:
             check_fn()
             available.append(name)

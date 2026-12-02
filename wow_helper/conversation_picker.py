@@ -42,7 +42,7 @@ class ConversationPicker:
         buttons = tk.Frame(body, bg=colors.PANEL)
         buttons.pack(fill='x', pady=(3, 9))
         self.providers = {}
-        for provider in ('codex', 'claude'):
+        for provider in ('codex', 'claude', 'agy'):
             b = ttk.Button(buttons, text=provider.title(), command=lambda p=provider: self.create(p))
             b.pack(side='left', padx=(0, 5))
             if not hasattr(view.service, 'create'):

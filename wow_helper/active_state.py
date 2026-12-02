@@ -162,7 +162,7 @@ def normalize_active_config(raw):
         cfg["coach_completed"] = seen
     if raw.get("access_mode") in ACCESS_MODES:
         cfg["access_mode"] = raw["access_mode"]
-    if raw.get("provider") in ("claude", "codex", "api"):
+    if raw.get("provider") in ("claude", "codex", "agy", "api"):
         cfg["provider"] = raw["provider"]
     cfg["api"] = normalize_api_config(raw.get("api"))
     for key in ("model", "kickoff_model", "vision_model", "subagent_model"):

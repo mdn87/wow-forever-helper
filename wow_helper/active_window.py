@@ -51,12 +51,13 @@ from .theme import (
     set_tooltips_enabled,
     settings_icon,
 )
-from .window_access import WindowAccess, restart_existing, signal_existing, start_restart
+from .window_access import WindowAccess, restart_existing, signal_existing, start_legacy, start_restart
 from .window_frame import WindowFrame
 from .window_state import LayoutLock, display_workareas, window_bounds
 
 ACTIVE_LAYOUT_LOCK = ACTIVE_ROOT / "active.lock"
 RESTART_LABEL = "Restart companion (load updates)"
+LEGACY_GATE_PHRASE = "DEV ONLY"
 
 CATEGORY_LABELS = {
     "rares": "Nearby Rare",
@@ -388,6 +389,110 @@ class ThemedConfirmDialog(JournalDialog):
             self.root.destroy()
 
 
+class LegacyWorkspaceGateDialog(JournalDialog):
+    """Hard developer-only gate guarding the legacy multi-window workspace (`chat --legacy`)."""
+
+    def __init__(self, window):
+        self.window = window
+        self.closed = False
+        super().__init__(window.view, "Developer Only — Legacy Workspace", size=(520, 390), minimum=(420, 340))
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.root.bind("<Escape>", lambda _e: self.close())
+
+        colors = palette(self.root)
+        self.notice.set(
+            "STOP — READ BEFORE CONTINUING: This pathway is strictly for the developer, not testers."
+        )
+
+        # Distinct high-contrast warning banner.
+        banner = self.tk.Frame(
+            self.surface, bg=colors.TITLE, padx=12, pady=10,
+            highlightthickness=2, highlightbackground=colors.ACCENT,
+        )
+        banner.pack(fill="x", padx=8, pady=(0, 8))
+        self.warning_title = self.tk.Label(
+            banner,
+            text="⚠ DEVELOPER ONLY — NOT FOR TESTERS",
+            bg=colors.TITLE, fg=colors.ACCENT,
+            font=("Segoe UI", 11, "bold"), anchor="w", justify="left",
+        )
+        self.warning_title.pack(fill="x")
+        self.warning_body = self.tk.Label(
+            banner,
+            text=(
+                "The legacy multi-window workspace (chat --legacy) is an internal developer "
+                "environment for debugging and older workflows.\n\n"
+                "• Testers: DO NOT USE THIS. Click Cancel and stay in the Active Companion.\n"
+                "• Legacy mode does not use Beginner Mode guardrails, the 30-second observer, "
+                "or the Sponsored Tester API key pathway.\n"
+                "• Launching it closes this Active Companion window and starts chat --legacy."
+            ),
+            bg=colors.TITLE, fg=colors.TEXT,
+            font=("Segoe UI", 9), anchor="w", justify="left", wraplength=460,
+        )
+        self.warning_body.pack(fill="x", pady=(6, 0))
+        banner.bind("<Configure>", lambda e: self.warning_body.configure(wraplength=max(240, e.width - 28)), add="+")
+
+        # Hard two-step developer unlock controls.
+        gate_box = self.frame(self.surface, padding=8)
+        gate_box.pack(fill="x", padx=4)
+        self.ack_var = self.tk.BooleanVar(master=self.root, value=False)
+        self.phrase_var = self.tk.StringVar(master=self.root, value="")
+        self.ack_check = self.ttk.Checkbutton(
+            gate_box,
+            text="I am the developer (not a tester) and understand this leaves the tester build.",
+            variable=self.ack_var,
+            command=self._sync_unlock,
+        )
+        self.ack_check.pack(anchor="w", pady=(0, 8))
+
+        phrase_row = self.frame(gate_box)
+        phrase_row.pack(fill="x")
+        self.label(phrase_row, f"Type {LEGACY_GATE_PHRASE} to unlock:").pack(side="left")
+        self.phrase_entry = self.ttk.Entry(phrase_row, textvariable=self.phrase_var, width=18)
+        self.phrase_entry.pack(side="left", padx=(8, 0))
+        self.phrase_var.trace_add("write", lambda *_a: self._sync_unlock())
+
+        self.launch_button = self.ttk.Button(
+            self.actions,
+            text="Launch Legacy Workspace (Developer Only)",
+            style="Primary.TButton",
+            command=self.confirm,
+            state="disabled",
+        )
+        self.launch_button.pack(side="left")
+        for child in self.actions.winfo_children():
+            if child is not self.launch_button and getattr(child, "cget", None):
+                try:
+                    if child.cget("text") == "Close":
+                        child.configure(text="Cancel")
+                except Exception:
+                    pass
+        self.show(allow_activate=False)
+
+    def is_unlocked(self):
+        return bool(self.ack_var.get()) and self.phrase_var.get().strip().upper() == LEGACY_GATE_PHRASE
+
+    def _sync_unlock(self):
+        self.launch_button.configure(state="normal" if self.is_unlocked() else "disabled")
+
+    def confirm(self):
+        if not self.is_unlocked():
+            self._sync_unlock()
+            return
+        self.close()
+        self.window.manager.launch_legacy_workspace()
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.window._legacy_gate_dialog is self:
+            self.window._legacy_gate_dialog = None
+        if self.root.winfo_exists():
+            self.root.destroy()
+
+
 class ActiveCompanionView:
     """Adapter exposing the standard chat-view contract so Voice, HandsFree, Gear, and Setup dialogs plug in cleanly."""
 
@@ -501,6 +606,7 @@ class ActiveCompanionWindow:
         self._review_dialog = None
         self._confirm_dialog = None
         self._api_access_dialog = None
+        self._legacy_gate_dialog = None
         self._after_id = None
         self._last_visual_tick_at = 0.0
         self._last_snapshot_poll_at = 0.0
@@ -905,6 +1011,12 @@ class ActiveCompanionWindow:
             # Section 5: Mode & App
             {"kind": "checkbutton", "label": "Advanced mode",
              "variable": self.advanced_mode_var, "command": self.toggle_advanced_mode, "advanced_only": False},
+            {"kind": "command", "label": "Legacy workspace (Developer only)…",
+             "command": self.show_legacy_gate, "advanced_only": True,
+             "voice_aliases": (
+                 "legacy workspace", "legacy mode", "legacy dev mode",
+                 "developer legacy workspace", "open legacy workspace",
+             )},
             {"kind": "command", "label": "Hide helper",
              "command": self.manager.hide_all, "state": "disabled", "advanced_only": False},
             {"kind": "command", "label": RESTART_LABEL,
@@ -1341,6 +1453,12 @@ class ActiveCompanionWindow:
             self._api_access_dialog.root.lift()
             return
         self._api_access_dialog = AIAccessDialog(self)
+
+    def show_legacy_gate(self):
+        if self._legacy_gate_dialog is not None and not self._legacy_gate_dialog.closed:
+            self._legacy_gate_dialog.root.lift()
+            return
+        self._legacy_gate_dialog = LegacyWorkspaceGateDialog(self)
 
     # -- Transcript & Discovery cards rendering ---------------------------------------------------
 
@@ -2285,7 +2403,10 @@ class ActiveCompanionWindow:
             except Exception:
                 pass
             self._after_id = None
-        for dlg in (self._mask_dialog, self._sessions_dialog, self._review_dialog, self._confirm_dialog, self._api_access_dialog):
+        for dlg in (
+            self._mask_dialog, self._sessions_dialog, self._review_dialog,
+            self._confirm_dialog, self._api_access_dialog, self._legacy_gate_dialog,
+        ):
             if dlg is not None and not dlg.closed:
                 dlg.close()
         self.manager.handsfree.window_closed(self)
@@ -2302,7 +2423,7 @@ class ActiveCompanionManager:
                  settings_path=None, journal_storage=CHAT_STATE,
                  credential_path=None, api_transport=None,
                  runner=None, capture_fn=None, roots_fn=None, clock=time.time,
-                 handsfree_factory=None, run_kickoff=True, lock_path=None):
+                 handsfree_factory=None, legacy_launcher=None, run_kickoff=True, lock_path=None):
         import tkinter as tk
         self.tk = tk
         self.root = root
@@ -2314,6 +2435,7 @@ class ActiveCompanionManager:
         self.closed = False
         self.access = None
         self._restart_process = None
+        self._legacy_launcher = legacy_launcher or start_legacy
         self._access_after = None
         self._save_after = None
         self._voice_dialog = None
@@ -2448,6 +2570,22 @@ class ActiveCompanionManager:
             self.window.set_notice("Could not start the restart command.")
             return
         self.window.refresh_menu()
+
+    def launch_legacy_workspace(self):
+        """Developer-only handoff: save Active Companion state, release hotkey, spawn `chat --legacy`, and close."""
+        if self.closed or not self.save_layout():
+            return False
+        hotkey = self.access.hotkey if self.access is not None else "H"
+        if self.access is not None:
+            self.access.close()
+            self.access = None
+        try:
+            self._legacy_launcher(hotkey)
+        except OSError:
+            self.window.set_notice("Could not launch the legacy workspace (chat --legacy).", system=True)
+            return False
+        self.close()
+        return True
 
     def close_window(self, window):
         if self.closed:

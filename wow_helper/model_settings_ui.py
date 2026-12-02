@@ -34,7 +34,7 @@ class ModelSettingsDialog:
         title = 'Change model' if self.session else 'Find active sessions'
         self.root.title(title)
         self.chrome.caption.set(title)
-        self.external_claude = bool(self.session and not self.session.managed and self.session.provider == 'claude')
+        self.external_claude = bool(self.session and not self.session.managed and self.session.provider in ('claude', 'agy'))
         self.external_codex = bool(self.session and not self.session.managed and self.session.provider == 'codex')
         self.models, self.known_models, self.reading = [], set(), None
         self.colors = colors = palette(self.root)
@@ -82,9 +82,12 @@ class ModelSettingsDialog:
         self.presets = {}
         self.model_choice = ttk.Combobox(models or main, textvariable=self.model, state='disabled')
         if self.external_claude:
-            self.label(main, 'Model controlled in Claude. Paste a command in the connected Claude chat.')
-            for command in ('/model', '/effort', '/usage'):
-                ttk.Button(main, text='Copy ' + command, command=lambda c=command: self.copy(c)).pack(anchor='w', pady=3)
+            if self.session.provider == 'agy':
+                self.label(main, 'Model controlled in Antigravity (Agy). Change it inside the connected Agy session.')
+            else:
+                self.label(main, 'Model controlled in Claude. Paste a command in the connected Claude chat.')
+                for command in ('/model', '/effort', '/usage'):
+                    ttk.Button(main, text='Copy ' + command, command=lambda c=command: self.copy(c)).pack(anchor='w', pady=3)
         else:
             if self.external_codex:
                 self.label(main, 'This attached Codex chat uses its own settings. Enable override below to change model or effort.')
@@ -190,6 +193,10 @@ class ModelSettingsDialog:
             names, efforts = tuple(ALIASES), ('', 'low', 'medium', 'high')
             if model in ALIASES:
                 description = f'{model} is a Claude CLI alias. ' + ALIASES[model]
+        elif self.session.provider == 'agy':
+            names, efforts = ('flash_lite', 'flash', 'pro'), ('', 'low', 'medium', 'high')
+            if model in names:
+                description = f'{model} is an Antigravity (Agy) model alias.'
         if selected:
             efforts = ('',) + tuple(e['reasoningEffort'] for e in selected.get('supportedReasoningEfforts', ()))
             description = selected.get('description') or model

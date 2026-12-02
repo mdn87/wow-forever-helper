@@ -136,6 +136,24 @@ def start_restart(hotkey):
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
 
 
+def start_legacy(hotkey="H"):
+    """Launch the developer-only legacy workspace (`chat --legacy`) without a console window."""
+    if hotkey not in HOTKEYS:
+        hotkey = "H"
+    executable = Path(sys.executable)
+    if getattr(sys, "frozen", False):
+        cmd = [str(executable), "chat", "--legacy", "--hotkey", hotkey]
+    else:
+        if os.name == "nt" and executable.with_name("pythonw.exe").is_file():
+            executable = executable.with_name("pythonw.exe")
+        cmd = [str(executable), "-m", "wow_helper", "chat", "--legacy", "--hotkey", hotkey]
+    return subprocess.Popen(
+        cmd,
+        cwd=Path(__file__).resolve().parents[1], shell=False,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+
+
 class WindowAccess:
     """Transfer explicit reopen requests to Tk without calling Tk from a worker."""
 

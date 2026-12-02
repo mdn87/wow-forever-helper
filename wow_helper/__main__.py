@@ -33,10 +33,12 @@ def main(argv=None):
     active_tools.add_argument("--settings-path")
     active_tools.add_argument("--config-path")
     active_tools.add_argument("--journal-storage")
-    poll = commands.add_parser("chat-poll", help="Read one queued chat message from an existing Claude session")
+    poll = commands.add_parser("chat-poll", help="Read one queued chat message from an existing Claude or Agy session")
+    poll.add_argument("--provider", choices=("claude", "agy"), default="claude", help="Attached session provider (claude or agy)")
     poll.add_argument("--session", required=True, help="Session selected in the chat window's connection instructions")
     poll.add_argument("--wait", type=float, default=25, help="Wait for a message, at most 50 seconds")
-    ack = commands.add_parser("chat-ack", help="Acknowledge a chat message after Claude has replied")
+    ack = commands.add_parser("chat-ack", help="Acknowledge a chat message after Claude or Agy has replied")
+    ack.add_argument("--provider", choices=("claude", "agy"), default="claude", help="Attached session provider (claude or agy)")
     ack.add_argument("--session", required=True)
     ack.add_argument("--request-id", required=True)
     bind = commands.add_parser("bind", help="Map a supported spell to its existing in-game keybind")
@@ -164,8 +166,8 @@ def main(argv=None):
     api_actions = api_cmd.add_subparsers(dest="api_action", required=True)
     api_status = api_actions.add_parser("status", help="Show configured AI access mode and key status (never prints keys or paths)")
     api_status.add_argument("--check", action="store_true", help="Test live API connectivity and fetch remaining credit")
-    api_byos = api_actions.add_parser("set-byos", help="Use local Claude Code or Codex subscription CLI")
-    api_byos.add_argument("--provider", choices=("claude", "codex"), default="claude")
+    api_byos = api_actions.add_parser("set-byos", help="Use local Claude Code, Codex, or Agy subscription CLI")
+    api_byos.add_argument("--provider", choices=("claude", "codex", "agy"), default="claude")
     api_cfg = api_actions.add_parser("configure", help="Save an invite token or BYOK API key read from stdin (encrypted locally)")
     api_cfg.add_argument("--preset", choices=("gateway", "anthropic", "openrouter", "openai", "gemini", "custom"))
     api_cfg.add_argument("--base-url", help="HTTPS endpoint URL (required for gateway/custom unless using wfh1: invite)")
@@ -258,9 +260,9 @@ def main(argv=None):
                     from .active_window import launch_active
                     launch_active(hotkey=args.hotkey, restart=args.restart)
             elif args.command == "chat-poll":
-                print(json.dumps(poll_claude(args.session, wait=args.wait)))
+                print(json.dumps(poll_claude(args.session, wait=args.wait, provider=args.provider)))
             else:
-                print(json.dumps(acknowledge_claude(args.session, args.request_id)))
+                print(json.dumps(acknowledge_claude(args.session, args.request_id, provider=args.provider)))
             return 0
         except ChatError as error:
             print(json.dumps({"status": "refused", "message": str(error)}))

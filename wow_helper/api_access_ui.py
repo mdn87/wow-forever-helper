@@ -43,7 +43,7 @@ class AIAccessDialog(JournalDialog):
         self.mode_var = self.tk.StringVar(master=self.root, value=self.engine.access_mode)
         self.byos_provider_var = self.tk.StringVar(
             master=self.root,
-            value=cfg.get("provider") if cfg.get("provider") in ("claude", "codex") else "claude",
+            value=cfg.get("provider") if cfg.get("provider") in ("claude", "codex", "agy") else "claude",
         )
         initial_byok_preset = api_cfg["preset"] if api_cfg["preset"] in _BYOK_PRESET_KEYS else "anthropic"
         self.preset_label_var = self.tk.StringVar(master=self.root, value=_BYOK_KEY_TO_LABEL[initial_byok_preset])
@@ -184,9 +184,12 @@ class AIAccessDialog(JournalDialog):
         cli_row.pack(fill="x", pady=(0, 8))
         self.ttk.Radiobutton(
             cli_row, text="Claude Code CLI (claude)", value="claude", variable=self.byos_provider_var,
-        ).pack(side="left", padx=(0, 14))
+        ).pack(side="left", padx=(0, 12))
         self.ttk.Radiobutton(
             cli_row, text="Codex CLI (codex)", value="codex", variable=self.byos_provider_var,
+        ).pack(side="left", padx=(0, 12))
+        self.ttk.Radiobutton(
+            cli_row, text="Antigravity CLI (agy)", value="agy", variable=self.byos_provider_var,
         ).pack(side="left")
         self.cli_lbl = self.tk.Label(
             self.byos_frame, textvariable=self.cli_status_var, bg=colors.PANEL, fg=colors.TEXT,
@@ -478,8 +481,9 @@ class AIAccessDialog(JournalDialog):
             avail = self.engine.check_cli_availability()
             c_txt = "Installed" if avail["claude"] else "Not found on PATH"
             x_txt = "Installed" if avail["codex"] else "Not found on PATH"
+            a_txt = "Installed" if avail.get("agy") else "Not found on PATH"
             self.cli_status_var.set(
-                f"Detected local CLIs — Claude Code: {c_txt} · Codex: {x_txt}.\n"
+                f"Detected local CLIs — Claude Code: {c_txt} · Codex: {x_txt} · Agy: {a_txt}.\n"
                 "BYOS uses your existing subscription login and incurs zero API billing from the companion."
             )
             self.test_button.configure(text="Check local CLI")

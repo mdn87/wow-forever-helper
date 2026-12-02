@@ -78,10 +78,12 @@ class ProviderIcon(object):
 
     def tooltip_text(self):
         if self.provider == "codex":
-            return "Using Codex (click to switch to Claude)" if self.can_switch else "Using Codex (auto-picked)"
+            return "Using Codex (click to switch)" if self.can_switch else "Using Codex (auto-picked)"
         if self.provider == "claude":
-            return "Using Claude (click to switch to Codex)" if self.can_switch else "Using Claude (auto-picked)"
-        return "No AI provider detected — install Codex or Claude Code"
+            return "Using Claude (click to switch)" if self.can_switch else "Using Claude (auto-picked)"
+        if self.provider == "agy":
+            return "Using Agy (click to switch)" if self.can_switch else "Using Agy (auto-picked)"
+        return "No AI provider detected — install Codex, Claude Code, or Agy"
 
     def draw(self):
         if not self.canvas.winfo_exists():
@@ -100,6 +102,11 @@ class ProviderIcon(object):
             for x1, y1, x2, y2 in ((12, 4, 12, 20), (5, 8, 19, 16), (5, 16, 19, 8)):
                 self.canvas.create_line(x1, y1, x2, y2, fill=accent, width=1.8, capstyle="round", tags="icon")
             self.canvas.create_oval(10, 10, 14, 14, fill=accent, outline="", tags="icon")
+        elif self.provider == "agy":
+            # Crisp upward delta/orbit triangle for Antigravity (Agy).
+            accent = colors.ACCENT
+            self.canvas.create_polygon(12, 4, 20, 19, 4, 19, outline=accent, fill="", width=1.7, tags="icon")
+            self.canvas.create_oval(10, 12, 14, 16, fill=accent, outline="", tags="icon")
         else:
             # Muted unavailable indicator.
             self.canvas.create_oval(5, 5, 19, 19, outline=colors.MUTED, width=1.5, tags="icon")
@@ -254,8 +261,8 @@ class PlayChatView(ChatWindow):
             available = list(probe())
         except Exception:
             available = []
-        self._provider_list = [p for p in available if p in {"codex", "claude"}]
-        if self.selected is not None and self.selected.provider in {"codex", "claude"}:
+        self._provider_list = [p for p in available if p in {"codex", "claude", "agy"}]
+        if self.selected is not None and self.selected.provider in {"codex", "claude", "agy"}:
             self.active_provider = self.selected.provider
         else:
             self.active_provider = pick_provider(self.preferred_provider, self._provider_list)

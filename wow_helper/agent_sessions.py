@@ -15,11 +15,12 @@ import time
 from types import SimpleNamespace
 import uuid
 
+from .agy_chat import agy_command
 from .chat import ChatError, Message, Session, ROOT, identifier, read_json, write_json
 from .codex_chat import codex_executable, process_options
 from .window_state import LayoutLock
 
-PROVIDERS = {"codex": "Codex", "claude": "Claude"}
+PROVIDERS = {"codex": "Codex", "claude": "Claude", "agy": "Agy"}
 TERMINAL = {"completed", "failed", "cancelled"}
 MAX_OUTPUT = 16_000_000
 MAX_RESPONSE = 200_000
@@ -110,7 +111,14 @@ def command(provider, native_id=None, *, effort="medium", model="", schema=None,
         if schema:
             args += ["--json-schema", Path(schema).read_text(encoding="utf-8")]
         return args
-    raise ChatError("Choose Codex or Claude for the new session.")
+    if provider == "agy":
+        args = agy_command() + ["-p", "--output-format", "stream-json"]
+        if model:
+            args += ["--model", model]
+        if native_id:
+            args += ["--conversation", identifier(native_id)]
+        return args
+    raise ChatError("Choose Codex, Claude, or Agy for the new session.")
 
 
 def output(path):
@@ -137,7 +145,7 @@ def output(path):
             continue
         if not isinstance(event, dict):
             continue
-        candidate = event.get("thread_id") or event.get("session_id")
+        candidate = event.get("thread_id") or event.get("session_id") or event.get("conversation_id") or event.get("conversationId")
         if candidate:
             try:
                 native_id = identifier(candidate)
@@ -155,6 +163,10 @@ def output(path):
                                   and b.get("type") == "text" and isinstance(b.get("text"), str)) if isinstance(blocks, list) else ""
                 if text:
                     texts[str(message.get("id", event.get("uuid", len(texts))))] = text
+        elif event.get("type") in {"PLANNER_RESPONSE", "response", "text"} and isinstance(event.get("content") or event.get("text"), str):
+            body_text = (event.get("content") or event.get("text") or "").strip()
+            if body_text:
+                texts[str(event.get("step_index", event.get("id", len(texts))))] = body_text
         elif event.get("type") == "result":
             failed = failed or bool(event.get("is_error"))
             structured = event.get("structured_output")

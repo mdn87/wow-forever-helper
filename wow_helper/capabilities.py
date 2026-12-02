@@ -294,6 +294,18 @@ def probe_provider(provider, *, runner=None, codex_exe=None, claude_cmd=None):
         )
         _PROBE_CACHE[cache_key] = result
         return result
+    if provider == "agy":
+        from .agy_chat import agy_command
+        try:
+            cmd = list(agy_command())
+        except ChatError as error:
+            return ProbeResult(False, "", str(error))
+        ver_out = _run_probe(cmd + ["--version"], runner=runner)
+        version = ver_out.strip().splitlines()[0][:80] if ver_out and ver_out.strip() else "unknown"
+        return ProbeResult(
+            False, version,
+            "Manual links only — automatic browser link opening is not supported on Agy CLI sessions.",
+        )
     return ProbeResult(False, "", "Unsupported provider.")
 
 

@@ -260,7 +260,7 @@ class Interpreter:
     GRAMMAR = [
         (r"(?:what can i say|voice help|help|list (?:voice )?commands)", "help"),
         (r"(?:stop|end|disconnect|turn off) hands ?free(?: voice)?|disconnect voice", "disconnect"),
-        (r"(?:tell|ask|say to) (?:the )?(?:agent|chat|codex|claude) (.+)", "chat"),
+        (r"(?:tell|ask|say to) (?:the )?(?:agent|chat|codex|claude|agy) (.+)", "chat"),
         (r"(?:open|open up|start|launch|show|bring up|pull up|get) (?:the |my |a |your )?(?:voice )?browser(?: window)?",
          "browser_open"),
         (r"(?:close|quit|shut) (?:down )?(?:the |my |your )?(?:voice )?browser(?: window)?", "browser_close"),
@@ -343,7 +343,7 @@ class Interpreter:
         (r"(?:press|click|hit|push|tap) (?:the )?(.+?)(?: button)?", "press"),
         (r"(?:check|tick|turn on|enable|switch on) (.+)", "check_on"),
         (r"(?:uncheck|untick|turn off|disable|switch off) (.+)", "check_off"),
-        (r"(?:new|start (?:a )?new|open (?:a )?new) (codex|claude)(?: chat| session| conversation)?", "new_session"),
+        (r"(?:new|start (?:a )?new|open (?:a )?new) (codex|claude|agy)(?: chat| session| conversation)?", "new_session"),
         (r"(?:show|open|go to) (?:the )?(.+?) tab", "tab"),
         (r"(?:switch to|go to|talk to|change to) (?:the )?(.+?)(?: chat| session| conversation)?", "switch"),
         (r"(?:choose|select|pick) (.+)", "choose"),
