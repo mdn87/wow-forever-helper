@@ -19,6 +19,8 @@ INSTRUCTIONS = ("This conversation is about the selected quest in reports.quest_
                 "resolving uncertain locations or requirements, and link the sources you actually used. "
                 "Classic Forever may differ from Classic; label advice based on another edition. "
                 "Keep answers concise and actionable. Never send game input or run gameplay automation.")
+from .reply_register import COMPANION_REPLY_REGISTER as _REPLY_REGISTER
+INSTRUCTIONS = INSTRUCTIONS + " " + _REPLY_REGISTER
 
 
 def quest_identity(quest, edition):
@@ -91,7 +93,8 @@ class QuestChat(ChatWindow):
         packet = self.activity.prepare("chat", profile, task=OPENING)
         packet["window"] = "Quest chat · " + self.quest_title
         packet["edition"] = self.context["edition"]
-        packet["instructions"] = INSTRUCTIONS + "\n\n" + profile["instructions"]
+        extra_instructions = profile["instructions"].replace(_REPLY_REGISTER, "").strip()
+        packet["instructions"] = INSTRUCTIONS + ("\n\n" + extra_instructions if extra_instructions else "")
         packet["reports"] = {"quest_context": {"data": self.context}}
         startup = self.activity.request_message(packet, creation_id, allow_browser=manifest["browser_links"])
         kwargs = {"title": self.quest_title, "startup": startup, "creation_id": creation_id}

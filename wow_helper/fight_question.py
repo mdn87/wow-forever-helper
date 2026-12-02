@@ -30,13 +30,14 @@ def prepare_fight_question(form):
                          {"question": question, "digest": digest or None},
                          coverage="Last encounter in the read part of the combat log." if digest else "None.",
                          warnings=gaps)
+    from .reply_register import COMPANION_REPLY_REGISTER
     packet = discussion_packet("Ask about the last fight", edition, question, data,
         "Answer the player's question about their last fight using only the supplied digest and question. "
         "Separate what the digest shows from your interpretation, and say when it cannot answer the question. "
         "Players appear as aliases; do not guess real identities. Do not claim an exact cause of death from "
         "aggregate damage. Suggest at most three concrete changes for the next attempt and what to check in the "
         "next digest. Use edition-specific sources for mechanics and link sources actually read. Never send game "
-        "input, start a capture, or ask for the raw log.")
+        "input, start a capture, or ask for the raw log. " + COMPANION_REPLY_REGISTER)
     packet["reports"]["fight"] = packet["reports"].pop("build")
     return packet
 

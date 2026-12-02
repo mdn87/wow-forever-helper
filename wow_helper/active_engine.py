@@ -1042,24 +1042,20 @@ class ActiveCompanionEngine:
                 except ChatError:
                     # Deterministic local fallback if CLI or API key isn't configured yet—UI stays immediately usable!
                     ribbon = self.narrative.context_ribbon_text(now=self.clock())
-                    setup_hint = (
-                        " Open Settings → AI access & API key… to paste your tester invite or BYOK key."
-                        if self.is_api_mode and not self.credentials.status()["present"]
-                        else ""
-                    )
-                    if adv:
+                    if self.is_api_mode and not self.credentials.status()["present"]:
                         text = (
-                            f"Started session \"{session_name}\" ({ribbon}). "
-                            "Click Start Observing for 30s visual tracking and nearby rare/loot scouting, "
-                            "or ask a question right now. Say \"switch to <session>\" or change presets anytime."
-                            + setup_hint
+                            "Connect AI access in Settings → AI access & API key… to paste your tester invite or BYOK key. "
+                            f"Current baseline: {ribbon}."
+                        )
+                    elif adv:
+                        text = (
+                            f"Session \"{session_name}\" ready ({ribbon}). "
+                            "Click Start Observing for 30s visual tracking and nearby scouts, or ask a question now."
                         )
                     else:
                         text = (
-                            f"Welcome! ({ribbon}). "
-                            "Click Start Observing to watch your game and surface nearby finds automatically, "
-                            "or type any WoW question below."
-                            + setup_hint
+                            f"Ready ({ribbon}). "
+                            "Click Start Observing to surface nearby finds, or ask a WoW question below."
                         )
                 if self._closed or self.meta["id"] != session_id:
                     return

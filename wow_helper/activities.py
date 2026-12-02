@@ -9,6 +9,7 @@ from . import character, quests, wtf
 from .chat import CHAT_STATE, ChatError, write_json
 from .savedvars import SavedVariablesError, read_stable
 from .journal import JOURNAL_MAX_BYTES, JournalService
+from .reply_register import DEFAULT_STANDING_INSTRUCTIONS
 
 TYPES = {
     "chat": ("Agent chat", "Start Codex or Claude, or connect to an open session."),
@@ -75,7 +76,7 @@ def profile_settings(kind, raw=None):
         "web_research": web_research,
         "guide_auto": raw.get("guide_auto") is not False,
         "guide_tier": raw.get("guide_tier") if raw.get("guide_tier") in {"auto", "obvious", "easy", "complicated"} else "auto",
-        "instructions": raw.get("instructions", "Give concise, practical advice for the selected game edition.")[:8000]
+        "instructions": raw.get("instructions", DEFAULT_STANDING_INSTRUCTIONS)[:8000]
         if isinstance(raw.get("instructions", ""), str) else "",
         "opening": raw.get("opening", OPENING[kind])[:8000] if isinstance(raw.get("opening", ""), str) else OPENING[kind],
     }

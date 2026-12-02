@@ -120,6 +120,44 @@ VISION_ACTIVITY_REGISTER = (
     "(if obscured, say what is unclear instead of guessing)"
 )
 
+COMPANION_REPLY_REGISTER = (
+    "Reply style (glanceable while playing): lead on line 1 with the next action, verdict, or blocker in 1-2 plain "
+    "sentences with natural contractions. Use short bullets only for actual ordered steps or distinct options; skip "
+    "greetings, filler openers, recaps, decorative headings, bolted-on summaries, and unsolicited menus. Keep exact "
+    "quest/item/NPC names, verified zone + coordinates, exact slash commands, and decision-changing caveats or "
+    "missing evidence upfront instead of guessing. Put optional breakdown or alternatives below a blank-line-bounded "
+    "standalone `---` line, keeping everything needed to act safely above `---`."
+)
+
+DEFAULT_STANDING_INSTRUCTIONS = (
+    "Give practical advice for the selected game edition. " + COMPANION_REPLY_REGISTER
+)
+
+STRUCTURED_GUIDE_REGISTER = (
+    "Response style (glanceable while playing): "
+    "keep `summary` to 1-2 plain, point-first sentences giving the next action, verdict, or blocker with natural "
+    "contractions (no greetings, filler, recaps, or unsolicited menus); "
+    "keep `steps` to short, action-first items with exact quest/item/NPC names, verified zone + coordinates, and "
+    "pasteable slash commands (omit filler steps); "
+    "state missing evidence, slot/spec limits, and Classic Forever vs Classic Era uncertainty plainly in `caveats` "
+    "instead of guessing. Do not put `---` fold markers inside JSON fields."
+)
+
+STRUCTURED_CHAIN_REGISTER = (
+    "Response style (glanceable while playing): "
+    "keep `summary` to 1-2 plain, point-first sentences stating the immediate prerequisite or next quest step with "
+    "natural contractions (no greetings, filler, recaps, or unsolicited menus); "
+    "state missing prerequisites, unknown alternatives, and cross-edition limits plainly in `caveats` instead of "
+    "guessing. Do not put `---` fold markers inside JSON fields."
+)
+
+COMMAND_RESEARCH_REGISTER = (
+    "Reply style: open line 1 with the direct answer or best command/setting in 1-2 plain sentences with natural "
+    "contractions (no filler openers, recaps, decorative headings, or unsolicited menus); use short bullets only for "
+    "distinct candidates or ordered steps. Keep exact commands and decision-changing caveats upfront; if adding "
+    "optional detail, put it below a standalone `---` line (and before any required closing marker)."
+)
+
 
 def main_reply_register(*, waypoint_mode: str = "wpin") -> str:
     """Full register block for Active Companion turn 1 (BYOS CLI)."""
@@ -692,5 +730,75 @@ def assess_scout_card(
     for bad in forbidden_literals:
         if bad and bad.casefold() in combined_cf:
             tier_a.append(QualificationFinding("evidence_qualification", "A", "forbidden_literal", f"Edition-bleed literal in scout card: {bad!r}."))
+
+    return tuple(tier_a), tuple(tier_b)
+
+
+def assess_structured_guide(
+    guide: dict,
+    *,
+    required_literals: tuple[str, ...] = (),
+    forbidden_literals: tuple[str, ...] = (),
+    require_caveat: bool = False,
+    require_zone: str = "",
+    certain: bool = False,
+    max_summary_sentences: int = 2,
+) -> tuple[tuple[QualificationFinding, ...], tuple[QualificationFinding, ...]]:
+    """Lint a structured `{summary, steps, sources, caveats}` payload (returns (tier_a, tier_b))."""
+    tier_a: list[QualificationFinding] = []
+    tier_b: list[QualificationFinding] = []
+    data = guide if isinstance(guide, dict) else {}
+    summary = str(data.get("summary") or "").strip()
+    steps = [str(s).strip() for s in (data.get("steps") or ()) if str(s).strip()]
+    caveats = [str(c).strip() for c in (data.get("caveats") or ()) if str(c).strip()]
+    sources = data.get("sources") or ()
+
+    actionable_text = "\n".join([summary, *steps])
+    actionable_cf = actionable_text.casefold()
+    full_text = "\n".join([summary, *steps, *caveats])
+    full_cf = full_text.casefold()
+
+    if not summary:
+        tier_a.append(QualificationFinding("action_first", "A", "empty_guide_summary", "Structured guide summary is empty."))
+    else:
+        first_line = next((ln.strip() for ln in summary.splitlines() if ln.strip()), "")
+        if _HEADING_RE.match(first_line):
+            tier_b.append(QualificationFinding("action_first", "B", "decorative_lead_heading", "Guide summary opens with a Markdown heading."))
+        if _FILLER_OPENER_RE.match(first_line):
+            tier_b.append(QualificationFinding("action_first", "B", "filler_opener", "Guide summary opens with filler or recap."))
+        if _count_plain_sentences(summary) > max_summary_sentences:
+            tier_b.append(QualificationFinding("glanceable_density", "B", "over_length_summary", f"Guide summary exceeds {max_summary_sentences} plain sentences."))
+        if certain and _HEDGE_RE.search(summary):
+            tier_b.append(QualificationFinding("evidence_qualification", "B", "hedging_when_sure", "Guide summary hedges despite certain evidence."))
+
+    if _MENU_CLOSER_RE.search(actionable_text):
+        tier_b.append(QualificationFinding("glanceable_density", "B", "unsolicited_menu", "Structured guide contains an unsolicited menu."))
+    if _BOLTED_SUMMARY_RE.search(full_text):
+        tier_b.append(QualificationFinding("glanceable_density", "B", "bolted_on_summary", "Structured guide contains a bolted-on summary heading."))
+
+    for field_text in (summary, *steps, *caveats):
+        if any(ln.rstrip(" \t") == "---" for ln in field_text.splitlines()):
+            tier_a.append(QualificationFinding("progressive_depth", "A", "delimiter_in_structured_json", "Standalone `---` delimiter appeared inside a structured JSON field."))
+            break
+
+    for lit in required_literals:
+        if lit and lit.casefold() not in actionable_cf:
+            tier_a.append(QualificationFinding("grounding_essentials", "A", "missing_required_literal", f"Missing required literal in guide summary/steps: {lit!r}."))
+    for bad in forbidden_literals:
+        if bad and bad.casefold() in full_cf:
+            tier_a.append(QualificationFinding("evidence_qualification", "A", "forbidden_literal", f"Edition-bleed or forbidden literal in structured guide: {bad!r}."))
+
+    if require_caveat and not _CAVEAT_RE.search("\n".join([summary, *caveats])):
+        tier_a.append(QualificationFinding("evidence_qualification", "A", "missing_caveat_in_guide", "Required caveat or missing-evidence note is absent from summary and caveats."))
+
+    if _COORD_RE.search(actionable_text) and require_zone and require_zone.casefold() not in actionable_cf:
+        tier_a.append(QualificationFinding("grounding_essentials", "A", "coords_without_zone", f"Coordinates appeared in guide without their zone ({require_zone!r})."))
+
+    for bad_url in _find_unsafe_links(full_text):
+        tier_a.append(QualificationFinding("evidence_qualification", "A", "unsafe_link_scheme", f"Unsafe link in structured guide text: {bad_url!r}."))
+    for src in sources:
+        url = str(src.get("url") or "").strip() if isinstance(src, dict) else str(src or "").strip()
+        if url and not valid_http_url(url):
+            tier_a.append(QualificationFinding("evidence_qualification", "A", "unsafe_link_scheme", f"Unsafe source URL in structured guide: {url!r}."))
 
     return tuple(tier_a), tuple(tier_b)
