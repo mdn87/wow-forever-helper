@@ -1,10 +1,10 @@
 -- Synthetic fixture: hand-written for tests, not taken from a game client or a real account.
--- A snapshot from addon 0.4.2, saved during play, on a modern-API client. Every value is fake: the client version,
+-- A snapshot from addon 0.4.3, saved during play, on a modern-API client. Every value is fake: the client version,
 -- build, zone, quest titles, and quest IDs (900000+) are invented.
 
 WoWCompanionDB = {
 	["schema"] = 1,
-	["addon"] = "0.4.2",
+	["addon"] = "0.4.3",
 	["trigger"] = "event",
 	["savedAt"] = 1790000000,
 	["api"] = "modern",
@@ -96,5 +96,14 @@ WoWCompanionDB = {
 			["free"] = 12,
 			["total"] = 40,
 		},
+	},
+	["display"] = {
+		["uiScale"] = 1,
+		["useUiScale"] = false,
+		["effectiveScale"] = 0.8999999761581421,
+		["physicalWidth"] = 2560,
+		["physicalHeight"] = 1440,
+		["chatFontSize"] = 14,
+		["chatScale"] = 0.8999999761581421,
 	},
 }

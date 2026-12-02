@@ -11,6 +11,7 @@ from .chat import ROOT
 from .journal_ui import JournalDialog, style_journal_tree
 from .savedvars import SavedVariablesError, read_stable
 from .task_window import replace_text
+from .theme import scaled_px
 
 
 def inspect_editions(install_roots):
@@ -112,7 +113,7 @@ class SetupHealthDialog(JournalDialog):
             from types import SimpleNamespace
             from .appearance import DEFAULTS
             view = SimpleNamespace(tk=manager.tk, root=window.root, appearance=dict(DEFAULTS))
-        super().__init__(view, "WoW setup & addon health", size=(640, 620), minimum=(460, 580))
+        super().__init__(view, "WoW setup & addon health", size=(640, 620), minimum=(470, 580))
         self.notice.set(
             f"Shipped companion addon v{check.ADDON_VERSION}. Installing copies the addon into your WoW "
             "Interface/AddOns folder only when you press Install addon; the companion never reloads WoW."
@@ -196,7 +197,7 @@ class SetupHealthDialog(JournalDialog):
         self.assist_status = self.tk.StringVar(master=self.root)
         assist_lbl = self.tk.Label(assist_box, textvariable=self.assist_status,
                                    bg=assist_box.cget("bg"), fg=self.label(assist_box, "").cget("fg"),
-                                   anchor="w", justify="left", wraplength=300)
+                                   anchor="w", justify="left", wraplength=scaled_px(300))
         self.stop_assist_button = self.ttk.Button(assist_box, text="Stop assistive input",
                                                   command=self.stop_assistive, state="disabled")
         self.stop_assist_button.pack(side="right", padx=(6, 0))

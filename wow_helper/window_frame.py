@@ -2,7 +2,7 @@
 
 import os
 
-from .theme import palette, is_modern, apply_theme, display_font, textures
+from .theme import palette, is_modern, apply_theme, display_font, textures, scaled_px, ui_font
 
 WS_EX_NOACTIVATE = 0x08000000
 
@@ -210,6 +210,14 @@ def dialog_geometry(root, parent, size, minimum):
     return f"{bounds['width']}x{bounds['height']}+{bounds['x']}+{bounds['y']}"
 
 
+def scaled_minimum(root, minimum):
+    """A window minimum at the interface text size, never larger than the screen allows."""
+    width, height = minimum
+    room_w = max(width, root.winfo_screenwidth() - 40)
+    room_h = max(height, root.winfo_screenheight() - 80)
+    return min(scaled_px(width, root), room_w), min(scaled_px(height, root), room_h)
+
+
 def setup_dialog(root, parent, *, title, close, minimum=(440, 480), size=(640, 620), bind_escape=True):
     """Configure consistent transient, topmost, close, Escape, chrome, and parent-monitor placement."""
     root.title(title)
@@ -234,43 +242,50 @@ def setup_dialog(root, parent, *, title, close, minimum=(440, 480), size=(640, 6
     if bind_escape:
         root.bind("<Escape>", lambda _event: close())
     chrome = WindowFrame(root, title=title, close=close, minimum=minimum)
-    chrome.place(dialog_geometry(root, parent_top, size, minimum))
+    chrome.place(dialog_geometry(root, parent_top, scaled_minimum(root, size), chrome.minimum))
     return chrome
+
+
+# Corner brackets on the Classic frame: how far each reaches along its two edges.
+_BRACKET = 30
 
 
 class WindowFrame:
     def __init__(self, root, *, title="WoW Companion", close=None, minimum=(440, 580)):
         import tkinter as tk
-        from tkinter import font, ttk
+        from tkinter import ttk
 
         apply_theme(root)
         self.root = root
         root._companion_theme_refresh = self.refresh_theme
-        self.minimum = minimum
+        self.base_minimum = tuple(minimum)
+        self._fit_height = 0
+        self._content_fit = None
+        self.minimum = scaled_minimum(root, self.base_minimum)
         self.drag_start = None
         self.native_caption_hidden = False
         self._shown_state = None
         root.configure(bg=palette(self.root).BACKGROUND)
-        root.minsize(*minimum)
+        root.minsize(*self.minimum)
         self.shell = tk.Canvas(root, bg=palette(self.root).BACKGROUND, highlightthickness=0, borderwidth=0)
         self.shell.pack(fill="both", expand=True)
         self.shell.bind("<Configure>", self._draw_frame)
         inner = self.inner = tk.Frame(self.shell, bg=palette(self.root).BACKGROUND)
-        inner.pack(fill="both", expand=True, padx=7, pady=7)
+        inner.pack(fill="both", expand=True, padx=9, pady=9)
         self.titlebar = tk.Canvas(inner, bg=palette(self.root).TITLE, height=30, borderwidth=0,
                                   highlightthickness=1, highlightbackground=palette(self.root).EDGE, cursor="fleur")
         self.titlebar.pack(fill="x")
-        self.close_button = ttk.Button(self.titlebar, text="×", style="Window.TButton",
+        self.close_button = ttk.Button(self.titlebar, text="×", style="Close.TButton",
                                         command=close or root.destroy)
-        self.close_button.pack(side="right", padx=(3, 5), pady=2)
+        self.close_button.pack(side="right", padx=(3, 5), pady=3)
         self.maximize_button = ttk.Button(self.titlebar, text="□", style="Window.TButton", command=self.maximize)
-        self.maximize_button.pack(side="right", padx=(3, 0), pady=2)
+        self.maximize_button.pack(side="right", padx=(3, 0), pady=3)
         if os.name != "nt":
             self.maximize_button.configure(state="disabled")
         self.minimize_button = ttk.Button(self.titlebar, text="−", style="Window.TButton", command=root.iconify)
-        self.minimize_button.pack(side="right", padx=(3, 0), pady=2)
+        self.minimize_button.pack(side="right", padx=(3, 0), pady=3)
         self.caption = tk.StringVar(master=root, value=title)
-        self.title_font = font.Font(root=root, font=display_font(root, 12))
+        self.title_font = display_font(root, 13)
         self.caption.trace_add("write", self._draw_title)
         self.titlebar.bind("<Configure>", self._draw_title)
         self.titlebar.bind("<ButtonPress-1>", lambda event: self.begin(event, "move"))
@@ -280,7 +295,7 @@ class WindowFrame:
         bottom = tk.Frame(inner, bg=palette(self.root).BACKGROUND, height=12)
         bottom.pack(side="bottom", fill="x")
         self.grip = tk.Label(bottom, text="◢", bg=palette(self.root).BACKGROUND, fg=palette(self.root).EDGE,
-                             font=("Segoe UI", 11), cursor="bottom_right_corner", padx=2)
+                             font=ui_font(11, root=root), cursor="bottom_right_corner", padx=2)
         self.grip.pack(side="right")
         self.grip.bind("<ButtonPress-1>", lambda event: self.begin(event, "resize"))
         self.grip.bind("<B1-Motion>", self.drag)
@@ -292,14 +307,47 @@ class WindowFrame:
 
     def refresh_theme(self):
         modern = is_modern(self.root)
-        self.inner.pack_configure(padx=2 if modern else 7, pady=2 if modern else 7)
-        self.titlebar.configure(height=34 if modern else 30,
+        depth = 2 if modern else textures(self.root)["top"].height()
+        self.inner.pack_configure(padx=depth, pady=depth)
+        linespace = self.title_font.metrics("linespace")
+        self.titlebar.configure(height=max(34, linespace + 14) if modern else max(30, linespace + 10),
                                 highlightthickness=0 if modern else 1)
-        self.title_font.configure(family=display_font(self.root, 12)[0])
+        self._apply_minimum()
         self._draw_frame()
         self._draw_title()
         if self.native_caption_hidden:
             native_frame_colors(self.root)
+
+    def set_minimum(self, minimum):
+        """Change the unscaled minimum; the window keeps it at every text size."""
+        self.base_minimum = tuple(minimum)
+        self._apply_minimum()
+
+    def fit_content(self, *, width=True, height=False):
+        """Keep the minimum at least the size the content asks for, at every text size and theme.
+
+        For rows that cannot wrap or scroll, such as a notebook's tab labels or a short dialog's
+        fields: text grows a little faster than the text size when font sizes round up, so a
+        hand-measured minimum alone can cut them. Never larger than the screen.
+        """
+        self._content_fit = (width, height)
+        self._apply_minimum()
+
+    def _apply_minimum(self):
+        width, height = scaled_minimum(self.root, self.base_minimum)
+        if self._content_fit is not None:
+            fit_width, fit_height = self._content_fit
+            self.root.update_idletasks()
+            if fit_width:
+                width = max(width, min(self.root.winfo_reqwidth(), self.root.winfo_screenwidth() - 40))
+            if fit_height:
+                height = max(height, min(self.root.winfo_reqheight(), self.root.winfo_screenheight() - 80))
+        self.minimum = (width, max(height, self._fit_height))
+        self.root.minsize(*self.minimum)
+        if self.root.state() == "normal" and self.root.winfo_ismapped():
+            current_w, current_h = self.root.winfo_width(), self.root.winfo_height()
+            if current_w < self.minimum[0] or current_h < self.minimum[1]:
+                self.place(f"{max(current_w, self.minimum[0])}x{max(current_h, self.minimum[1])}")
 
     def _draw_frame(self, _event=None):
         width, height = self.shell.winfo_width(), self.shell.winfo_height()
@@ -310,12 +358,33 @@ class WindowFrame:
             self.shell.create_line(width * .62, 1, width - 1, 1, fill=palette(self.root).SECONDARY, tags="trim")
             return
         material = textures(self.root)
+        depth = material["top"].height()
         for x in range(0, width, 32):
             self.shell.create_image(x, 0, image=material["top"], anchor="nw", tags="trim")
-            self.shell.create_image(x, height - 7, image=material["bottom"], anchor="nw", tags="trim")
+            self.shell.create_image(x, height - depth, image=material["bottom"], anchor="nw", tags="trim")
         for y in range(0, height, 32):
             self.shell.create_image(0, y, image=material["left"], anchor="nw", tags="trim")
-            self.shell.create_image(width - 7, y, image=material["right"], anchor="nw", tags="trim")
+            self.shell.create_image(width - depth, y, image=material["right"], anchor="nw", tags="trim")
+        if width > 4 * _BRACKET and height > 4 * _BRACKET:
+            for corner in ((0, 0, 1, 1), (width - 1, 0, -1, 1), (0, height - 1, 1, -1),
+                           (width - 1, height - 1, -1, -1)):
+                self._draw_bracket(depth, *corner)
+
+    def _draw_bracket(self, depth, x, y, dx, dy):
+        """A brighter gold plate over the trim at one corner, with a rivet where its arms meet."""
+        canvas, reach = self.shell, _BRACKET
+        far_x, far_y = x + dx * reach, y + dy * reach
+        inner_x, inner_y = x + dx * (depth - 1), y + dy * (depth - 1)
+        for (x0, y0), (x1, y1) in (((x, y), (far_x, inner_y)), ((x, y), (inner_x, far_y))):
+            left, top, right, bottom = min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
+            canvas.create_rectangle(left, top, right, bottom, fill="#d8b158", outline="#020100", tags="trim")
+            canvas.create_rectangle(left + 2, top + 2, right - 2, bottom - 2,
+                                    fill="#f1d27c", outline="#8c6a28", tags="trim")
+        center_x, center_y = x + dx * (depth // 2), y + dy * (depth // 2)
+        canvas.create_oval(center_x - 3, center_y - 3, center_x + 3, center_y + 3,
+                           fill="#5c431a", outline="#020100", tags="trim")
+        canvas.create_oval(center_x - 1, center_y - 2, center_x + 1, center_y, fill="#fff3c4", outline="",
+                           tags="trim")
 
     def _draw_title(self, *_):
         width, height = self.titlebar.winfo_width(), self.titlebar.winfo_height()
@@ -341,9 +410,22 @@ class WindowFrame:
                                       anchor="w", fill=palette(self.root).TEXT, tags="decoration")
             return
         x, y = 12 + available / 2, height / 2
-        self.titlebar.create_text(x + 1, y + 1, text=caption, font=self.title_font,
-                                  fill="#080604", tags="decoration")
-        self.titlebar.create_text(x, y, text=caption, font=self.title_font, fill=palette(self.root).ACCENT, tags="decoration")
+        half = self.title_font.measure(caption) / 2
+        # Thin gold rules with a diamond at their inner ends frame the title when there is room.
+        gap, end = 12, 18
+        if available - 2 * half > 2 * (gap + end + 16):
+            for side in (-1, 1):
+                start = x + side * (half + gap)
+                stop = 12 + end if side < 0 else 12 + available - end
+                self.titlebar.create_line(start + side * 6, y, stop, y, fill="#8c6a28", width=1, tags="decoration")
+                self.titlebar.create_polygon(start, y - 4, start + 4, y, start, y + 4, start - 4, y,
+                                             fill="#d8b158", outline="#020100", tags="decoration")
+        # A one-pixel black outline keeps the gold lettering crisp on the grained leather.
+        for offset_x, offset_y in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+            self.titlebar.create_text(x + offset_x, y + offset_y, text=caption, font=self.title_font,
+                                      fill="#000000", tags="decoration")
+        self.titlebar.create_text(x, y, text=caption, font=self.title_font, fill=palette(self.root).ACCENT,
+                                  tags="decoration")
 
     def apply_native(self):
         self.native_caption_hidden = hide_native_caption(self.root)
@@ -370,7 +452,6 @@ class WindowFrame:
         Returns the check so a caller can rerun it after changing the font or content.
         """
         from tkinter import font
-        base = self.minimum
 
         def fit(_event=None):
             if not text.winfo_ismapped() or self.root.state() == "zoomed":
@@ -381,12 +462,15 @@ class WindowFrame:
             else:
                 wanted = lines * font.Font(root=text, font=text.cget("font")).metrics("linespace")
             height = self.root.winfo_height() + wanted + inset - text.winfo_height()
-            height = max(base[1], min(height, self.root.winfo_screenheight() - 80))
-            if self.minimum != (base[0], height):
-                self.minimum = (base[0], height)
+            height = min(height, self.root.winfo_screenheight() - 80)
+            base = scaled_minimum(self.root, self.base_minimum)[1]
+            fitted = height if height > base else 0
+            if fitted != self._fit_height or self.minimum[1] != max(base, fitted):
+                self._fit_height = fitted
+                self.minimum = (self.minimum[0], max(base, fitted))
                 self.root.minsize(*self.minimum)
-            if self.root.winfo_height() < height:
-                self.root.geometry(f"{self.root.winfo_width()}x{height}")
+            if self.root.winfo_height() < self.minimum[1]:
+                self.root.geometry(f"{self.root.winfo_width()}x{self.minimum[1]}")
 
         text.bind("<Configure>", fit, add="+")
         return fit

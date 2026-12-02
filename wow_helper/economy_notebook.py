@@ -7,6 +7,7 @@ from .economy import MODES, SCHEMA, prepare_economy
 from .imports import CONTEXT_FILE_LIMIT, read_text
 from .notebook_ui import DiscussionNotebook
 from .chat import ChatError
+from .theme import scaled_px
 
 
 class EconomyNotebook(DiscussionNotebook):
@@ -35,7 +36,7 @@ class EconomyNotebook(DiscussionNotebook):
         help_text = self.label(tab, 'Use Journalator 171 with Auctionator 341, English Summary → By Type. '
                                'Confirm that both exports use your declared profile, edition, filters, and periods. '
                                'Amounts are raw copper. No automatic upload or transaction merge.')
-        help_text.configure(wraplength=390, justify='left')
+        help_text.configure(wraplength=scaled_px(390), justify='left')
         help_text.pack(fill='x', pady=8)
         self.period_buttons = {}
         for prefix, title in (('', 'Current period'), ('previous_', 'Earlier period')):

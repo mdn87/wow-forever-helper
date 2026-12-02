@@ -8,6 +8,7 @@ from .chat import ChatError
 from .goals import KINDS, STATES, TEXT_LIMITS, validate_goal
 from .journal import JournalService
 from .journal_ui import JournalDialog, note_summary
+from .theme import scaled_px
 
 
 class GoalDialog(JournalDialog):
@@ -23,8 +24,7 @@ class GoalDialog(JournalDialog):
         super().__init__(owner.view, 'Personal goal', minimum=(440, 520))
         if selection:
             # The reply destination picker adds two controls above the goal fields.
-            self.chrome.minimum = (440, 540)
-            self.root.minsize(*self.chrome.minimum)
+            self.chrome.set_minimum((440, 540))
         self.root.protocol('WM_DELETE_WINDOW', self.close)
         self.notice.set('Save a goal and your chosen next step. Suggestions remain separate from your decisions. '
                         'Ownership and progress are manual; saving sends nothing.')
@@ -59,7 +59,7 @@ class GoalDialog(JournalDialog):
         self.field(repeat, 'weekday', 'Weekly reset day', choices=DAYS)
         hint = self.label(repeat, 'DST: first repeated time; missing times shift forward. '
                          'Rule changes keep prior history. Game resets are not detected.')
-        hint.configure(wraplength=370, justify='left'); hint.pack(fill='x', pady=8)
+        hint.configure(wraplength=scaled_px(370), justify='left'); hint.pack(fill='x', pady=8)
         if selection:
             data = JournalService(self.view.activity.storage).load(journal_id)
             self.targets = [None] + [e for e in data['entries'] if e.get('goal')]
@@ -105,7 +105,7 @@ class GoalDialog(JournalDialog):
 
     def editor(self, parent, key, title):
         label = self.label(parent, title)
-        label.configure(wraplength=370, justify='left')
+        label.configure(wraplength=scaled_px(370), justify='left')
         label.pack(anchor='w', pady=(4, 0))
         area = self.frame(parent)
         area.pack(fill='both', expand=True)

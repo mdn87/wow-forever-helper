@@ -7,7 +7,7 @@ from .chat import ChatError
 from .journal import bounded_text, metadata
 from .journal_ui import JournalDialog, note_summary
 from .appearance import appearance_settings, style_text
-from .theme import palette
+from .theme import palette, ui_font, scaled_px
 
 PLAY_MINIMUM = (340, 300)
 
@@ -91,8 +91,8 @@ class AdviceCard:
         self.source.pack(side="right")
         self.response = tk.StringVar(master=parent)
         self.status = tk.Label(parent, textvariable=self.response, bg=palette(parent).PANEL,
-                               fg=palette(parent).MUTED, anchor="w", justify="left", wraplength=300,
-                               font=("Segoe UI", 9), padx=8, pady=4)
+                               fg=palette(parent).MUTED, anchor="w", justify="left", wraplength=scaled_px(300),
+                               font=ui_font(9), padx=8, pady=4)
         self.status.pack(side="bottom", fill="x")
         evidence = window.pin.get("evidence", {})
         value = evidence.get("snapshot_at")
@@ -108,7 +108,7 @@ class AdviceCard:
                 pass
         self.source_time = tk.Label(parent, text=time_label + ": " + source_time,
                                     bg=palette(parent).PANEL, fg=palette(parent).MUTED,
-                                    anchor="w", padx=8, font=("Segoe UI", 8))
+                                    anchor="w", padx=8, font=ui_font(8))
         self.source_time.pack(side="bottom", fill="x")
         parent.bind("<Configure>", lambda e: self.status.configure(wraplength=max(180, e.width - 20)), add="+")
         self.text = text_box(tk, parent, takefocus=True)

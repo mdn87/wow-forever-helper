@@ -100,6 +100,27 @@ def test_open_commands_reach_menus_and_companion_windows(handsfree):
     assert not view.service.sent
 
 
+def test_interface_and_text_size_opens_by_voice_and_matches_the_game(handsfree, monkeypatch):
+    from wow_helper import game_display
+    from wow_helper.theme import apply_text_size, text_size
+    manager, window, view, folder = handsfree
+    monkeypatch.setattr(game_display, "read_game_text", lambda *_args, **_kwargs: game_display.suggest(
+        tk_pixels_per_point=4 / 3, height=1440, height_source="game window",
+        display={"effectiveScale": .9, "chatFontSize": 14, "chatScale": .9}))
+    try:
+        assert say(manager, folder, "open interface and text size")["status"] == "done"
+        dialog = manager._interface_dialog
+        assert dialog is not None and dialog.root.winfo_ismapped()
+        assert say(manager, folder, "press match my game")["status"] == "done"
+        assert text_size(manager.root) == 160 and manager.interface["text_size"] == 100
+        assert say(manager, folder, "press cancel")["status"] == "done"
+        manager.root.update()
+        assert manager._interface_dialog is None and text_size(manager.root) == 100
+        assert not view.service.sent
+    finally:
+        apply_text_size(manager.root, 100)
+
+
 def test_dialog_buttons_close_and_read(handsfree):
     manager, window, view, folder = handsfree
     assert say(manager, folder, "open chat appearance")["status"] == "done"

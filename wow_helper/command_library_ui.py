@@ -5,7 +5,7 @@ from urllib.parse import quote_plus
 
 from .command_library import CATEGORIES, describe, find_commands
 from .task_window import replace_text, text_box
-from .theme import palette
+from .theme import palette, ui_font, scaled_px
 from .window_frame import setup_dialog
 
 
@@ -24,10 +24,10 @@ class CommandLibraryDialog:
         body = tk.Frame(self.chrome.content, bg=colors.PANEL, padx=12, pady=10)
         body.pack(fill="both", expand=True)
         tk.Label(body, text="WoW Forever commands", bg=colors.PANEL, fg=colors.TEXT,
-                 font=("Segoe UI", 16), anchor="w").pack(fill="x")
+                 font=ui_font(16), anchor="w").pack(fill="x")
         intro = tk.Label(body, text="Find a setting, copy its command, then paste it into WoW chat. "
                         "Experimental values are not verified maximums.", bg=colors.PANEL, fg=colors.MUTED,
-                        wraplength=640, justify="left", anchor="w")
+                        wraplength=scaled_px(640), justify="left", anchor="w")
         intro.pack(fill="x", pady=(4, 10))
         tk.Label(body, text="Search by setting, effect, or symptom", bg=colors.PANEL,
                  fg=colors.TEXT, anchor="w").pack(fill="x")
@@ -69,7 +69,7 @@ class CommandLibraryDialog:
         footer.pack(side="bottom", fill="x", pady=(8, 0))
         self.notice = tk.StringVar(master=self.root)
         notice = tk.Label(footer, textvariable=self.notice, bg=colors.PANEL, fg=colors.MUTED,
-                          anchor="w", justify="left", wraplength=640)
+                          anchor="w", justify="left", wraplength=scaled_px(640))
         notice.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 6))
         self.copy_command = ttk.Button(footer, text="Copy command", command=lambda: self.copy("command"))
         self.copy_inspect = ttk.Button(footer, text="Copy read value", command=lambda: self.copy("inspect"))
@@ -86,7 +86,7 @@ class CommandLibraryDialog:
         preview_area = tk.Frame(body, bg=colors.PANEL)
         preview_area.pack(fill="both", expand=True, pady=(8, 0))
         self.preview = text_box(tk, preview_area, bg=colors.EDITOR, fg=colors.TEXT,
-                                font=("Segoe UI", 10))
+                                font=ui_font(10))
         body.bind("<Configure>", lambda event: (intro.configure(wraplength=max(200, event.width - 24)),
                                                 notice.configure(wraplength=max(200, event.width - 24))))
         self.query.trace_add("write", self.refresh)

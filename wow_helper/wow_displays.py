@@ -11,7 +11,7 @@ from .activities import FLAVORS, current_flavor, profile_settings
 from .chat import ChatError
 from .quests import age_text
 from .task_window import TaskWindow, replace_text
-from .theme import BusyBar, palette, display_font
+from .theme import BusyBar, palette, display_font, ui_font, scaled_px
 
 DISPLAY_TYPES = {"questlog": "Quest log", "activities": "Activity cards"}
 ACTIVITIES = {
@@ -94,7 +94,7 @@ class ActivityDeck:
                                     activebackground=colors.HOVER, activeforeground=colors.ACCENT,
                                     relief="solid", borderwidth=1, highlightthickness=1,
                                     highlightbackground=colors.EDGE, highlightcolor=colors.ACCENT,
-                                    font=("Segoe UI", 14), wraplength=200, padx=12, pady=18)
+                                    font=ui_font(14), wraplength=scaled_px(200), padx=12, pady=18)
             button.grid(row=n // 2, column=n % 2, sticky="nsew", padx=6, pady=6)
             self.buttons[kind] = button
         for n in range(2):
@@ -229,7 +229,7 @@ class QuestLogDisplay:
         self.picker.pack(fill="x", padx=12, pady=5)
         self.picker.bind("<<ComboboxSelected>>", self.change_edition)
         self.age = self.tk.Label(self.root, bg=colors.PANEL, fg=colors.ACCENT,
-                                 anchor="w", justify="left", padx=12, font=("Segoe UI", 12))
+                                 anchor="w", justify="left", padx=12, font=ui_font(12))
         self.age.pack(fill="x", pady=6)
         self.busy_bar = BusyBar(self.root, fill="x", padx=12, pady=(0, 6), after=self.age)
         body = self.tk.Frame(self.root, bg=colors.PANEL)
@@ -247,14 +247,14 @@ class QuestLogDisplay:
         self.list = self.list_canvas
         detail_frame = self.tk.Frame(self.root, bg=colors.PANEL)
         detail_frame.pack(fill="both", expand=True, padx=12, pady=8)
-        self.detail = self.tk.Text(detail_frame, height=5, width=1, wrap="word", font=("Segoe UI", 13),
+        self.detail = self.tk.Text(detail_frame, height=5, width=1, wrap="word", font=ui_font(13),
                                    bg=colors.PANEL, fg=colors.TEXT, relief="flat", padx=8, pady=8)
         detail_scroll = ttk.Scrollbar(detail_frame, command=self.detail.yview)
         detail_scroll.pack(side="right", fill="y")
         self.detail.configure(yscrollcommand=detail_scroll.set)
         self.detail.pack(fill="both", expand=True)
         self.notice = self.tk.Label(self.root, text=self.summary, bg=colors.PANEL, fg=colors.MUTED,
-                                    anchor="w", justify="left", padx=12, pady=8, wraplength=400)
+                                    anchor="w", justify="left", padx=12, pady=8, wraplength=scaled_px(400))
         self.notice.pack(fill="x")
         self.root.bind("<Configure>", lambda e: self.notice.configure(wraplength=max(200, e.width - 30)), add="+")
         self.render()
@@ -337,7 +337,7 @@ class QuestLogDisplay:
             btn = self.tk.Button(
                 self.list_inner, text=row["title"],
                 command=lambda i=idx: self.select_row(i),
-                font=("Segoe UI", 15), anchor="w", justify="left", wraplength=wrap,
+                font=ui_font(15), anchor="w", justify="left", wraplength=wrap,
                 bg=colors.EDITOR, fg=colors.TEXT,
                 activebackground=colors.HOVER, activeforeground=colors.ACCENT,
                 relief="flat", borderwidth=1, highlightthickness=1,
@@ -416,7 +416,7 @@ def show_display_setup(manager, parent):
     actions = tk.Frame(surface, bg=colors.PANEL, padx=18, pady=10)
     actions.pack(side="bottom", fill="x")
     intro = tk.Label(surface, text="Choose a different screen for each view.\nThese helper windows temporarily sit above Dias.",
-                     bg=colors.PANEL, fg=colors.TEXT, font=("Segoe UI", 12), justify="left", anchor="w", wraplength=400)
+                     bg=colors.PANEL, fg=colors.TEXT, font=ui_font(12), justify="left", anchor="w", wraplength=scaled_px(400))
     intro.pack(fill="x", padx=18, pady=14)
     labels = monitor_labels(areas)
     picks = []
@@ -425,7 +425,7 @@ def show_display_setup(manager, parent):
         picker = ttk.Combobox(surface, values=labels, state="readonly")
         picker.pack(fill="x", padx=18, pady=(4, 10))
         picks.append(picker)
-    notice = tk.Label(surface, bg=colors.PANEL, fg=colors.ACCENT, wraplength=400, justify="left", anchor="w")
+    notice = tk.Label(surface, bg=colors.PANEL, fg=colors.ACCENT, wraplength=scaled_px(400), justify="left", anchor="w")
     notice.pack(fill="x", padx=18, pady=(0, 6))
     surface.bind("<Configure>", lambda e: [label.configure(wraplength=max(200, e.width - 40))
                                            for label in (intro, notice)], add="+")

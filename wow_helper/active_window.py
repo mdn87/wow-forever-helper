@@ -31,6 +31,7 @@ from .appearance import (
     DEFAULTS as APPEARANCE_DEFAULTS,
     AppearanceDialog,
     append_turn,
+    appearance_font,
     appearance_settings,
     resolved_appearance,
     style_text,
@@ -43,17 +44,21 @@ from .journal_ui import JournalDialog, style_journal_tree
 from .markdown_text import extract_commands, valid_http_url
 from .theme import (
     BusyBar,
+    apply_text_size,
     apply_theme,
     attach_tooltip,
+    display_scale,
     menu as themed_menu,
     palette,
     pixel_icon,
     set_tooltips_enabled,
     settings_icon,
+    ui_font,
+    scaled_px,
 )
 from .window_access import WindowAccess, restart_existing, signal_existing, start_restart
 from .window_frame import WindowFrame
-from .window_state import LayoutLock, display_workareas, window_bounds
+from .window_state import LayoutLock, declare_dpi_awareness, display_workareas, scale_bounds, window_bounds
 
 ACTIVE_LAYOUT_LOCK = ACTIVE_ROOT / "active.lock"
 RESTART_LABEL = "Restart companion (load updates)"
@@ -147,7 +152,7 @@ class PrivacyMaskDialog(JournalDialog):
             self.canvas.create_text(
                 x0 + w // 2, y0 + h // 2,
                 text="WoW window proportions (16:9)\nDrag over bottom-left to mask chat frame",
-                fill=colors.MUTED, justify="center", font=("Segoe UI", 9),
+                fill=colors.MUTED, justify="center", font=ui_font(9),
             )
         for box in self.masks:
             bx1 = x0 + round(box[0] * w)
@@ -507,8 +512,10 @@ class ActiveCompanionWindow:
         self._held_enter = False
         self._main_busy = False
 
+        # Saved bounds are in 100%-display pixels; a scaled display places them at its own scale.
         self.bounds = window_bounds(
-            engine.config.get("bounds") or ACTIVE_DEFAULT_BOUNDS, manager.areas, ACTIVE_MINIMUM,
+            scale_bounds(engine.config.get("bounds") or ACTIVE_DEFAULT_BOUNDS, display_scale(manager.root)),
+            manager.areas, ACTIVE_MINIMUM,
         )
         self.caption = f"WoW Companion · {engine.meta['name']}"
 
@@ -545,7 +552,7 @@ class ActiveCompanionWindow:
         self.observer_status_var = tk.StringVar(master=self.root, value="⏸ Paused · Ready to watch")
         self.observer_status_label = tk.Label(
             bar, textvariable=self.observer_status_var, bg=colors.BACKGROUND, fg=colors.ACCENT,
-            font=("Segoe UI", 8, "bold"), anchor="w",
+            font=ui_font(8, "bold"), anchor="w",
         )
         self.observer_status_label.pack(side="left", fill="x", expand=True)
         attach_tooltip(
@@ -608,7 +615,7 @@ class ActiveCompanionWindow:
         self._user_notice = ""
         self.notice_label = tk.Label(
             surface, textvariable=self.notice, bg=colors.BACKGROUND, fg=colors.MUTED,
-            anchor="w", justify="left", padx=8, pady=2, wraplength=420, font=("Segoe UI", 8),
+            anchor="w", justify="left", padx=8, pady=2, wraplength=scaled_px(420), font=ui_font(8),
         )
 
         self.body = tk.Frame(surface, bg=colors.PANEL)
@@ -623,7 +630,7 @@ class ActiveCompanionWindow:
         self.ribbon_var = tk.StringVar(master=self.root, value=engine.narrative.context_ribbon_text())
         self.ribbon_label = tk.Label(
             self.ribbon_frame, textvariable=self.ribbon_var, bg=colors.PANEL, fg=colors.TEXT,
-            font=("Segoe UI", 8), anchor="w", justify="left", wraplength=540, cursor="hand2",
+            font=ui_font(8), anchor="w", justify="left", wraplength=scaled_px(540), cursor="hand2",
         )
         self.ribbon_label.pack(fill="x")
         self.ribbon_label.bind("<Button-1>", lambda _e: self.toggle_ribbon_detail())
@@ -631,7 +638,7 @@ class ActiveCompanionWindow:
         self.ribbon_detail_var = tk.StringVar(master=self.root, value="")
         self.ribbon_detail_label = tk.Label(
             self.ribbon_frame, textvariable=self.ribbon_detail_var, bg=colors.PANEL, fg=colors.MUTED,
-            font=("Segoe UI", 8), anchor="w", justify="left", wraplength=540,
+            font=ui_font(8), anchor="w", justify="left", wraplength=scaled_px(540),
         )
 
         # Inline Smart Focus Coach strip (hidden when tooltips are off, in Advanced mode, or once done)
@@ -643,13 +650,13 @@ class ActiveCompanionWindow:
         self._coach_title_var = tk.StringVar(master=self.root, value="")
         self._coach_title_label = tk.Label(
             self._coach_frame, textvariable=self._coach_title_var, bg=colors.TITLE, fg=colors.ACCENT,
-            font=("Segoe UI", 8, "bold"), anchor="w", justify="left", wraplength=540,
+            font=ui_font(8, "bold"), anchor="w", justify="left", wraplength=scaled_px(540),
         )
         self._coach_title_label.pack(fill="x")
         self._coach_body_var = tk.StringVar(master=self.root, value="")
         self._coach_body_label = tk.Label(
             self._coach_frame, textvariable=self._coach_body_var, bg=colors.TITLE, fg=colors.TEXT,
-            font=("Segoe UI", 8), anchor="w", justify="left", wraplength=540,
+            font=ui_font(8), anchor="w", justify="left", wraplength=scaled_px(540),
         )
         self._coach_body_label.pack(fill="x", pady=(1, 4))
         self._coach_btn_row = tk.Frame(self._coach_frame, bg=colors.TITLE)
@@ -681,7 +688,7 @@ class ActiveCompanionWindow:
         self._cards_header_var = tk.StringVar(master=self.root, value="▾ Scouts (0)")
         self._cards_header_label = tk.Label(
             self._cards_header, textvariable=self._cards_header_var, bg=colors.PANEL, fg=colors.ACCENT,
-            font=("Segoe UI", 10, "bold"), anchor="w", cursor="hand2",
+            font=ui_font(10, "bold"), anchor="w", cursor="hand2",
         )
         self._cards_header_label.pack(side="left", fill="x", expand=True)
         self._cards_header_label.bind("<Button-1>", lambda _e: self.toggle_scouts_drawer())
@@ -739,7 +746,7 @@ class ActiveCompanionWindow:
         self.status = tk.StringVar(master=self.root, value=self._ready_status_text())
         self.status_label = tk.Label(
             self.chat_host, textvariable=self.status, bg=colors.PANEL, fg=colors.MUTED,
-            font=("Segoe UI", 8), anchor="w", justify="left", wraplength=540,
+            font=ui_font(8), anchor="w", justify="left", wraplength=scaled_px(540),
         )
         self.status_label.pack(side="bottom", fill="x", pady=(0, 2))
 
@@ -875,7 +882,7 @@ class ActiveCompanionWindow:
             # Section 4: Appearance & Guidance
             {"kind": "checkbutton", "label": "Show tooltips & tips",
              "variable": self.show_tooltips_var, "command": self.toggle_tooltips, "advanced_only": False},
-            {"kind": "command", "label": "Interface & transparency…",
+            {"kind": "command", "label": "Interface & text size…",
              "command": lambda: self.manager.show_interface(self), "advanced_only": False},
             {"kind": "command", "label": "Chat appearance…",
              "command": lambda: self.view.show_appearance(), "advanced_only": False},
@@ -1102,8 +1109,7 @@ class ActiveCompanionWindow:
 
     def _card_fonts(self):
         app = resolved_appearance(self.view.appearance, self.root)
-        family = app["font_family"]
-        size = app["font_size"]
+        family, size = appearance_font(app, self.root)
         return {
             "family": family,
             "size": size,
@@ -1118,7 +1124,8 @@ class ActiveCompanionWindow:
         colors = palette(self.root)
         fonts = self._card_fonts()
         family, size = fonts["family"], fonts["size"]
-        self.transcript.tag_configure("kickoff", foreground=colors.ACCENT, font=(family, max(8, size - 1), "italic"))
+        # Regular weight reads better than italic at small sizes; the gold already marks these lines.
+        self.transcript.tag_configure("kickoff", foreground=colors.ACCENT, font=(family, max(8, size - 1)))
         self.transcript.tag_configure("system", foreground=colors.MUTED, font=(family, max(8, size - 2)))
         self.transcript.tag_configure("companion_note", foreground=colors.ACCENT, font=(family, max(8, size - 1)))
         self._cards_header_label.configure(font=fonts["header"])
@@ -1967,7 +1974,7 @@ class ActiveCompanionWindow:
                 msg = f"Auto-scouting paused at {BEGINNER_SCOUT_SOFT_CAP} unpinned finds — dismiss or clear to find more"
             lbl = self.tk.Label(
                 footer, text=msg, bg=colors.PANEL, fg=colors.MUTED,
-                font=("Segoe UI", 8), anchor="w", justify="left",
+                font=ui_font(8), anchor="w", justify="left",
             )
             lbl.pack(side="left", fill="x", expand=True)
             self._bind_cards_wheel(lbl)
@@ -2289,6 +2296,7 @@ class ActiveCompanionManager:
         self.interface = interface_settings(ui_prefs.get("interface") if isinstance(ui_prefs, dict) else None)
         self.config_appearance = appearance_settings(ui_prefs.get("appearance") if isinstance(ui_prefs, dict) else APPEARANCE_DEFAULTS)
         apply_theme(self.root, self.interface["theme"])
+        apply_text_size(self.root, self.interface.get("text_size"))
         self.areas = display_workareas(self.root)
 
         self.engine = ActiveCompanionEngine(
@@ -2326,6 +2334,7 @@ class ActiveCompanionManager:
     def preview_interface(self, settings):
         self._interface_preview = interface_settings(settings) if settings is not None else None
         apply_theme(self.root, self.display_settings["theme"])
+        apply_text_size(self.root, interface_settings(self.display_settings)["text_size"])
         if not self.window.closed:
             self.window.opacity.apply()
 
@@ -2432,7 +2441,7 @@ class ActiveCompanionManager:
             self.root.after_cancel(self._save_after)
             self._save_after = None
         try:
-            self.engine.config["bounds"] = self.window.capture_bounds()
+            self.engine.config["bounds"] = scale_bounds(self.window.capture_bounds(), 1 / display_scale(self.root))
             self.engine.config["topmost"] = self.window.topmost.get()
             self.engine._save_config()
             write_json(self.session_root / "ui-prefs.json", {
@@ -2476,6 +2485,9 @@ def launch_active(*, hotkey="H", restart=False):
         restart_existing(ACTIVE_LAYOUT_LOCK)
     elif signal_existing(ACTIVE_LAYOUT_LOCK):
         return
+    # Before Tk's first window: on a 125% or larger display, draw sharp text instead of a
+    # stretched 100% picture. Fonts and pixel sizes follow Tk's scaling from here on.
+    declare_dpi_awareness()
     try:
         import tkinter as tk
         root = tk.Tk()

@@ -13,8 +13,9 @@ from .savedvars import SavedVariablesError, as_list
 from .wtf import ADDON_SOURCE, edition_label
 
 # The addon version this helper ships. 0.4.0 saved client build info and API sources; 0.4.1 kept
-# earlier money and experience when the client reads them as zero while unloading; 0.4.2 adds display-only /wpin map pins.
-ADDON_VERSION = "0.4.2"
+# earlier money and experience when the client reads them as zero while unloading; 0.4.2 adds display-only /wpin map pins;
+# 0.4.3 saves the interface scale and chat font size so the helper can match its text size to the game.
+ADDON_VERSION = "0.4.3"
 TOC = ADDON_SOURCE / "WoWCompanion.toc"
 CONFIRMED, MISSING, MISMATCH = "confirmed", "missing", "mismatch"
 
@@ -134,6 +135,14 @@ def report(parsed, mtime, *, flavor=None, now, interfaces=None):
         check("player", CONFIRMED, f"level {_int(player.get('level'))} {_str(player.get('class')).lower()}")
     else:
         check("player", MISSING, "no player level or class saved")
+
+    display = db.get("display") if isinstance(db.get("display"), dict) else {}
+    scale, chat = display.get("effectiveScale"), display.get("chatFontSize")
+    if type(scale) in (int, float):
+        chat_note = f"chat text size {chat:g}" if type(chat) in (int, float) else "no chat text size"
+        check("display", CONFIRMED, f"interface scale {scale:.2f}, {chat_note}")
+    else:
+        check("display", MISSING, "no interface scale saved; needs addon 0.4.3 or newer")
 
     raw_sources = db.get("sources") if isinstance(db.get("sources"), dict) else None
     sources = {k: _str(v) for k, v in raw_sources.items() if isinstance(k, str) and _str(v)} if raw_sources else None

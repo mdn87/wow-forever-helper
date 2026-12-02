@@ -9,6 +9,7 @@ from .journal import identifier
 from .journal_ui import JournalDialog, review_notebook, style_journal_tree
 from .publications import PublicationService
 from .quests import age_span
+from .theme import scaled_px
 
 
 def when(value):
@@ -42,13 +43,12 @@ class ToolAccessDialog(JournalDialog):
         self._setup_grant_id = None
         super().__init__(owner.view, "Journal tool access · experimental")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
-        self.chrome.minimum = (480, 600)
-        self.root.minsize(*self.chrome.minimum)
+        self.chrome.set_minimum((480, 600))
         key = (self.source["provider"], self.source["session_id"])
         label = (getattr(self.view, "session_title", "") if getattr(self.view, "selection_key", None) == key else "")
         label = label or f"Saved {self.source['provider'].title()} conversation · …{self.source['session_id'][-8:]}"
         destination = self.label(self.surface, "Original conversation: " + label)
-        destination.configure(wraplength=440, justify="left")
+        destination.configure(wraplength=scaled_px(440), justify="left")
         destination.pack(fill="x", padx=8, pady=4)
         self.surface.bind("<Configure>", lambda event: destination.configure(wraplength=max(200, event.width - 24)), add="+")
         self.label(self.surface, "Grant · this conversation's time-limited tool access").pack(anchor="w", padx=8)

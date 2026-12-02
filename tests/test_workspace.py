@@ -760,7 +760,7 @@ def test_interface_preview_cancel_and_save_preserve_chats(manager_factory):
     assert manager._interface_dialog is None
     manager.close()
     restored = manager_factory()
-    assert restored.interface == {"theme": "modern", "opacity": 87, "solid_when_active": False}
+    assert restored.interface == {"theme": "modern", "opacity": 87, "solid_when_active": False, "text_size": 100}
     first, second = restored.windows
     assert first.root.attributes("-alpha") == pytest.approx(.87, abs=.01)
     assert first.view.transcript.cget("bg") == PALETTES["modern"].PANEL
@@ -952,11 +952,13 @@ def test_modern_new_windows_dialogs_and_reports_fit_and_follow_theme(manager_fac
             assert window.view.note.cget("bg") == PALETTES["modern"].EDITOR
     manager.show_interface(manager.windows[0])
     dialog = manager._interface_dialog
-    dialog.chrome.place("460x600+40+40")
+    # The text size section made the dialog taller; it must still fit at its own minimum size.
+    width, height = dialog.root.minsize()
+    dialog.chrome.place(f"{width}x{height}+40+40")
     dialog.root.update()
     assert dialog.save_button.winfo_ismapped()
-    assert dialog.slider.winfo_ismapped()
-    assert dialog.save_button.winfo_rooty() + dialog.save_button.winfo_height() < dialog.root.winfo_rooty() + 600
+    assert dialog.slider.winfo_ismapped() and dialog.size_slider.winfo_ismapped()
+    assert dialog.save_button.winfo_rooty() + dialog.save_button.winfo_height() < dialog.root.winfo_rooty() + height
     dialog.slider.focus_force()
     dialog.root.update()
     dialog.slider.event_generate("<Left>")
@@ -1445,7 +1447,7 @@ def test_settings_menu_puts_play_actions_first_and_groups_the_rest(manager_facto
     assert {"Open windows", "New window", "Bring all windows to this screen", "Close this window",
             "Activity layouts…", "Window setup…", "Save window preset…", "Load window preset…"} <= set(
         menu_labels(window.arrange_menu))
-    assert {"Keep above other windows", "Remember draft and recent chat", "Interface & transparency…",
+    assert {"Keep above other windows", "Remember draft and recent chat", "Interface & text size…",
             "Chat appearance…", "Voice input…  Keypad -", "WoW companion displays…", "Usage study…"} <= set(
         menu_labels(window.preferences_menu))
     assert window.options_menu.entrycget(window.restart_menu_index, "label") == "Restart companion (load updates)"

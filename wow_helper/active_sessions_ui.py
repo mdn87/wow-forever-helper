@@ -2,6 +2,7 @@
 from tkinter import ttk
 
 from .conversation_picker import session_labels
+from .theme import scaled_px
 
 
 class ActiveSessions:
@@ -22,7 +23,7 @@ class ActiveSessions:
         self.use = ttk.Button(box, text='Use session', command=self.attach)
         self.use.grid(row=1, column=1, sticky='e')
         self.notice = self.view.tk.StringVar(dialog.root)
-        status = ttk.Label(box, textvariable=self.notice, wraplength=340)
+        status = ttk.Label(box, textvariable=self.notice, wraplength=scaled_px(340))
         status.grid(row=2, column=0, columnspan=2, sticky='w')
         box.bind('<Configure>', lambda e: status.configure(wraplength=max(100, e.width - 2)))
         self.use.state(['disabled'])

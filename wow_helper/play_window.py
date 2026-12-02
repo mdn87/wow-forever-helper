@@ -23,7 +23,7 @@ from .play_state import (
 )
 from .quest_chat import INSTRUCTIONS as QUEST_INSTRUCTIONS, quest_context, quest_identity
 from .response_wait import elapsed
-from .theme import BusyBar, is_modern, menu as themed_menu, palette, settings_icon
+from .theme import BusyBar, is_modern, menu as themed_menu, palette, settings_icon, ui_font, scaled_px
 from .window_frame import WindowFrame
 from .window_state import window_bounds
 
@@ -183,7 +183,7 @@ class PlayChatView(ChatWindow):
         self.target_chip_var = self.tk.StringVar(master=root, value="")
         self.target_chip_label = self.tk.Label(
             chip_row, textvariable=self.target_chip_var, bg=colors.PANEL, fg=colors.ACCENT,
-            font=("Segoe UI", 8, "bold"), anchor="w", justify="left", wraplength=340,
+            font=ui_font(8, "bold"), anchor="w", justify="left", wraplength=scaled_px(340),
         )
         self.target_chip_label.pack(side="left", fill="x", expand=True)
         self.target_clear_button = ttk.Button(
@@ -703,7 +703,7 @@ class PlayWindow:
             label="Hands-free voice (Lugos Voice)…", command=lambda: manager.show_handsfree_voice(self),
         )
         self.options_menu.add_command(
-            label="Interface & transparency…", command=lambda: manager.show_interface(self),
+            label="Interface & text size…", command=lambda: manager.show_interface(self),
         )
         self.options_menu.add_command(
             label="Chat appearance…", command=lambda: self.view.show_appearance(),
@@ -732,7 +732,7 @@ class PlayWindow:
         self._user_notice = ""
         self.notice_label = tk.Label(
             surface, textvariable=self.notice, bg=colors.BACKGROUND, fg=colors.MUTED,
-            anchor="w", justify="left", padx=8, pady=3, wraplength=400, font=("Segoe UI", 8),
+            anchor="w", justify="left", padx=8, pady=3, wraplength=scaled_px(400), font=ui_font(8),
         )
         self.mode_bar = tk.Frame(surface, bg=colors.BACKGROUND, padx=8, pady=2)
         self._mode_badges = []
@@ -749,7 +749,7 @@ class PlayWindow:
         onb_hdr.pack(fill="x")
         tk.Label(
             onb_hdr, text="FIRST-RUN SETUP", bg=colors.PANEL, fg=colors.ACCENT,
-            font=("Segoe UI", 8, "bold"), anchor="w",
+            font=ui_font(8, "bold"), anchor="w",
         ).pack(side="left")
         self.onboarding_skip_button = ttk.Button(
             onb_hdr, text="Skip for now", style="Agent.TButton", command=self.dismiss_onboarding,
@@ -760,13 +760,13 @@ class PlayWindow:
         )
         self.onboarding_status_label = tk.Label(
             self.onboarding_card, textvariable=self.onboarding_status_var, bg=colors.PANEL, fg=colors.TEXT,
-            font=("Segoe UI", 9), anchor="w", justify="left", wraplength=410,
+            font=ui_font(9), anchor="w", justify="left", wraplength=scaled_px(410),
         )
         self.onboarding_status_label.pack(fill="x", pady=(4, 2))
         self.onboarding_step3_label = tk.Label(
             self.onboarding_card,
             text='After installing: enable "WoW Companion" at character select, log in, and type /reload.',
-            bg=colors.PANEL, fg=colors.MUTED, font=("Segoe UI", 8), anchor="w", justify="left", wraplength=410,
+            bg=colors.PANEL, fg=colors.MUTED, font=ui_font(8), anchor="w", justify="left", wraplength=scaled_px(410),
         )
         self.onboarding_step3_label.pack(fill="x", pady=(0, 6))
         onb_btns = tk.Frame(self.onboarding_card, bg=colors.PANEL)
@@ -786,7 +786,7 @@ class PlayWindow:
         self.onboarding_result_var = tk.StringVar(master=self.root, value="")
         self.onboarding_result_label = tk.Label(
             self.onboarding_card, textvariable=self.onboarding_result_var, bg=colors.PANEL, fg=colors.MUTED,
-            font=("Segoe UI", 8), anchor="w", justify="left", wraplength=410,
+            font=ui_font(8), anchor="w", justify="left", wraplength=scaled_px(410),
         )
 
         # Next up card (reusing quests.plan ordering).
@@ -799,24 +799,24 @@ class PlayWindow:
         next_hdr.pack(fill="x")
         tk.Label(
             next_hdr, text="NEXT UP", bg=colors.PANEL, fg=colors.ACCENT,
-            font=("Segoe UI", 8, "bold"), anchor="w",
+            font=ui_font(8, "bold"), anchor="w",
         ).pack(side="left")
         self.freshness_var = tk.StringVar(master=self.root, value="Loading snapshot…")
         self.freshness_label = tk.Label(
             next_hdr, textvariable=self.freshness_var, bg=colors.PANEL, fg=colors.MUTED,
-            font=("Segoe UI", 8), anchor="e",
+            font=ui_font(8), anchor="e",
         )
         self.freshness_label.pack(side="right")
         self.next_title_var = tk.StringVar(master=self.root, value="Reading your WoW snapshot…")
         self.next_title_label = tk.Label(
             self.next_card, textvariable=self.next_title_var, bg=colors.PANEL, fg=colors.TEXT,
-            font=("Segoe UI", 10, "bold"), anchor="w", justify="left", wraplength=410,
+            font=ui_font(10, "bold"), anchor="w", justify="left", wraplength=scaled_px(410),
         )
         self.next_title_label.pack(fill="x", pady=(3, 1))
         self.next_detail_var = tk.StringVar(master=self.root, value="")
         self.next_detail_label = tk.Label(
             self.next_card, textvariable=self.next_detail_var, bg=colors.PANEL, fg=colors.MUTED,
-            font=("Segoe UI", 9), anchor="w", justify="left", wraplength=410,
+            font=ui_font(9), anchor="w", justify="left", wraplength=scaled_px(410),
         )
         self.next_detail_label.pack(fill="x")
         next_actions = tk.Frame(self.next_card, bg=colors.PANEL)
@@ -850,7 +850,7 @@ class PlayWindow:
         self.char_strip_var = tk.StringVar(master=self.root, value="Character: waiting for snapshot…")
         self.char_strip_label = tk.Label(
             char_row, textvariable=self.char_strip_var, bg=colors.PANEL, fg=colors.TEXT,
-            font=("Segoe UI", 9), anchor="w", justify="left", wraplength=330,
+            font=ui_font(9), anchor="w", justify="left", wraplength=scaled_px(330),
         )
         self.char_strip_label.pack(side="left", fill="x", expand=True)
         self.char_expanded = bool(state.get("character_expanded", False))
@@ -864,7 +864,7 @@ class PlayWindow:
         self.gear_repair_var = tk.StringVar(master=self.root, value="")
         self.gear_repair_label = tk.Label(
             self.gear_drawer, textvariable=self.gear_repair_var, bg=colors.PANEL, fg=colors.ACCENT,
-            font=("Segoe UI", 8, "bold"), anchor="w",
+            font=ui_font(8, "bold"), anchor="w",
         )
         gear_table_wrap = tk.Frame(self.gear_drawer, bg=colors.PANEL)
         gear_table_wrap.pack(fill="both", expand=True)

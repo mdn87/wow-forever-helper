@@ -2,7 +2,7 @@
 
 from .chat import ChatError
 from .activities import TYPES
-from .theme import palette
+from .theme import palette, ui_font, scaled_px
 from .window_frame import setup_dialog
 
 
@@ -20,10 +20,10 @@ class LayoutDialog:
         colors = palette(self.root)
         body = tk.Frame(self.chrome.content, bg=colors.PANEL, padx=16, pady=12)
         body.pack(fill="both", expand=True)
-        tk.Label(body, text="Save a space for each activity", font=("Segoe UI", 16),
+        tk.Label(body, text="Save a space for each activity", font=ui_font(16),
                  bg=colors.PANEL, fg=colors.TEXT, anchor="w").pack(fill="x")
         tk.Label(body, text="Restore window positions and view settings. Current conversations and drafts stay in place; other open windows stay accessible.",
-                 wraplength=440, justify="left", anchor="w", font=("Segoe UI", 10),
+                 wraplength=scaled_px(440), justify="left", anchor="w", font=ui_font(10),
                  bg=colors.PANEL, fg=colors.MUTED).pack(fill="x", pady=(6, 12))
         tk.Label(body, text="New layout name", bg=colors.PANEL, fg=colors.TEXT, anchor="w").pack(fill="x")
         save_row = tk.Frame(body, bg=colors.PANEL)
@@ -46,8 +46,8 @@ class LayoutDialog:
         self.replace_button = ttk.Button(actions, text="Replace selected", command=lambda: self.save(replace=True))
         self.replace_button.pack(side="right")
         self.message = tk.StringVar(master=self.root)
-        tk.Label(body, textvariable=self.message, wraplength=440, justify="left", anchor="w",
-                 bg=colors.PANEL, fg=colors.ACCENT, font=("Segoe UI", 9)).pack(fill="x", pady=8)
+        tk.Label(body, textvariable=self.message, wraplength=scaled_px(440), justify="left", anchor="w",
+                 bg=colors.PANEL, fg=colors.ACCENT, font=ui_font(9)).pack(fill="x", pady=8)
         footer = tk.Frame(body, bg=colors.PANEL)
         footer.pack(side="bottom", fill="x", pady=(10, 0))
         self.restore_button = ttk.Button(footer, text="Restore", style="Primary.TButton", command=self.restore, state="disabled")
@@ -59,7 +59,7 @@ class LayoutDialog:
         scroll.pack(side="right", fill="y")
         self.details = tk.Text(preview_area, height=8, width=1, wrap="word", state="disabled",
                                bg=colors.PANEL, fg=colors.TEXT, insertbackground=colors.TEXT,
-                               font=("Segoe UI", 10), relief="flat", yscrollcommand=scroll.set)
+                               font=ui_font(10), relief="flat", yscrollcommand=scroll.set)
         self.details.pack(fill="both", expand=True)
         scroll.configure(command=self.details.yview)
         self.refresh()

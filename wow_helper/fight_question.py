@@ -9,6 +9,7 @@ from .chat import ChatError
 from .imports import import_record
 from .flow_row import FlowRow
 from .notebook_ui import DiscussionNotebook
+from .theme import scaled_px
 
 DIGEST_LIMIT = 24_000
 
@@ -71,7 +72,7 @@ class FightQuestion(DiscussionNotebook):
         self.log_status = self.label(tail, "Uses the local /combatlog digest for a quick fight question. "
                                      "Reading starts only when you press Read combat log. "
                                      "For manual attempt comparisons or screenshots, use Manual notes & screenshot.")
-        self.log_status.configure(wraplength=390, justify="left", anchor="w")
+        self.log_status.configure(wraplength=scaled_px(390), justify="left", anchor="w")
         self.log_status.pack(fill="x", pady=(4, 0))
         tail.bind("<Configure>", lambda e: self.log_status.configure(wraplength=max(200, e.width - 8)), add="+")
         self.editor("question", "Question", "What should the agent look into? For example: why did we wipe "

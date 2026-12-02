@@ -6,7 +6,7 @@
 WoWCompanionDB = WoWCompanionDB or {}
 
 local SCHEMA = 1
-local ADDON_VERSION = "0.4.2" -- keep equal to the .toc Version line
+local ADDON_VERSION = "0.4.3" -- keep equal to the .toc Version line
 
 local function objectives(index, questID)
   local list = {}
@@ -163,6 +163,30 @@ local function playerCoords(mapID)
   return math.floor(px * 1000 + 0.5) / 10, math.floor(py * 1000 + 0.5) / 10
 end
 
+-- How large the game draws its interface, so the helper can size its own text to match. Read-only:
+-- the effective UI scale, the render size and the chat font size. A client without one of these
+-- reads leaves that field out, and any failure leaves the whole table out, never the snapshot.
+local function display()
+  local ok, result = pcall(function()
+    local getCVar = (C_CVar and C_CVar.GetCVar) or GetCVar
+    local out = {}
+    if getCVar then
+      out.uiScale = tonumber(getCVar("uiScale"))
+      out.useUiScale = getCVar("useUiScale") == "1"
+    end
+    if UIParent and UIParent.GetEffectiveScale then out.effectiveScale = UIParent:GetEffectiveScale() end
+    if GetPhysicalScreenSize then out.physicalWidth, out.physicalHeight = GetPhysicalScreenSize() end
+    local chat = DEFAULT_CHAT_FRAME
+    if chat and chat.GetFont then
+      local _, size = chat:GetFont()
+      out.chatFontSize = tonumber(size)
+      if chat.GetEffectiveScale then out.chatScale = chat:GetEffectiveScale() end
+    end
+    return out
+  end)
+  return ok and result or nil
+end
+
 local function snapshot(trigger)
   local modern = C_QuestLog and C_QuestLog.GetInfo and true or false
   local count = modern and C_QuestLog.GetNumQuestLogEntries() or GetNumQuestLogEntries()
@@ -192,7 +216,7 @@ local function snapshot(trigger)
                xpMax = UnitXPMax("player"), zone = GetRealZoneText(), subzone = GetSubZoneText(),
                x = px, y = py },
     quests = quests, collapsedHeaders = collapsed, character = character(),
-    completedQuests = completedQuests(), available = nearby, mapID = curMapID,
+    completedQuests = completedQuests(), available = nearby, mapID = curMapID, display = display(),
   }
 end
 

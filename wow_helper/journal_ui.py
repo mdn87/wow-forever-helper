@@ -12,7 +12,7 @@ from .appearance import DEFAULTS, style_text
 from .chat import ChatError, write_json
 from .chat_window import BACKGROUND_JOBS
 from .journal import JournalService
-from .theme import palette, is_modern
+from .theme import palette, is_modern, scaled_px
 from .window_frame import WindowFrame, setup_dialog, show_noactivate
 
 
@@ -96,7 +96,7 @@ class JournalDialog:
                                    minimum=minimum, size=size)
         self.surface = self.chrome.content
         self.notice = self.tk.StringVar(master=self.root)
-        label = self.tk.Label(self.surface, textvariable=self.notice, wraplength=400, justify="left",
+        label = self.tk.Label(self.surface, textvariable=self.notice, wraplength=scaled_px(400), justify="left",
                               bg=palette(self.root).PANEL, fg=palette(self.root).TEXT, padx=8, pady=8)
         label.pack(fill="x")
         self.surface.bind("<Configure>", lambda e: label.configure(wraplength=max(200, e.width - 24)))

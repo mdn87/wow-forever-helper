@@ -3,7 +3,7 @@
 import math
 from .chat import ChatError
 from .screen_capture import saved_image, save_edited_image
-from .theme import palette
+from .theme import palette, scaled_px
 from .window_frame import setup_dialog
 
 MARKUP_MAX_PIXELS = 20_000_000
@@ -110,7 +110,7 @@ class ImageMarkupDialog:
         surface = self.chrome.content
         colors = palette(self.root)
         tk.Label(surface, text="Edits stay local until you save a new copy. The source image is preserved.",
-                 bg=colors.BACKGROUND, fg=colors.MUTED, anchor="w", wraplength=760).pack(fill="x", padx=12, pady=(10, 6))
+                 bg=colors.BACKGROUND, fg=colors.MUTED, anchor="w", wraplength=scaled_px(760)).pack(fill="x", padx=12, pady=(10, 6))
 
         toolbar = tk.Frame(surface, bg=colors.BACKGROUND, padx=8, pady=5)
         toolbar.pack(fill="x")
@@ -135,7 +135,7 @@ class ImageMarkupDialog:
         ttk.Button(footer, text="Save edited copy", command=self.save).pack(side="right", padx=(8, 0))
         ttk.Button(footer, text="Cancel", command=self.close).pack(side="right")
         tk.Label(footer, textvariable=self.notice, bg=colors.BACKGROUND, fg=colors.MUTED,
-                 anchor="w", justify="left", wraplength=360).pack(side="left", fill="x", expand=True)
+                 anchor="w", justify="left", wraplength=scaled_px(360)).pack(side="left", fill="x", expand=True)
         self.root.deiconify()
         self.chrome.apply_native()
         self.queue_draw()

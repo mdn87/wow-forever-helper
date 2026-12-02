@@ -7,6 +7,7 @@ import time
 
 from .activities import profile_settings
 from .chat_window import ChatWindow
+from .theme import ui_font
 
 MAX_QUEST_CHATS = 4
 OPENING = ("Give me a short next-step summary for this quest using the gathered context, "
@@ -45,7 +46,7 @@ class QuestChat(ChatWindow):
         self.session_picker.pack_forget()
         self.quest_label = self.tk.Label(self.selector, text=self.quest_title, anchor="w",
                                         fg=self.subtitle_label.cget("fg"), bg=self.selector.cget("bg"),
-                                        font=("Segoe UI", 9), width=1)
+                                        font=ui_font(9), width=1)
         self.quest_label.pack(side="left", fill="x", expand=True)
 
     empty_active_sessions = 'This quest tab uses its own conversation. Use a regular chat to attach another session.'

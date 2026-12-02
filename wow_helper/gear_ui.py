@@ -9,7 +9,7 @@ from .journal_ui import JournalDialog, SaveAdviceDialog
 from .live_gear import LiveGear, journal_selection, rendered
 from .screen_capture import capture_game, crop_region, saved_image
 from .task_window import replace_text
-from .theme import palette
+from .theme import palette, scaled_px
 
 
 class GearDialog(JournalDialog):
@@ -52,13 +52,13 @@ class GearDialog(JournalDialog):
         self.canvas.bind('<B1-Motion>', self.drag_move)
         self.canvas.bind('<ButtonRelease-1>', self.drag_end)
         self.destination = self.label(self.review, '')
-        self.destination.configure(wraplength=380, justify='left')
+        self.destination.configure(wraplength=scaled_px(380), justify='left')
         self.destination.pack(fill='x', pady=8)
         self.review_label = self.label(self.review, 'Select and review a region first.')
         self.review_label.pack(fill='both', expand=True)
         self.progress = self.tk.StringVar(master=self.root)
         self.progress_label = self.label(self.result, '')
-        self.progress_label.configure(textvariable=self.progress, wraplength=380, justify='left')
+        self.progress_label.configure(textvariable=self.progress, wraplength=scaled_px(380), justify='left')
         self.progress_label.pack(fill='x')
         # Fixed 400-420 px wraps ran past the tabs at the 440 px minimum width.
         for tab, label in ((self.review, self.destination), (self.result, self.progress_label)):

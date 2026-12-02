@@ -3,7 +3,7 @@
 from datetime import datetime
 
 from .chat import ChatError
-from .theme import palette
+from .theme import palette, ui_font, scaled_px
 from .usage_study import UsageStudy
 from .window_frame import setup_dialog
 
@@ -20,7 +20,7 @@ class UsageDialog:
                                    minimum=(480, 420), size=(600, 500))
         surface, colors = self.chrome.content, palette(self.parent)
         tk.Label(surface, text="Local feature and action counts only. No messages, screenshots, account details, or game content. Recording stops automatically at the end of the period.",
-                 wraplength=440, justify="left", bg=colors.PANEL, fg=colors.TEXT).pack(fill="x", padx=12, pady=10)
+                 wraplength=scaled_px(440), justify="left", bg=colors.PANEL, fg=colors.TEXT).pack(fill="x", padx=12, pady=10)
         controls = tk.Frame(surface, bg=colors.PANEL)
         controls.pack(fill="x", padx=12)
         tk.Label(controls, text="Days:", bg=colors.PANEL, fg=colors.TEXT).pack(side="left")
@@ -35,7 +35,7 @@ class UsageDialog:
         footer.pack(side="bottom", fill="x", padx=12, pady=10)
         ttk.Button(footer, text="Refresh", command=self.refresh).pack(side="left")
         ttk.Button(footer, text="Close", command=self.close).pack(side="right")
-        self.report_text = text_box(tk, surface, bg=colors.PANEL, fg=colors.TEXT, font=("Segoe UI", 10))
+        self.report_text = text_box(tk, surface, bg=colors.PANEL, fg=colors.TEXT, font=ui_font(10))
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh()
         self.chrome.apply_native()

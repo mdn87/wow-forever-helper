@@ -20,7 +20,7 @@ A whole turn must match one of these forms; anything else is a chat message. Eve
 | Say | Effect |
 |---|---|
 | "what can I say" / "help" | Speaks a short summary of these commands. |
-| "open Journal", "open activity history", "Interface and transparency" | Runs a Settings menu entry or a companion command. In Play mode, "open Journal", "open Screen adviser", "open gear compare", and "ask about the last fight" open their Play dialogs rather than extra Dev windows. In Dev mode, opens the corresponding window or dialog. A bare entry name works when it matches exactly. |
+| "open Journal", "open activity history", "Interface and text size" | Runs a Settings menu entry or a companion command. In Play mode, "open Journal", "open Screen adviser", "open gear compare", and "ask about the last fight" open their Play dialogs rather than extra Dev windows. In Dev mode, opens the corresponding window or dialog. A bare entry name works when it matches exactly. |
 | "what's next" / "next up" | *(Play mode)* Speaks the current local **Next up** suggestion and snapshot freshness without calling any AI provider. |
 | "refresh quests" / "refresh snapshot" | *(Play mode)* Re-reads the local WoW snapshot read-only. |
 | "pop out quests" / "dock quests" / "show quests" / "hide quests" | *(Play mode)* Opens, pops out beside the Play window, docks, or hides the Quests list without losing drafts or quest targets. |

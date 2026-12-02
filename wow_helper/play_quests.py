@@ -8,7 +8,7 @@ from .journal_ui import style_journal_tree
 from .markdown_text import valid_http_url
 from .play_state import POPOUT_MINIMUM, adjacent_bounds
 from .quest_chat import quest_identity
-from .theme import palette
+from .theme import palette, ui_font, scaled_px
 from .window_frame import WindowFrame
 
 
@@ -122,7 +122,7 @@ class QuestListPanel:
         self.title_var = tk.StringVar(master=parent, value="Quests")
         self.title_label = tk.Label(
             hdr, textvariable=self.title_var, bg=colors.PANEL, fg=colors.ACCENT,
-            font=("Segoe UI", 8, "bold"), anchor="w",
+            font=ui_font(8, "bold"), anchor="w",
         )
         self.title_label.pack(side="left")
 
@@ -177,7 +177,7 @@ class QuestListPanel:
         )
         self.detail_label = tk.Label(
             detail_bar, textvariable=self.detail_var, bg=colors.PANEL, fg=colors.MUTED,
-            font=("Segoe UI", 8), anchor="w", justify="left", wraplength=290,
+            font=ui_font(8), anchor="w", justify="left", wraplength=scaled_px(290),
         )
         self.detail_label.pack(side="left", fill="x", expand=True)
         self.link_button = ttk.Button(
@@ -191,7 +191,7 @@ class QuestListPanel:
             return
         style_journal_tree(self.tree)
         colors = palette(self.tree)
-        self.tree.tag_configure("group", foreground=colors.ACCENT, font=("Segoe UI", 9, "bold"))
+        self.tree.tag_configure("group", foreground=colors.ACCENT, font=ui_font(9, "bold"))
         self.tree.tag_configure("turnin", foreground=colors.ACCENT)
         self.tree.tag_configure("pickup", foreground=colors.MUTED)
         self.tree._companion_theme_refresh = self._refresh_theme

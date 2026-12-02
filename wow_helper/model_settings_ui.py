@@ -1,7 +1,7 @@
 """Per-conversation effort, model selection and read-only account usage."""
 from .chat import ChatError
 from .model_settings import EFFORTS, choice_summary
-from .theme import palette
+from .theme import palette, ui_font, scaled_px
 from .window_frame import setup_dialog
 
 PRESETS = (('Quick question', 'low', 'Look up one setting'),
@@ -131,7 +131,7 @@ class ModelSettingsDialog:
         frame = tk.Frame(usage, bg=colors.PANEL)
         frame.pack(fill='both', expand=True)
         self.details = tk.Text(frame, width=1, height=3, wrap='word', bg=colors.EDITOR, fg=colors.TEXT,
-                               relief='flat', font=('Segoe UI', 10))
+                               relief='flat', font=ui_font(10))
         bar = ttk.Scrollbar(frame, command=self.details.yview)
         bar.pack(side='right', fill='y')
         self.details.configure(yscrollcommand=bar.set)
@@ -144,7 +144,7 @@ class ModelSettingsDialog:
 
     def label(self, parent, text='', variable=None):
         widget = self.view.tk.Label(parent, text=text, textvariable=variable, bg=self.colors.PANEL,
-                                    fg=self.colors.TEXT, anchor='w', justify='left', wraplength=350)
+                                    fg=self.colors.TEXT, anchor='w', justify='left', wraplength=scaled_px(350))
         widget.pack(fill='x', pady=(0, 5))
         parent.bind('<Configure>', lambda e: widget.configure(wraplength=max(140, e.width - 24)), add='+')
 

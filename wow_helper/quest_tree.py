@@ -7,7 +7,7 @@ import webbrowser
 
 from .guidance import quest_tier
 from .markdown_text import valid_http_url
-from .theme import is_modern, palette
+from .theme import display_font, is_modern, palette, ui_font
 
 
 def _quest_group(quest, current_zone):
@@ -95,7 +95,7 @@ class QuestTree:
         header.pack(fill="x")
         self.detail_title = tk.StringVar(master=self.detail_frame, value="Select a quest for details & guide")
         tk.Label(header, textvariable=self.detail_title, bg=colors.PANEL, fg=colors.ACCENT,
-                 anchor="w", font=("Segoe UI", 10, "bold")).pack(side="left", fill="x", expand=True)
+                 anchor="w", font=ui_font(10, "bold")).pack(side="left", fill="x", expand=True)
         self.research_button = ttk.Button(header, text="Research quest", style="Agent.TButton",
                                           command=self._request_selected, state="disabled")
         self.research_button.pack(side="right", padx=(6, 0))
@@ -379,7 +379,7 @@ class QuestTree:
             self.render(key)
 
     def set_appearance(self, appearance):
-        from .appearance import resolved_appearance, style_text
+        from .appearance import appearance_font, resolved_appearance, style_text
         from tkinter import font, ttk
         self.appearance = appearance
         self.tree._companion_theme_refresh = lambda: self.set_appearance(self.appearance)
@@ -387,7 +387,7 @@ class QuestTree:
         colors = palette(self.tree)
         self.tree.tag_configure("link", foreground=colors.ACCENT)
         self.tree.tag_configure("group", foreground=colors.ACCENT)
-        self.font = (resolved["font_family"], resolved["font_size"])
+        self.font = appearance_font(resolved, self.tree)
         metrics = font.Font(root=self.tree, font=self.font)
         self._measure = max(1, metrics.measure("n"))
         style = ttk.Style(self.tree)
@@ -397,7 +397,8 @@ class QuestTree:
                         rowheight=metrics.metrics("linespace") + 6)
         style.map(name, background=[("selected", colors.SELECT)],
                   foreground=[("selected", colors.TEXT if is_modern(self.tree) else colors.ACCENT)])
-        style.configure(name + ".Heading", background=colors.TITLE, foreground=colors.TEXT)
+        style.configure(name + ".Heading", background=colors.TITLE, foreground=colors.TEXT,
+                        font=display_font(self.tree, 10))
         self.tree.configure(style=name)
         style_text(self.detail, appearance)
         self._rewrap()

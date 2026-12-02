@@ -41,7 +41,7 @@ def test_texture_reports_a_described_tk_error_without_retrying(fake_photo):
 def test_texture_retries_only_once(fake_photo):
     fake_photo.failures = ["", ""]
     with pytest.raises(tkinter.TclError):
-        theme._load_texture(None, "red-leather.png")
+        theme._load_texture(None, "dark-leather.png")
     assert len(fake_photo.attempts) == 2
 
 

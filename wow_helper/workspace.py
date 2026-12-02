@@ -10,7 +10,7 @@ from .task_window import TaskWindow
 from .chat_window import MenuGroups
 from .activities import ActivityService, TYPES, profile_settings
 from .window_state import LayoutLock, MAX_WINDOWS, MIN_HEIGHT, MIN_WIDTH, display_workareas, window_bounds
-from .theme import palette, apply_theme, display_font, settings_icon, menu as themed_menu
+from .theme import palette, apply_text_size, apply_theme, display_font, settings_icon, menu as themed_menu, ui_font, scaled_px
 from .window_frame import WindowFrame, show_maximized_without_activating
 from .window_access import start_restart
 from .interface import InterfaceDialog, WindowOpacity, interface_settings
@@ -110,7 +110,7 @@ class CompanionWindow:
         if self.kind == "play":
             self.preferences_menu.entryconfigure("end", label="Pinned advice is always saved", state="disabled")
         self.preferences_menu.add_separator()
-        self.preferences_menu.add_command(label="Interface & transparency…", command=lambda: manager.show_interface(self))
+        self.preferences_menu.add_command(label="Interface & text size…", command=lambda: manager.show_interface(self))
         self.preferences_menu.add_command(label="Chat appearance…", command=lambda: self.view.show_appearance(),
                                           state="disabled")
         self.appearance_menu_index = self.preferences_menu.index("end")
@@ -125,8 +125,8 @@ class CompanionWindow:
         self._system_notice = ""
         self._user_notice = ""
         self.notice_label = tk.Label(surface, textvariable=self.notice, bg=palette(self.root).BACKGROUND, fg=palette(self.root).MUTED,
-                                    anchor="w", justify="left", padx=8, pady=3, wraplength=400,
-                                    font=("Segoe UI", 8))
+                                    anchor="w", justify="left", padx=8, pady=3, wraplength=scaled_px(400),
+                                    font=ui_font(8))
         self.mode_bar = tk.Frame(surface, bg=palette(self.root).BACKGROUND, padx=8, pady=2)
         self._mode_badges = []
         self.body = tk.Frame(surface, bg=palette(self.root).PANEL)
@@ -171,8 +171,7 @@ class CompanionWindow:
     def toggle_play(self):
         self.mode_bounds[self.mode] = self.capture_bounds()
         self.mode = "desk" if self.mode == "play" else "play"
-        self.root.minsize(*self.minimum)
-        self.chrome.minimum = self.minimum
+        self.chrome.set_minimum(self.minimum)
         default = dict(self.bounds, width=380, height=340) if self.mode == "play" else dict(self.bounds, width=620, height=700)
         self.bounds = window_bounds(self.mode_bounds.get(self.mode, default), self.manager.areas, self.minimum)
         self._place()
@@ -188,15 +187,15 @@ class CompanionWindow:
         tk.Label(chooser, text="New window", bg=palette(self.root).PANEL, fg=palette(self.root).TEXT, anchor="w",
                  font=display_font(self.root, 21)).pack(fill="x")
         tk.Label(chooser, text="Choose what to open here.", bg=palette(self.root).PANEL, fg=palette(self.root).MUTED,
-                 font=("Segoe UI", 10), anchor="w").pack(fill="x", pady=(2, 6))
+                 font=ui_font(10), anchor="w").pack(fill="x", pady=(2, 6))
         self.type_buttons = {}
         for kind, (title, description) in TYPES.items():
             button = ttk.Button(chooser, text="Open agent chat" if kind == "chat" else title,
                                 command=lambda choice=kind: self.open_kind(choice))
             button.pack(fill="x", pady=(4, 0))
             self.type_buttons[kind] = button
-            tk.Label(chooser, text=description, bg=palette(self.root).PANEL, fg=palette(self.root).MUTED, font=("Segoe UI", 9),
-                     wraplength=340, justify="left", anchor="w").pack(fill="x", pady=(2, 4))
+            tk.Label(chooser, text=description, bg=palette(self.root).PANEL, fg=palette(self.root).MUTED, font=ui_font(9),
+                     wraplength=scaled_px(340), justify="left", anchor="w").pack(fill="x", pady=(2, 4))
         self.chat_button = self.type_buttons["chat"]
         ttk.Button(chooser, text="Set up two WoW displays…",
                    command=lambda: show_display_setup(self.manager, self.root)).pack(fill="x", pady=(4, 0))
@@ -439,6 +438,7 @@ class WindowManager:
             layout = self._load()
             self.interface = interface_settings(layout.get("interface"))
             apply_theme(root, self.interface["theme"])
+            apply_text_size(root, self.interface.get("text_size"))
             raw_windows = layout.get("windows", [])
             self._saved_dev_windows = deepcopy(raw_windows[:MAX_WINDOWS]) if isinstance(raw_windows, list) else []
             if self.ui_mode == "play":
@@ -754,8 +754,7 @@ class WindowManager:
         if window.card:
             window.mode = record["mode"]
             window.mode_bounds = deepcopy(record["mode_bounds"])
-            window.root.minsize(*window.minimum)
-            window.chrome.minimum = window.minimum
+            window.chrome.set_minimum(window.minimum)
             window.card.render()
         if window.view:
             view = window.view
@@ -824,6 +823,7 @@ class WindowManager:
     def preview_interface(self, settings):
         self._interface_preview = interface_settings(settings) if settings is not None else None
         apply_theme(self.root, self.display_settings["theme"])
+        apply_text_size(self.root, interface_settings(self.display_settings)["text_size"])
         for window in self.windows:
             if not window.closed:
                 if hasattr(window, "apply_opacity"):

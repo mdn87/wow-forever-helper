@@ -3,12 +3,15 @@
 import re
 
 from .markdown_text import extract_commands, has_formatting, parse_markdown
-from .theme import ACCENT, PANEL, TEXT, palette, is_modern
+from .theme import ACCENT, PANEL, TEXT, palette, is_modern, scaled, text_size, ui_font, scaled_px
 
 DEFAULTS = {"background": PANEL, "text": TEXT, "user_text": ACCENT,
             "font_family": "Segoe UI", "font_size": 11, "use_theme_colors": True}
 COLORS = (("background", "Background"), ("text", "Agent text"), ("user_text", "Your text"))
 MIN_FONT_SIZE, MAX_FONT_SIZE = 8, 36
+# Before the 2026-12 Classic rework the interface colors were stored under these values.
+# A window saved with them still follows the interface instead of keeping the old colors.
+LEGACY_THEME_COLORS = ({"background": "#252321", "text": "#eee2c8", "user_text": "#ffda55"},)
 
 
 def appearance_settings(raw):
@@ -26,6 +29,8 @@ def appearance_settings(raw):
     size = raw.get("font_size")
     if type(size) is int:
         settings["font_size"] = max(MIN_FONT_SIZE, min(size, MAX_FONT_SIZE))
+    if any(all(settings[key] == legacy[key] for key, _ in COLORS) for legacy in LEGACY_THEME_COLORS):
+        settings.update({key: DEFAULTS[key] for key, _ in COLORS})
     default_colors = all(settings[key] == DEFAULTS[key] for key, _ in COLORS)
     settings["use_theme_colors"] = default_colors and raw.get("use_theme_colors", True) is True
     return settings
@@ -38,10 +43,16 @@ def resolved_appearance(settings, root):
     return settings
 
 
+def appearance_font(settings, widget):
+    """(family, points) for a chat's chosen font at the interface text size."""
+    return settings["font_family"], scaled(settings["font_size"], widget)
+
+
 def style_text(widget, settings, *, composer=False):
     widget._companion_appearance = (dict(settings), composer)
     settings = resolved_appearance(settings, widget)
-    family, size = settings["font_family"], settings["font_size"]
+    family, size = appearance_font(settings, widget)
+    largest = scaled(MAX_FONT_SIZE, widget)
     foreground = settings["user_text"] if composer else settings["text"]
     colors = palette(widget)
     widget.configure(bg=settings["background"], fg=foreground,
@@ -59,9 +70,9 @@ def style_text(widget, settings, *, composer=False):
     widget.tag_configure("note", foreground=settings["text"], spacing1=0, spacing3=0)
     widget.tag_configure("delivery", font=(family, max(8, size - 2), "italic"))
     widget.tag_configure("divider", font=(family, 1), spacing1=3, spacing2=0, spacing3=3)
-    widget.tag_configure("md_h1", font=(family, min(MAX_FONT_SIZE, size + 3), "bold"), spacing1=4, spacing3=2)
-    widget.tag_configure("md_h2", font=(family, min(MAX_FONT_SIZE, size + 2), "bold"), spacing1=3, spacing3=2)
-    widget.tag_configure("md_h3", font=(family, min(MAX_FONT_SIZE, size + 1), "bold"), spacing1=2, spacing3=1)
+    widget.tag_configure("md_h1", font=(family, min(largest, size + 3), "bold"), spacing1=4, spacing3=2)
+    widget.tag_configure("md_h2", font=(family, min(largest, size + 2), "bold"), spacing1=3, spacing3=2)
+    widget.tag_configure("md_h3", font=(family, min(largest, size + 1), "bold"), spacing1=2, spacing3=1)
     widget.tag_configure("md_h4", font=(family, size, "bold"), spacing1=2, spacing3=1)
     widget.tag_configure("md_bold", font=(family, size, "bold"))
     widget.tag_configure("md_italic", font=(family, size, "italic"))
@@ -183,7 +194,7 @@ class AppearanceDialog:
                                    minimum=(440, 480), size=(480, 500))
         surface = self.chrome.content
         tk.Label(surface, text="For this window's conversation and message box.", bg=palette(self.root).BACKGROUND,
-                 fg=palette(self.root).MUTED, font=("Segoe UI", 9), anchor="w").pack(fill="x", padx=14, pady=(12, 8))
+                 fg=palette(self.root).MUTED, font=ui_font(9), anchor="w").pack(fill="x", padx=14, pady=(12, 8))
         current = resolved_appearance(view.appearance, self.root)
         self.variables = {key: tk.StringVar(master=self.root, value=value)
                           for key, value in current.items() if key != "use_theme_colors"}
@@ -192,7 +203,7 @@ class AppearanceDialog:
         fields.columnconfigure(1, weight=1)
         self.swatches = {}
         for row, (key, label) in enumerate(COLORS):
-            tk.Label(fields, text=label, bg=palette(self.root).BACKGROUND, fg=palette(self.root).TEXT, font=("Segoe UI", 10),
+            tk.Label(fields, text=label, bg=palette(self.root).BACKGROUND, fg=palette(self.root).TEXT, font=ui_font(10),
                      anchor="w").grid(row=row, column=0, sticky="w", padx=(0, 12), pady=5)
             ttk.Entry(fields, textvariable=self.variables[key], width=12).grid(row=row, column=1, sticky="ew")
             swatch = tk.Button(fields, text="…", width=3, relief="raised", borderwidth=1,
@@ -201,15 +212,20 @@ class AppearanceDialog:
             self.swatches[key] = swatch
         self.families = sorted({name for name in font.families(self.root) if not name.startswith("@")} |
                                {view.appearance["font_family"], DEFAULTS["font_family"]}, key=str.casefold)
-        tk.Label(fields, text="Font", bg=palette(self.root).BACKGROUND, fg=palette(self.root).TEXT, font=("Segoe UI", 10)).grid(row=3, column=0, sticky="w", pady=5)
+        tk.Label(fields, text="Font", bg=palette(self.root).BACKGROUND, fg=palette(self.root).TEXT, font=ui_font(10)).grid(row=3, column=0, sticky="w", pady=5)
         self.font_picker = ttk.Combobox(fields, textvariable=self.variables["font_family"],
                                         values=self.families, state="readonly", width=18, height=12)
         self.font_picker.grid(row=3, column=1, columnspan=2, sticky="ew")
         tk.Label(fields, text="Size (points)", bg=palette(self.root).BACKGROUND, fg=palette(self.root).TEXT,
-                 font=("Segoe UI", 10)).grid(row=4, column=0, sticky="w", pady=5)
+                 font=ui_font(10)).grid(row=4, column=0, sticky="w", pady=5)
         self.size_picker = ttk.Spinbox(fields, textvariable=self.variables["font_size"],
                                        from_=MIN_FONT_SIZE, to=MAX_FONT_SIZE, width=6)
         self.size_picker.grid(row=4, column=1, sticky="w")
+        if text_size(self.root) != 100:
+            # The interface text size multiplies this size, so say what the window really shows.
+            tk.Label(fields, text=f"× {text_size(self.root)}% interface text", bg=palette(self.root).BACKGROUND,
+                     fg=palette(self.root).MUTED, font=ui_font(9)).grid(row=4, column=1, columnspan=2,
+                                                                         sticky="e")
         self.use_theme_colors = tk.BooleanVar(master=self.root, value=view.appearance["use_theme_colors"])
         ttk.Checkbutton(fields, text="Use interface colors", variable=self.use_theme_colors,
                         command=self.update_preview).grid(row=5, column=0, columnspan=3, sticky="w", pady=5)
@@ -222,9 +238,9 @@ class AppearanceDialog:
         self.save_button.pack(side="right")
         ttk.Button(buttons, text="Cancel", command=self.close).pack(side="right", padx=6)
         self.error = tk.StringVar(master=self.root)
-        tk.Label(surface, textvariable=self.error, bg=palette(self.root).BACKGROUND, fg=palette(self.root).ACCENT, font=("Segoe UI", 9),
-                 anchor="w", wraplength=400).pack(side="bottom", fill="x", padx=14)
-        tk.Label(surface, text="PREVIEW", bg=palette(self.root).BACKGROUND, fg=palette(self.root).MUTED, font=("Segoe UI", 8),
+        tk.Label(surface, textvariable=self.error, bg=palette(self.root).BACKGROUND, fg=palette(self.root).ACCENT, font=ui_font(9),
+                 anchor="w", wraplength=scaled_px(400)).pack(side="bottom", fill="x", padx=14)
+        tk.Label(surface, text="PREVIEW", bg=palette(self.root).BACKGROUND, fg=palette(self.root).MUTED, font=ui_font(8),
                  anchor="w").pack(fill="x", padx=14, pady=(10, 4))
         self.preview = tk.Text(surface, height=1, width=1, wrap="word", relief="flat", padx=8, pady=6)
         self.preview.pack(fill="both", expand=True, padx=14, pady=(0, 4))

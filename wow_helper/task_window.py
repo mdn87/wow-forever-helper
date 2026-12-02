@@ -12,7 +12,7 @@ from .chat import ChatError, ChatService, read_json, write_json
 from .chat_window import ChatWindow, BACKGROUND_JOBS
 from .flow_row import FlowRow
 from .guidance import guidance, quest_tier
-from .theme import BusyBar, palette
+from .theme import BusyBar, palette, ui_font, scaled_px
 from .quest_chat import MAX_QUEST_CHATS, OPENING, QuestChat, quest_context, quest_identity
 from .quests import age_text
 from .window_frame import WindowFrame, setup_dialog
@@ -188,7 +188,7 @@ class TaskWindow(ChatWindow):
         )
         self.action_row.add(self.setup_health_button, visible=False)
         footer = tk.Label(self.panel, textvariable=self.activity_notice, bg=palette(self.root).PANEL, fg=palette(self.root).ACCENT,
-                          anchor="w", justify="left", wraplength=370, padx=8, pady=5, font=("Segoe UI", 9))
+                          anchor="w", justify="left", wraplength=scaled_px(370), padx=8, pady=5, font=ui_font(9))
         footer.pack(side="bottom", fill="x")
         self.busy_bar = BusyBar(self.panel, side="bottom", fill="x", padx=8, after=footer)
         self.panel.bind("<Configure>", lambda e: footer.configure(wraplength=max(220, e.width - 24)), add="+")
@@ -269,7 +269,7 @@ class TaskWindow(ChatWindow):
                 self.gear_repair_label = tk.Label(
                     self.character_status_tab, textvariable=self.gear_repair_notice,
                     bg=palette(self.root).PANEL, fg=palette(self.root).ACCENT,
-                    anchor="w", justify="left", padx=8, pady=2, font=("Segoe UI", 9, "bold"),
+                    anchor="w", justify="left", padx=8, pady=2, font=ui_font(9, "bold"),
                 )
                 self._gear_frame = tk.Frame(self.character_status_tab, bg=palette(self.root).PANEL, padx=6, pady=4)
                 self._gear_frame.pack(fill="both", expand=True)
@@ -1250,7 +1250,7 @@ class SetupDialog:
         self.save_button.pack(side="right")
         ttk.Button(buttons, text="Cancel", command=self.close).pack(side="right", padx=6)
         tk.Label(surface, text="Per-window settings. Ask agent sends; use the cog menu to preview.",
-                 wraplength=420, bg=palette(self.root).PANEL, fg=palette(self.root).MUTED, justify="left", padx=10, pady=8).pack(fill="x")
+                 wraplength=scaled_px(420), bg=palette(self.root).PANEL, fg=palette(self.root).MUTED, justify="left", padx=10, pady=8).pack(fill="x")
         book = ttk.Notebook(surface)
         self.book = book
         book.pack(fill="both", expand=True, padx=10)
@@ -1263,7 +1263,7 @@ class SetupDialog:
         self.web_research = tk.BooleanVar(master=self.root, value=bool(view.profile.get("web_research", True)))
         ttk.Checkbutton(caps, text="Built-in web research tools", variable=self.web_research).pack(anchor="w", pady=(2, 2))
         research_note = tk.Label(caps, text=RESEARCH_SCOPE_HELP, bg=palette(self.root).PANEL,
-                                 fg=palette(self.root).MUTED, justify="left", wraplength=380, anchor="w")
+                                 fg=palette(self.root).MUTED, justify="left", wraplength=scaled_px(380), anchor="w")
         research_note.pack(fill="x", pady=(0, 10))
         try:
             current_browser, _ = CapabilityStore(view.activity.storage).window_approval(view.window_id)
@@ -1282,7 +1282,7 @@ class SetupDialog:
             else "Manual links only — automatic browser opening is disabled on this platform."
         )
         browser_label = tk.Label(caps, text=browser_note, bg=palette(self.root).PANEL, fg=palette(self.root).MUTED,
-                                 justify="left", wraplength=380, anchor="w")
+                                 justify="left", wraplength=scaled_px(380), anchor="w")
         browser_label.pack(fill="x", pady=(0, 8))
         # A fixed 420 px wrap ran past the tab at the 460 px minimum width.
         caps.bind("<Configure>", lambda e: [note.configure(wraplength=max(200, e.width - 24))
@@ -1298,7 +1298,7 @@ class SetupDialog:
                  "2. Load skills and standing instructions.\n3. Include the opening request, if enabled.\n"
                  "4. Start the CLI with your first request.\n\n"
                  "Restore never resends requests.\n/reload in WoW saves current snapshot data.",
-                 bg=palette(self.root).PANEL, fg=palette(self.root).MUTED, justify="left", wraplength=390).pack(fill="x", pady=12)
+                 bg=palette(self.root).PANEL, fg=palette(self.root).MUTED, justify="left", wraplength=scaled_px(390)).pack(fill="x", pady=12)
         self.fields = {}
         for key, label in (("instructions", "Standing instructions"), ("opening", "Opening request")):
             tk.Label(prompts, text=label, bg=palette(self.root).PANEL, fg=palette(self.root).TEXT, anchor="w").pack(fill="x", pady=(4, 2))
@@ -1316,7 +1316,7 @@ class SetupDialog:
             self.steps[key] = variable
         tk.Label(prep, text="These preparation steps read snapshots; they do not reload the game.\n"
                  "They run for new chats when enabled, or when you prepare a request.",
-                 bg=palette(self.root).PANEL, fg=palette(self.root).MUTED, justify="left", wraplength=400).pack(fill="x", pady=8)
+                 bg=palette(self.root).PANEL, fg=palette(self.root).MUTED, justify="left", wraplength=scaled_px(400)).pack(fill="x", pady=8)
         self.files = {key: list(view.profile[key]) for key in ("context_files", "skill_files")}
         self.file_lists = {}
         self.file_buttons = {}
@@ -1327,7 +1327,7 @@ class SetupDialog:
             self.skills[key] = variable
         tk.Label(skills, text="Skills accompany this request; they are not installed.\n"
                  "Custom skills: self-contained UTF-8 text, up to 64 KB.",
-                 bg=palette(self.root).PANEL, fg=palette(self.root).MUTED, justify="left", wraplength=400).pack(fill="x", pady=5)
+                 bg=palette(self.root).PANEL, fg=palette(self.root).MUTED, justify="left", wraplength=scaled_px(400)).pack(fill="x", pady=5)
         self._file_picker(skills, "skill_files", "Additional skill files")
         self.root.deiconify()
         self.chrome.apply_native()
@@ -1415,7 +1415,7 @@ class RequestDialog:
                                    close=self.close, minimum=(440, 420), size=(640, 660))
         surface = self.chrome.content
         self.notice = tk.StringVar(master=self.root, value="Prepared for " + view.session_title + ". Nothing has been sent.")
-        tk.Label(surface, textvariable=self.notice, bg=palette(self.root).PANEL, fg=palette(self.root).ACCENT, justify="left", wraplength=400,
+        tk.Label(surface, textvariable=self.notice, bg=palette(self.root).PANEL, fg=palette(self.root).ACCENT, justify="left", wraplength=scaled_px(400),
                  padx=10, pady=8).pack(fill="x")
         actions = tk.Frame(surface, bg=palette(self.root).PANEL, padx=10, pady=10)
         actions.pack(side="bottom", fill="x")

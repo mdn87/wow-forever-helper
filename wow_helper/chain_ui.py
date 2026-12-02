@@ -12,7 +12,7 @@ from .journal_ui import JournalDialog, review_notebook
 from .quest_chat import MAX_QUEST_CHATS, quest_context, quest_identity
 from .quest_chain import annotate_chain, chain_text
 from .task_window import replace_text
-from .theme import palette
+from .theme import palette, scaled_px
 
 
 class ChainDialog(JournalDialog):
@@ -27,7 +27,7 @@ class ChainDialog(JournalDialog):
         self.root.protocol('WM_DELETE_WINDOW', self.close)
         top = self.frame(self.surface, padding=8); top.pack(fill='x')
         title = self.label(top, quest['title'] + ' · ' + edition)
-        title.configure(wraplength=390, justify='left'); title.pack(anchor='w')
+        title.configure(wraplength=scaled_px(390), justify='left'); title.pack(anchor='w')
         self.label(top, 'Research provider').pack(anchor='w')
         self.provider = self.tk.StringVar(master=self.root, value=view.selected.provider if view.selected else view.default_provider)
         self.ttk.Combobox(top, textvariable=self.provider, values=['codex', 'claude'], state='readonly', width=10).pack(anchor='w', pady=4)

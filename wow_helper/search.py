@@ -7,10 +7,11 @@ from .activities import TYPES
 from .chat import ChatError
 from .journal import JournalService
 from .journal_ui import note_summary
+from .theme import ui_font, scaled_px
 
 MAX_RESULTS = 1000
 MAX_INDEX_BYTES = 8_000_000
-SETTINGS_ACTIONS = (("interface", "Interface and transparency"), ("layouts", "Activity layouts"),
+SETTINGS_ACTIONS = (("interface", "Interface, text size and transparency"), ("layouts", "Activity layouts"),
                     ("command_library", "Command library: graphics, console settings and junk selling"),
                     ("appearance", "Chat appearance"), ("setup", "Window setup"),
                     ("live_gear", "Live gear comparison"),
@@ -192,7 +193,7 @@ class SearchDialog:
         ttk.Button(bar, text="Refresh index", command=self.refresh).pack(side="right", padx=(8, 0))
         self.notice = tk.StringVar(master=self.root)
         tk.Label(surface, textvariable=self.notice, bg=colors.PANEL, fg=colors.MUTED,
-                 wraplength=440, justify="left", anchor="w").pack(fill="x", padx=12)
+                 wraplength=scaled_px(440), justify="left", anchor="w").pack(fill="x", padx=12)
         footer = tk.Frame(surface, bg=colors.PANEL, padx=12, pady=10)
         footer.pack(side="bottom", fill="x")
         ttk.Button(footer, text="Close", command=self.close).pack(side="left")
@@ -211,7 +212,7 @@ class SearchDialog:
         self.results.pack(fill="both", expand=True)
         preview_area = tk.Frame(surface, bg=colors.PANEL, height=140)
         preview_area.pack(fill="both", expand=True, padx=12)
-        self.preview = text_box(tk, preview_area, bg=colors.PANEL, fg=colors.TEXT, font=("Segoe UI", 10))
+        self.preview = text_box(tk, preview_area, bg=colors.PANEL, fg=colors.TEXT, font=ui_font(10))
         self.preview.configure(height=8)
         self.results.bind("<<TreeviewSelect>>", self.selected)
         self.results.bind("<Double-1>", self.activate)

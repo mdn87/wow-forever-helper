@@ -4,6 +4,8 @@ A 27 Nov 2026 capture pass found rows of buttons running past the right edge and
 dialog bodies pressing their buttons flat once a window was shrunk to its minimum.
 Every surface below opens at its own minimum size, in Classic at 1.33 scaling and
 Modern Synth at 1.67, with the default and a 20-point chat font, and every tab is visited.
+Each surface is also checked at 150% interface text, opened at that size and grown to it
+while open, so the minimum sizes that follow the text size keep every control whole.
 Notebook tabs must also keep the width they have in a wide window, or their labels are cut.
 Text areas that show a preview keep enough height for their own font size.
 
@@ -219,6 +221,11 @@ def open_displays(manager, _tmp):
     return show_display_setup(manager, manager.windows[0].root)
 
 
+def open_interface(manager, _tmp):
+    manager.show_interface(manager.windows[0])
+    return manager._interface_dialog.root
+
+
 def open_setup_health(manager, tmp):
     window = manager.windows[0]
     settle(window.view)
@@ -248,10 +255,18 @@ SURFACES = {
     "hands-free voice": (open_handsfree, None),
     "companion displays": (open_displays, None),
     "setup health": (open_setup_health, None),
+    "interface and text size": (open_interface, None),
     "chat appearance": (open_appearance, None),
     "resume session": (open_resume, None),
     "goals and wishlist": (open_goals, None),
 }
+
+
+def skip_unless_screen_holds(top):
+    """Pixel sizes follow Tk's scaling, so a small screen cannot hold every window at 125%."""
+    width, height = top.minsize()
+    if width >= top.winfo_screenwidth() - 40 or height >= top.winfo_screenheight() - 80:
+        pytest.skip(f"this screen cannot hold the {width}x{height} minimum size at this scaling")
 
 
 @pytest.mark.parametrize("font_size", [None, 20])
@@ -276,11 +291,35 @@ def test_controls_stay_whole_at_minimum_size(manager_factory, tmp_path, surface,
                 if window.view and window.view.appearance["font_size"] != font_size:
                     window.view.set_appearance({**window.view.appearance, "font_size": font_size})
                     settle(window.view)
+        skip_unless_screen_holds(top)
         top.geometry("%dx%d" % top.minsize())
         cut = cut_on_every_tab(top)
         assert not cut, f"{top.minsize()} wants {top.winfo_reqwidth()}x{top.winfo_reqheight()}: " + "; ".join(cut)
     finally:
         root.tk.call("tk", "scaling", original)
+
+
+@pytest.mark.parametrize("live", [False, True], ids=["opened at 150%", "grown to 150% while open"])
+@pytest.mark.parametrize("surface", list(SURFACES))
+def test_controls_stay_whole_at_minimum_size_with_larger_text(manager_factory, tmp_path, surface, live):
+    from wow_helper.theme import apply_text_size
+    opener, activities = SURFACES[surface]
+    manager = manager_factory(activity=lambda: activities(tmp_path)) if activities else manager_factory()
+    try:
+        if not live:
+            manager.preview_interface({**manager.interface, "text_size": 150})
+        top = opener(manager, tmp_path)
+        if live:
+            top.update()
+            manager.preview_interface({**manager.interface, "text_size": 150})
+        width, height = top.minsize()
+        if width >= top.winfo_screenwidth() - 40 or height >= top.winfo_screenheight() - 80:
+            pytest.skip("this screen cannot hold the window's minimum size at 150% text")
+        top.geometry("%dx%d" % (width, height))
+        cut = cut_on_every_tab(top)
+        assert not cut, f"{top.minsize()} wants {top.winfo_reqwidth()}x{top.winfo_reqheight()}: " + "; ".join(cut)
+    finally:
+        apply_text_size(manager.root, 100)
 
 
 def themed(manager_factory, theme, font_size=None):
@@ -316,6 +355,7 @@ def test_chat_appearance_preview_shows_every_line_as_the_font_grows(manager_fact
         for size in (20, 28, 11):
             dialog.variables["font_size"].set(str(size))
             top.update()
+            skip_unless_screen_holds(top)
             top.geometry("%dx%d" % top.minsize())
             top.update()
             assert dialog.preview.yview() == (0.0, 1.0), (
@@ -339,6 +379,7 @@ def test_saved_advice_reading_pane_keeps_three_lines_at_minimum_size(manager_fac
     try:
         top = opener(manager, tmp_path)
         top.update()
+        skip_unless_screen_holds(top)
         top.geometry("%dx%d" % top.minsize())
         top.update()
         pane = view._resume_dialog.preview
@@ -350,11 +391,13 @@ def test_saved_advice_reading_pane_keeps_three_lines_at_minimum_size(manager_fac
 
 def test_classic_theme_styles_panedwindow_sash_and_checkbutton_indicator(desktop):
     from tkinter import ttk
-    from wow_helper.theme import EDITOR, PANEL, apply_theme
+    from wow_helper.theme import PANEL, apply_theme
 
     _tk, root = desktop
     apply_theme(root, "classic")
     style = ttk.Style(root)
     assert style.lookup("TPanedwindow", "background") == PANEL
     assert style.lookup("Sash", "background") == PANEL
-    assert style.lookup("TCheckbutton", "indicatorbackground") == EDITOR
+    # Tk 9 draws clam's own indicators at one size, so Classic draws gold-rimmed ones that scale.
+    assert "Companion.check" in str(style.layout("TCheckbutton"))
+    assert "Companion.radio" in str(style.layout("TRadiobutton"))

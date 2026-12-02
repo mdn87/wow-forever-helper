@@ -2,7 +2,7 @@
 
 from .chat import MAX_MESSAGE
 from .journal_ui import JournalDialog
-from .theme import palette
+from .theme import palette, scaled_px
 from .voice_input import Dictation, PushToTalkKey
 
 
@@ -17,7 +17,7 @@ class VoiceDialog(JournalDialog):
         self.notice.set('Enable voice for this window, then hold Keypad - to record for this chat. '
                         'Speak when Recording appears; release to transcribe into the draft.')
         info = self.label(self.surface, 'Local Whisper · English · default mic · 30s max · no audio saved · other apps unaffected.')
-        info.configure(wraplength=330, justify='left', anchor='w'); info.pack(fill='x', padx=8, pady=(2, 6))
+        info.configure(wraplength=scaled_px(330), justify='left', anchor='w'); info.pack(fill='x', padx=8, pady=(2, 6))
         self.surface.bind('<Configure>', lambda e: info.configure(wraplength=max(200, e.width - 24)), add='+')
         self.enable_button = self.ttk.Button(self.surface, text='Enable for this chat window', style='Primary.TButton', command=self.enable)
         self.enable_button.pack(fill='x', padx=8)
@@ -155,7 +155,7 @@ class HandsFreeDialog(JournalDialog):
                           "connected window's selected chat without draft review. Turns older than a minute and "
                           'repeats are refused. Chat never triggers game input; only the recognized teleport '
                           'command uses assistive input, with its usual checks.')
-        info.configure(wraplength=390, justify='left'); info.pack(fill='x', padx=8, pady=8)
+        info.configure(wraplength=scaled_px(390), justify='left'); info.pack(fill='x', padx=8, pady=8)
         self.bound = self.tk.StringVar(master=self.root)
         bound = self.label(self.surface, '')
         bound.configure(textvariable=self.bound); bound.pack(fill='x', padx=8, pady=(0, 6))
@@ -173,7 +173,7 @@ class HandsFreeDialog(JournalDialog):
                              command=lambda: self.controller.set_commands_only(self.commands_only.get())
                              ).pack(anchor='w', padx=8, pady=(2, 0))
         hint = self.label(self.surface, 'Chat then needs "ask the agent …" or "tell the agent …".')
-        hint.configure(fg=palette(self.root).MUTED, justify='left', anchor='w', wraplength=360)
+        hint.configure(fg=palette(self.root).MUTED, justify='left', anchor='w', wraplength=scaled_px(360))
         hint.pack(fill='x', padx=(28, 8), pady=(0, 4))
         self.surface.bind('<Configure>', lambda e: hint.configure(wraplength=max(160, e.width - 44)), add='+')
         book = self.ttk.Notebook(self.surface)

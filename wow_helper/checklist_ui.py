@@ -16,8 +16,7 @@ class ChecklistDialog(JournalDialog):
         self.goal_dialog = None
         self.rows = {}
         super().__init__(owner.view, 'Today / This week')
-        self.chrome.minimum = (480, 560)
-        self.root.minsize(*self.chrome.minimum)
+        self.chrome.set_minimum((480, 560))
         self.notice.set('Manual checklists for this journal. Add repeat rules in Edit goal → Repeat. '
                         'Periods use your chosen reset, not midnight or a detected game reset.')
         self.mode = self.tk.StringVar(master=self.root, value='Today')

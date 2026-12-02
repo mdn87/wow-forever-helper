@@ -8,6 +8,43 @@ from .chat import ChatError, Message, identifier
 MIN_WIDTH, MIN_HEIGHT = 440, 580
 MAX_WINDOWS = 8
 MAX_HISTORY_CHARS = 200_000
+GEOMETRY_KEYS = ("x", "y", "width", "height")
+# HRESULT E_ACCESSDENIED as ctypes returns it: the DPI mode was already set for this process.
+_ALREADY_SET = -2147024891
+
+
+def declare_dpi_awareness(loader=None):
+    """Let the companion draw at a scaled display's own resolution, so its text stays sharp.
+
+    Otherwise Windows draws the companion at 100% and stretches the picture on a display set
+    to 125% or more, which blurs the text. Call this before Tk opens its first window.
+    Returns True when Windows accepted it or the process already had it.
+    """
+    if os.name != "nt":
+        return False
+    import ctypes
+    loader = loader or ctypes.WinDLL
+    try:
+        # PROCESS_SYSTEM_DPI_AWARE: Tk reads the main display's scale once, when it starts.
+        return loader("shcore").SetProcessDpiAwareness(1) in (0, _ALREADY_SET)
+    except (OSError, AttributeError):
+        pass
+    try:
+        return bool(loader("user32").SetProcessDPIAware())
+    except (OSError, AttributeError):
+        return False
+
+
+def scale_bounds(bounds, factor):
+    """Window bounds with position and size multiplied by `factor`; other keys unchanged.
+
+    Saved bounds are in pixels of a 100% display. Multiply by the display scale before placing
+    a window and divide by it before saving, so the window keeps its place and physical size.
+    """
+    if not isinstance(bounds, dict) or abs(factor - 1) < 1e-9:
+        return bounds
+    return {key: int(round(value * factor)) if key in GEOMETRY_KEYS and type(value) is int else value
+            for key, value in bounds.items()}
 
 
 def saved_selection(raw):

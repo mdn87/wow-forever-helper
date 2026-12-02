@@ -1,5 +1,5 @@
 """One explicit decision for a provider-reported usage interruption."""
-from .theme import palette
+from .theme import palette, scaled_px
 from .window_frame import setup_dialog
 
 
@@ -15,14 +15,14 @@ class UsageDialog:
         colors = palette(self.root)
         body = tk.Frame(chrome.content, bg=colors.PANEL, padx=14, pady=12)
         body.pack(fill='both', expand=True)
-        ttk.Label(body, text=str(decision), wraplength=360).pack(anchor='w')
+        ttk.Label(body, text=str(decision), wraplength=scaled_px(360)).pack(anchor='w')
         self.keep = ttk.Button(body, text='Keep draft', command=self.close)
         self.keep.pack(fill='x', pady=(12, 3))
         ttk.Button(body, text='Choose another chat', command=self.choose).pack(fill='x', pady=3)
         self.once = None
         if decision.usage.extras and not decision.usage.hard_stop:
             ttk.Label(body, text='Extra usage may apply under the provider’s billing settings.',
-                      wraplength=360).pack(anchor='w', pady=(8, 2))
+                      wraplength=scaled_px(360)).pack(anchor='w', pady=(8, 2))
             self.once = ttk.Button(body, text='Send once with provider billing settings', command=self.proceed)
             self.once.pack(fill='x')
         chrome.apply_native()

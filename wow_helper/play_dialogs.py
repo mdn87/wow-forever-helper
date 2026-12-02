@@ -8,7 +8,7 @@ from .activities import FLAVORS, packet_overview, packet_preview, profile_settin
 from .chat import ChatError
 from .journal_ui import JournalDialog, OpenJournalDialog, note_summary, review_notebook
 from .task_window import replace_text
-from .theme import palette
+from .theme import palette, scaled_px
 
 
 class ScreenAdviserDialog(JournalDialog):
@@ -58,7 +58,7 @@ class ScreenAdviserDialog(JournalDialog):
             self.input_tab,
             text="No image selected yet.\nUse Capture WoW, Open image…, or Paste.",
             bg=colors.EDITOR, fg=colors.MUTED, anchor="center", justify="center",
-            wraplength=460, height=10,
+            wraplength=scaled_px(460), height=10,
         )
         self.image_label.pack(fill="both", expand=True, pady=(0, 6))
 

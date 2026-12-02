@@ -10,6 +10,7 @@ from .chat import ChatError
 from .imports import read_text
 from .journal import metadata
 from .journal_ui import JournalDialog, review_notebook
+from .theme import scaled_px
 
 
 def notebook_drafts(raw):
@@ -50,6 +51,8 @@ class DiscussionNotebook(JournalDialog):
         self.send_button = self.ttk.Button(self.actions, text='Send', style='Primary.TButton', command=self.send, state='disabled')
         self.send_button.pack(side='left')
         self.notice.set('Review imports before sending. Save note keeps reviewed evidence in Journal even when chat retention is off.')
+        # The tab row cannot wrap: keep the window wide enough for every tab label at any text size.
+        self.chrome.fit_content(width=True)
         self.show()
 
     def tab(self, title):
@@ -71,7 +74,7 @@ class DiscussionNotebook(JournalDialog):
     def editor(self, key, title, help_text, parent=None):
         tab = parent or self.tab(title)
         label = self.label(tab, help_text)
-        label.configure(wraplength=380, justify='left')
+        label.configure(wraplength=scaled_px(380), justify='left')
         label.pack(anchor='w')
         tab.bind('<Configure>', lambda e: label.configure(wraplength=max(200, e.width - 20)), add='+')
         widget = self.text(tab, self.initial.get(key, ''), editable=True)

@@ -3,7 +3,7 @@ from collections import Counter
 from pathlib import Path
 
 from .appearance import style_text
-from .theme import palette, is_modern
+from .theme import palette, is_modern, scaled_px
 from .window_frame import WindowFrame, setup_dialog
 
 
@@ -64,7 +64,7 @@ class ConversationPicker:
         ttk.Button(footer, text='Cancel', command=self.close).pack(side='right')
         self.notice = tk.StringVar(self.root)
         notice_label = tk.Label(body, textvariable=self.notice, bg=colors.PANEL, fg=colors.MUTED,
-                                anchor='w', justify='left', wraplength=560)
+                                anchor='w', justify='left', wraplength=scaled_px(560))
         notice_label.pack(side='bottom', fill='x', pady=(4, 0))
         body.bind('<Configure>', lambda e: notice_label.configure(wraplength=max(160, e.width - 12)), add='+')
         self.rows = tk.Listbox(body, height=5, width=1, exportselection=False, bg=colors.EDITOR,

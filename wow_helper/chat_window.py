@@ -11,7 +11,16 @@ from .window_state import history_state, restored_history, saved_selection
 from .provider_usage import UsageDecision
 from .response_wait import ResponseWait, elapsed
 from .activity_history import ActivityHistory
-from .theme import BusyBar, palette, apply_theme, display_font, settings_icon, menu as themed_menu
+from .theme import (
+    BusyBar,
+    palette,
+    apply_theme,
+    display_font,
+    settings_icon,
+    menu as themed_menu,
+    ui_font,
+    scaled_px,
+)
 
 BACKGROUND_JOBS = {"history", "guides", "active-sessions", "play-watch"}
 SETUP_LABEL = "Connect selected Claude session…"
@@ -152,7 +161,7 @@ class ChatWindow:
         self.menus.conversation.add_command(label="Stop browser openings for this chat",
                                             command=self.revoke_browser_access, state="disabled")
         self.revoke_browser_menu_index = self.menus.conversation.index("end")
-        self.session_picker = ttk.Combobox(selector, state="readonly", width=1, font=("Segoe UI", 9))
+        self.session_picker = ttk.Combobox(selector, state="readonly", width=1, font=ui_font(9))
         self.session_picker.set("Use an existing chat…")
         self.session_picker.pack(side="left", fill="x", expand=True)
         self.session_picker.bind("<<ComboboxSelected>>", self.select)
@@ -166,7 +175,7 @@ class ChatWindow:
         if not embedded:
             self.title_label.pack(fill="x")
         self.subtitle_label = tk.Label(conversation, textvariable=self.subtitle, anchor="w", fg=palette(self.root).ACCENT,
-                                      bg=palette(self.root).PANEL, font=("Segoe UI", 8))
+                                      bg=palette(self.root).PANEL, font=ui_font(8))
         self.subtitle_label.pack(fill="x", pady=(0, 3))
         route = tk.Frame(conversation, bg=palette(root).PANEL)
         route.pack(fill='x', pady=(0, 3))
@@ -174,7 +183,7 @@ class ChatWindow:
         self.model_button = ttk.Button(route, text='Change model', command=self.show_model_settings, state='disabled')
         self.model_button.pack(side='right')
         summary = tk.Label(route, textvariable=self.model_summary, anchor='w', justify='left',
-                           bg=palette(root).PANEL, fg=palette(root).TEXT, wraplength=280)
+                           bg=palette(root).PANEL, fg=palette(root).TEXT, wraplength=scaled_px(280))
         summary.pack(side='left', fill='x', expand=True)
         summary.bind('<Configure>', lambda e: summary.configure(wraplength=max(80, e.width - 6)))
         self.saved_button = ttk.Button(conversation, text='View saved draft', command=self.show_saved_draft)
@@ -189,14 +198,14 @@ class ChatWindow:
         self.browser_status = tk.StringVar(master=root, value="")
         self.browser_dest_label = tk.Label(bar_top, textvariable=self.browser_status, anchor="w", justify="left",
                                            bg=palette(self.root).PANEL, fg=palette(self.root).ACCENT,
-                                           font=("Segoe UI", 9, "bold"), wraplength=340)
+                                           font=ui_font(9, "bold"), wraplength=scaled_px(340))
         self.browser_dest_label.pack(side="left", fill="x", expand=True)
         self.stop_browser_button = ttk.Button(bar_top, text="Stop browser openings", style="Agent.TButton",
                                               command=self.revoke_browser_access)
         self.browser_detail = tk.StringVar(master=root, value="")
         self.browser_detail_label = tk.Label(self.browser_bar, textvariable=self.browser_detail, anchor="w",
                                              justify="left", bg=palette(self.root).PANEL, fg=palette(self.root).MUTED,
-                                             font=("Segoe UI", 8), wraplength=380)
+                                             font=ui_font(8), wraplength=scaled_px(380))
         self.browser_detail_label.pack(fill="x")
         self._receipt_row = tk.Frame(self.browser_bar, bg=palette(self.root).PANEL)
         self.receipt_url_var = tk.StringVar(master=root, value="")
@@ -218,7 +227,7 @@ class ChatWindow:
         self.find_entry.pack(side="left", fill="x", expand=True, padx=(0, 4))
         self.find_count = tk.StringVar(master=root, value="")
         tk.Label(self._find_bar, textvariable=self.find_count, bg=palette(self.root).PANEL,
-                 fg=palette(self.root).MUTED, font=("Segoe UI", 8)).pack(side="left", padx=(0, 4))
+                 fg=palette(self.root).MUTED, font=ui_font(8)).pack(side="left", padx=(0, 4))
         ttk.Button(self._find_bar, text="↑", style="Window.TButton", command=lambda: self.find_step(-1)).pack(side="left", padx=1)
         ttk.Button(self._find_bar, text="↓", style="Window.TButton", command=lambda: self.find_step(1)).pack(side="left", padx=1)
         ttk.Button(self._find_bar, text="×", style="Window.TButton", command=self.hide_find).pack(side="left", padx=(3, 0))
@@ -231,8 +240,8 @@ class ChatWindow:
         self._transcript_frame = transcript_frame = tk.Frame(conversation, bg=palette(self.root).PANEL)
         transcript_frame.pack(fill="both", expand=True)
         self.transcript = tk.Text(transcript_frame, wrap="word", state="disabled", bg=palette(self.root).PANEL,
-                                  fg=palette(self.root).TEXT, font=("Segoe UI", 11), relief="flat", padx=6,
-                                  pady=3, height=1, width=1, cursor="arrow", selectbackground="#554228")
+                                  fg=palette(self.root).TEXT, font=ui_font(11), relief="flat", padx=6,
+                                  pady=3, height=1, width=1, cursor="arrow", selectbackground=palette(self.root).SELECT)
         self._scrollbar = scrollbar = ttk.Scrollbar(transcript_frame, command=self._scrollbar_move)
         self.transcript.configure(yscrollcommand=self._on_transcript_yscroll)
         scrollbar.pack(side="right", fill="y")
@@ -266,7 +275,7 @@ class ChatWindow:
         editor_box = tk.Frame(composer, bg=palette(self.root).PANEL)
         editor_box.pack(side="left", fill="both", expand=True)
         self.editor = tk.Text(editor_box, height=2, width=1, wrap="word", bg=palette(self.root).EDITOR, fg=palette(self.root).TEXT,
-                              insertbackground=palette(self.root).TEXT, font=("Segoe UI", 11), padx=8, pady=6,
+                              insertbackground=palette(self.root).TEXT, font=ui_font(11), padx=8, pady=6,
                               relief="solid", borderwidth=1, undo=True)
         self._editor_scroll = ttk.Scrollbar(editor_box, command=self.editor.yview)
         self.editor.configure(yscrollcommand=self._editor_scroll.set)
@@ -285,7 +294,7 @@ class ChatWindow:
         if not embedded:
             root.report_callback_exception = lambda *_: self.status.set("The window could not finish that action. Refresh and try again.")
         self.status_label = tk.Label(root, textvariable=self.status, fg=palette(self.root).MUTED, bg=palette(self.root).PANEL, anchor="w",
-                                    justify="left", wraplength=380, padx=8, pady=4, font=("Segoe UI", 8))
+                                    justify="left", wraplength=scaled_px(380), padx=8, pady=4, font=ui_font(8))
         self.status_label.pack(fill="x")
         root.bind("<Configure>", self._resize, add="+")
         self._show(self.history_cache.get(self.desired_key, []))
@@ -1315,12 +1324,12 @@ class ChatWindow:
                                                 close=dialog.destroy, minimum=(500, 400), size=(700, 460))
         surface = dialog._companion_frame.content
         self.tk.Label(surface, text="Paste these instructions into the selected, already-open Claude session.",
-                      bg=palette(self.root).BACKGROUND, fg=palette(self.root).TEXT, padx=16, pady=16, wraplength=650).pack(anchor="w")
+                      bg=palette(self.root).BACKGROUND, fg=palette(self.root).TEXT, padx=16, pady=16, wraplength=scaled_px(650)).pack(anchor="w")
         content = claude_connection_text(self.selected)
         frame = self.tk.Frame(surface, bg=palette(self.root).BACKGROUND)
         frame.pack(fill="both", expand=True, padx=16)
         text = self.tk.Text(frame, wrap="word", height=1, width=1,
-                            bg=palette(self.root).PANEL, fg=palette(self.root).TEXT, font=("Segoe UI", 10), padx=16, pady=10)
+                            bg=palette(self.root).PANEL, fg=palette(self.root).TEXT, font=ui_font(10), padx=16, pady=10)
         scrollbar = ttk.Scrollbar(frame, command=text.yview)
         text.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")

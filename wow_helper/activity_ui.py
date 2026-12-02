@@ -5,7 +5,7 @@ import json
 
 from .activity_history import LABELS
 from .chat import ChatError
-from .theme import palette
+from .theme import palette, ui_font, scaled_px
 from .window_frame import setup_dialog
 
 
@@ -59,7 +59,7 @@ class ActivityDialog:
         surface, colors = self.chrome.content, palette(self.parent)
         self.notice = tk.StringVar(master=self.root, value="Opening an item never sends a request. Latest 500 outcomes are retained.")
         tk.Label(surface, textvariable=self.notice, bg=colors.PANEL, fg=colors.TEXT,
-                 wraplength=440, justify="left", anchor="w").pack(fill="x", padx=12, pady=8)
+                 wraplength=scaled_px(440), justify="left", anchor="w").pack(fill="x", padx=12, pady=8)
         self.show_dismissed = tk.BooleanVar(master=self.root)
         ttk.Checkbutton(surface, text="Include dismissed", variable=self.show_dismissed,
                         command=self.refresh).pack(anchor="w", padx=12)
@@ -83,7 +83,7 @@ class ActivityDialog:
         self.results.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.results.pack(fill="both", expand=True)
-        self.details = text_box(tk, surface, bg=colors.PANEL, fg=colors.TEXT, font=("Segoe UI", 10))
+        self.details = text_box(tk, surface, bg=colors.PANEL, fg=colors.TEXT, font=ui_font(10))
         self.details.configure(height=7)
         self.results.bind("<<TreeviewSelect>>", self.selected)
         self.results.bind("<Double-1>", self.open_source)
@@ -221,14 +221,14 @@ class ActivityReview:
         surface, colors = self.chrome.content, palette(parent.root)
         self.notice = tk.StringVar(master=self.root, value="Review the source first. Only Send retry creates a new request. Your conversation draft is kept." if retry else "Saved research; no new request was made.")
         tk.Label(surface, textvariable=self.notice, bg=colors.PANEL, fg=colors.TEXT,
-                 wraplength=440, justify="left").pack(fill="x", padx=12, pady=10)
+                 wraplength=scaled_px(440), justify="left").pack(fill="x", padx=12, pady=10)
         footer = tk.Frame(surface, bg=colors.PANEL)
         footer.pack(side="bottom", fill="x", padx=12, pady=10)
         ttk.Button(footer, text="Close", command=self.close).pack(side="right")
         self.send_button = ttk.Button(footer, text="Send retry", command=self.send)
         if retry:
             self.send_button.pack(side="left")
-        self.text = text_box(tk, surface, bg=colors.PANEL, fg=colors.TEXT, font=("Segoe UI", 10))
+        self.text = text_box(tk, surface, bg=colors.PANEL, fg=colors.TEXT, font=ui_font(10))
         if record is not None:
             replace_text(self.text, research_text(record))
         elif view:

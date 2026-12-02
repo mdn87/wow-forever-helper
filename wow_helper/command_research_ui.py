@@ -8,7 +8,7 @@ from .markdown_text import extract_commands
 from .model_settings import choice_summary, research_prompt
 from .response_wait import elapsed
 from .task_window import replace_text, text_box
-from .theme import BusyBar, palette
+from .theme import BusyBar, palette, ui_font, scaled_px
 from .window_frame import setup_dialog
 
 
@@ -50,7 +50,7 @@ class CommandResearchDialog:
         body = tk.Frame(self.chrome.content, bg=colors.PANEL, padx=14, pady=12)
         body.pack(fill='both', expand=True)
         def label(text):
-            widget = tk.Label(body, text=text, bg=colors.PANEL, fg=colors.TEXT, justify='left', anchor='w', wraplength=650)
+            widget = tk.Label(body, text=text, bg=colors.PANEL, fg=colors.TEXT, justify='left', anchor='w', wraplength=scaled_px(650))
             widget.pack(fill='x', pady=(0, 7))
             body.bind('<Configure>', lambda e: widget.configure(wraplength=max(180, e.width - 28)), add='+')
         label('Ask your agent to search the web for a WoW answer and cite its sources. The reply appears here and in your chat.')
@@ -62,7 +62,7 @@ class CommandResearchDialog:
         self.client = tk.StringVar(self.root, 'WoW Forever; exact build unknown')
         ttk.Entry(body, textvariable=self.client).pack(fill='x', pady=(0, 8))
         self.destination = tk.StringVar(self.root)
-        destination_label = tk.Label(body, textvariable=self.destination, bg=colors.PANEL, fg=colors.ACCENT, wraplength=650,
+        destination_label = tk.Label(body, textvariable=self.destination, bg=colors.PANEL, fg=colors.ACCENT, wraplength=scaled_px(650),
                                      anchor='w', justify='left')
         destination_label.pack(fill='x', pady=(0, 8))
         body.bind('<Configure>', lambda e: destination_label.configure(wraplength=max(180, e.width - 28)), add='+')
@@ -79,7 +79,7 @@ class CommandResearchDialog:
         footer = tk.Frame(body, bg=colors.PANEL)
         footer.pack(side='bottom', fill='x', pady=(10, 0))
         self.notice = tk.StringVar(self.root)
-        notice_label = tk.Label(footer, textvariable=self.notice, bg=colors.PANEL, fg=colors.MUTED, wraplength=650,
+        notice_label = tk.Label(footer, textvariable=self.notice, bg=colors.PANEL, fg=colors.MUTED, wraplength=scaled_px(650),
                                 justify='left', anchor='w')
         notice_label.grid(row=0, column=0, columnspan=3, sticky='ew', pady=(0, 8))
         footer.bind('<Configure>', lambda e: notice_label.configure(wraplength=max(180, e.width)), add='+')
@@ -100,7 +100,7 @@ class CommandResearchDialog:
         self.save_journal_button.grid(row=3, column=2, sticky='ew', padx=2, pady=(6, 0))
         footer.columnconfigure((0, 1, 2), weight=1, uniform='actions')
         self.busy_bar = BusyBar(body, side='bottom', fill='x', pady=(4, 0), after=footer)
-        self.preview = text_box(tk, body, bg=colors.EDITOR, fg=colors.TEXT, font=('Segoe UI', 10))
+        self.preview = text_box(tk, body, bg=colors.EDITOR, fg=colors.TEXT, font=ui_font(10))
         self.query.trace_add('write', self.invalidate)
         self.client.trace_add('write', self.invalidate)
         self.watch()

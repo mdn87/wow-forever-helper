@@ -15,7 +15,13 @@ def test_opacity_is_bounded_and_theme_is_optional_for_old_layouts():
     assert interface_settings({"opacity": -100})["opacity"] == 65
     assert interface_settings({"opacity": 1000})["opacity"] == 100
     assert interface_settings({"theme": "modern", "opacity": 87, "solid_when_active": False}) == {
-        "theme": "modern", "opacity": 87, "solid_when_active": False}
+        "theme": "modern", "opacity": 87, "solid_when_active": False, "text_size": 100}
+
+
+@pytest.mark.parametrize("raw, expected", [(150, 150), (200, 200), (999, 200), (10, 80), (True, 100),
+                                           (150.0, 100), ("150", 100), (None, 100)])
+def test_text_size_is_a_whole_percent_within_the_supported_range(raw, expected):
+    assert interface_settings({"text_size": raw})["text_size"] == expected
 
 
 class Surface:
