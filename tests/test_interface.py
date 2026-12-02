@@ -27,6 +27,10 @@ class Surface:
         self.ignore = False
 
     def bind(self, *_args, **_kwargs): pass
+    def after(self, _delay, callback):
+        self.poll_callback = callback
+        return "poll"
+    def after_cancel(self, _token): pass
     def __str__(self): return ".synthetic"
     def call(self, *_): return ".synthetic.editor" if self.active else ""
 
@@ -63,4 +67,25 @@ def test_unavailable_transparency_stays_opaque_and_reports_fallback(failure):
     setattr(root, failure, True)
     controller = WindowOpacity(root, lambda: {"opacity": 80})
     assert not controller.supported
+    assert root.alpha == 1
+
+
+def test_native_activation_without_tk_widget_focus_stays_solid_and_tracks_blur(monkeypatch):
+    from wow_helper import interface
+    root = Surface()
+    active = [True]
+    monkeypatch.setattr(interface, "native_window_active", lambda _: active[0])
+    controller = WindowOpacity(root, lambda: {"opacity": 65, "solid_when_active": True})
+    assert not root.active  # Windows activation can precede Tk widget focus.
+    assert root.alpha == 1
+    active[0] = False
+    root.poll_callback()
+    assert root.alpha == .65
+    active[0] = True
+    root.poll_callback()
+    assert root.alpha == 1
+    controller.close()
+    assert controller._poll is None
+    active[0] = False
+    root.poll_callback()
     assert root.alpha == 1

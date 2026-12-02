@@ -177,7 +177,41 @@ class HandsFreeDialog(JournalDialog):
         book.add(turns_tab, text='Recent turns')
         book.add(help_tab, text='What you can say')
         self.transcript = self.text(turns_tab)
-        grouped = (
+        self.help = self.text(help_tab, self._help_text())
+        self.controller.listeners.append(self.refresh)
+        self.refresh()
+        self.show()
+
+    def _help_text(self):
+        from .voice_commands import ACTIVE_ADVANCED_HELP, ACTIVE_BEGINNER_HELP, HELP
+        if getattr(self.window, 'kind', None) == 'active_companion':
+            if self.window.engine.advanced_mode:
+                return (
+                    'MODE & TOOLTIPS\n'
+                    '  "Switch to beginner mode" · "Turn off/on tooltips"\n\n'
+                    'OBSERVER & SCOUTS\n'
+                    '  "Start/pause observing" · "Go crazy/balanced/quiet mode" · "Snap once" · "Scout nearby now"\n'
+                    '  "What\'s nearby" · "Tell me more" · "Dismiss discovery" · "Clear scouts" · "Show/hide scouts"\n\n'
+                    'MENUS & LIVE TOOLS\n'
+                    '  "Open Live gear compare" · "Compare" · "Open Privacy mask regions" · "Open Session calibration review"\n'
+                    '  "Turn on/off combat log" · "Open WoW setup" · "Refresh snapshot"\n\n'
+                    'CHAT & BROWSER\n'
+                    '  "Read the reply" · "Open browser" · "Look up <name>" · "Read the page" · "Stop hands free"\n\n'
+                    + ACTIVE_ADVANCED_HELP
+                )
+            return (
+                'BEGINNER MODE & TOOLTIPS\n'
+                '  "Turn on advanced mode" · "Turn off/on tooltips" · "Read coach tip"\n\n'
+                'OBSERVER & SCOUTS\n'
+                '  "Start/pause observing" · "Refresh snapshot" · "What\'s nearby" · "Tell me more"\n'
+                '  "Dismiss discovery" · "Clear scouts" · "Show/hide scouts" · "What am I doing"\n\n'
+                'VOICE & LIVE GEAR\n'
+                '  "Open Live gear compare" · "Compare" · "Open Voice input" · "Open WoW setup"\n\n'
+                'CHAT & BROWSER\n'
+                '  "Read the reply" · "Open browser" · "Look up <name>" · "Read the page" · "Stop hands free"\n\n'
+                + ACTIVE_BEGINNER_HELP
+            )
+        return (
             'MENUS & WINDOWS\n'
             '  "Open Journal" · "Open Command library" · "Turn on keep above other windows"\n\n'
             'DIALOGS\n'
@@ -190,10 +224,11 @@ class HandsFreeDialog(JournalDialog):
             '  "Stop hands free"\n\n'
             + HELP
         )
-        self.help = self.text(help_tab, grouped)
-        self.controller.listeners.append(self.refresh)
-        self.refresh()
-        self.show()
+
+    def refresh_help(self):
+        from .task_window import replace_text
+        if self.root.winfo_exists():
+            replace_text(self.help, self._help_text())
 
     def refresh(self):
         from .task_window import replace_text

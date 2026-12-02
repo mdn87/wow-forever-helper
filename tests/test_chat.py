@@ -244,9 +244,11 @@ def test_cli_poll_does_not_print_transcript_or_machine_details(monkeypatch, caps
 
 
 def test_cli_chat_does_not_initialize_assistive_input(monkeypatch):
-    from wow_helper import chat_window
+    from wow_helper import active_window, chat_window
     calls = []
-    monkeypatch.setattr(chat_window, "launch", lambda **options: calls.append(options))
+    legacy_calls = []
+    monkeypatch.setattr(active_window, "launch_active", lambda **options: calls.append(options))
+    monkeypatch.setattr(chat_window, "launch", lambda **options: legacy_calls.append(options))
     monkeypatch.setattr(cli, "Assistant", lambda *_: pytest.fail("chat touched game input"))
     assert cli.main(["chat"]) == 0
     assert calls == [{"hotkey": "H", "restart": False}]
@@ -254,6 +256,8 @@ def test_cli_chat_does_not_initialize_assistive_input(monkeypatch):
     assert calls[-1] == {"hotkey": "F10", "restart": False}
     assert cli.main(["chat", "--restart"]) == 0
     assert calls[-1] == {"hotkey": "H", "restart": True}
+    assert cli.main(["chat", "--legacy"]) == 0
+    assert legacy_calls == [{"hotkey": "H", "restart": False}]
 
 
 def test_codex_send_uses_native_argv_and_never_shell(monkeypatch):
@@ -366,3 +370,69 @@ def test_invalid_identifiers_refuse_before_touching_disk(tmp_path, bad):
     with pytest.raises(ChatError):
         chat.poll_claude(bad, state=tmp_path, wait=0)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_local_history_reader_lists_desktop_chats_without_resuming(monkeypatch):
+    client = codex_chat.CodexClient()
+    client.history_only = True
+    calls = []
+    def rpc(method, params):
+        calls.append(method)
+        if method == "thread/loaded/list":
+            return {"data": [], "nextCursor": None}
+        assert method == "thread/list"
+        assert params["archived"] is False and params["sourceKinds"] == ["cli", "vscode"]
+        return {"data": [{"id": SESSION, "source": "vscode", "status": {"type": "notLoaded"}},
+                         {"id": OTHER, "source": {"subAgent": "synthetic"}}]}
+    monkeypatch.setattr(client, "rpc", rpc)
+    found = client.sessions()
+    assert [s["id"] for s in found] == [SESSION]
+    assert found[0]["status"]["type"] == "saved; explicit sends queued"
+    with pytest.raises(ChatError, match="existing model"):
+        client.start_turn({"threadId": SESSION})
+    assert "turn/start" not in calls
+
+
+def test_failed_live_connection_uses_private_stdio_reader(monkeypatch):
+    import websocket
+    launches = []
+    monkeypatch.setattr(codex_chat, "codex_executable", lambda: "synthetic-codex")
+    monkeypatch.setattr(codex_chat.subprocess, "Popen", lambda args, **kw: launches.append(args) or object())
+    class Pipe:
+        def __init__(self, process): pass
+        def close(self): pass
+        def send(self, text): pass
+    monkeypatch.setattr(codex_chat, "PipeSocket", Pipe)
+    monkeypatch.setattr(codex_chat, "StdioSocket", Pipe)
+    monkeypatch.setattr(websocket, "create_connection", lambda *a, **kw: (_ for _ in ()).throw(OSError()))
+    client = codex_chat.CodexClient()
+    monkeypatch.setattr(client, "_rpc", lambda method, params: {})
+    client._connect()
+    assert client.history_only
+    assert launches == [["synthetic-codex", "app-server", "proxy"],
+                        ["synthetic-codex", "app-server", "--stdio"]]
+    client.close()
+
+
+def test_history_reader_transport_handles_unicode_eof_and_timeout():
+    import io
+    import socket
+    from types import SimpleNamespace
+    process = SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(b'{"id":1,"result":{}}\n'))
+    pipe = codex_chat.StdioSocket(process)
+    assert json.loads(pipe.recv())["id"] == 1
+    with pytest.raises(OSError, match="reader closed"):
+        pipe.recv()
+    pipe.send(json.dumps({"text": "Synthetic café\nsecond line"}, ensure_ascii=False))
+    assert json.loads(process.stdin.getvalue())["text"] == "Synthetic café\nsecond line"
+    pipe.settimeout(.001)
+    with pytest.raises(socket.timeout):
+        pipe.recv()
+
+
+def test_history_reader_refuses_model_change_before_dispatch(monkeypatch):
+    client = codex_chat.CodexClient()
+    client.history_only = True
+    monkeypatch.setattr(client, "check_model", lambda *args: "low")
+    with pytest.raises(ChatError, match="existing model"):
+        client.prepare_turn(SESSION, "Synthetic request", "small", "low")

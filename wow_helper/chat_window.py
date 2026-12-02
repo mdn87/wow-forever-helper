@@ -381,7 +381,8 @@ class ChatWindow:
     def active_sessions(self, discovered):
         connected = self.open_session_keys() | {self.selected.key if self.selected else None}
         return [s for s in self.attachable_sessions(discovered)
-                if not s.managed or s.key in connected or s.status in {'queued', 'running'}]
+                if s.key in connected or s.status in {'queued', 'running'}
+                or (not s.managed and s.status != 'saved; explicit sends queued')]
 
     def choose_chat(self, parent=None, on_close=None):
         from .conversation_picker import ConversationPicker

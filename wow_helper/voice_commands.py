@@ -14,6 +14,8 @@ import difflib
 import re
 import unicodedata
 
+from .active_state import ADVANCED_MODE_REFUSAL, BEGINNER_SCOUT_SOFT_CAP
+
 MAX_SPOKEN = 1200
 HELP = ("Say a menu item, like open Journal or turn on keep above other windows. In Play mode, say what's next, "
         "refresh quests, pop out quests, dock quests, target quest and a name, clear quest, or switch to Dev mode. "
@@ -22,6 +24,21 @@ HELP = ("Say a menu item, like open Journal or turn on keep above other windows.
         "the reply, or just talk. With the gear comparison open and its shortcut enabled, say compare. For the voice "
         "browser, say open the browser, look up and a name, open the first result, read the page, read more, scroll "
         "down, or go back. Say stop hands free to disconnect.")
+ACTIVE_BEGINNER_HELP = (
+    "You are in Beginner mode. Say start observing, pause observing, refresh snapshot, what's nearby, tell me more, "
+    "dismiss discovery, clear scouts, show or hide scouts, read coach tip, or what am I doing. "
+    "Open Live gear compare, Voice input, Hands-free voice, WoW setup, Interface, or Chat appearance, or say compare "
+    "when gear compare is armed. Say turn off tooltips or turn on tooltips, or say turn on advanced mode for presets, "
+    "privacy masks, sessions, map pin format, and combat log. Say read the reply, use the voice browser, or just talk. "
+    "Say stop hands free to disconnect."
+)
+ACTIVE_ADVANCED_HELP = (
+    "You are in Advanced mode. Say start or pause observing, go crazy, balanced, or quiet mode, snap once, scout nearby "
+    "now, refresh snapshot, what's nearby, tell me more, dismiss discovery, clear scouts, or what am I doing. "
+    "Open Privacy mask regions, Switch session, Session calibration review, Live gear compare, Voice input, WoW setup, "
+    "or turn on combat log, tooltips, or keep above other windows. Say switch to beginner mode to return to Beginner "
+    "mode, read the reply, use the voice browser, or just talk. Say stop hands free to disconnect."
+)
 
 
 @dataclass(frozen=True)
@@ -200,11 +217,19 @@ class Interpreter:
     def _is_play(self):
         return getattr(self.window, "kind", None) == "play_mode"
 
+    def _is_active(self):
+        return getattr(self.window, "kind", None) == "active_companion"
+
     def dialog(self):
         mains = {str(w.root) for w in self.manager.windows}
         for top in reversed(toplevels(self.manager.root)):
-            if getattr(top, "_companion_popout", False):
+            if getattr(top, "_companion_popout", False) or getattr(top, "_companion_tooltip", False):
                 continue
+            try:
+                if top.overrideredirect():
+                    continue
+            except Exception:
+                pass
             if str(top) not in mains and str(top) not in self.exclude:
                 return top
         return None
@@ -259,6 +284,27 @@ class Interpreter:
          "browser_more"),
         (r"(?:what's|what is) (?:on )?(?:the |my )?(?:browser|page)(?: showing| on)?|browser status|where is the browser",
          "browser_where"),
+        (r"(?:turn on|enable|switch on|switch to|enter|use) advanced mode|advanced mode on|"
+         r"(?:turn off|disable|switch off|exit|leave) beginner mode", "active_advanced_on"),
+        (r"(?:turn off|disable|switch off|exit|leave) advanced mode|advanced mode off|"
+         r"(?:turn on|enable|switch on|switch to|enter|use) beginner mode", "active_advanced_off"),
+        (r"(?:turn on|enable|switch on|show) (?:hover )?(?:tooltips?(?: and (?:guided |coach )?tips?)?|"
+         r"(?:guided |coach )?tips?)|(?:tooltips?|tips?) on", "active_tooltips_on"),
+        (r"(?:turn off|disable|switch off|hide) (?:hover )?(?:tooltips?(?: and (?:guided |coach )?tips?)?|"
+         r"(?:guided |coach )?tips?)|(?:tooltips?|tips?) off", "active_tooltips_off"),
+        (r"(?:show|open|expand) (?:the )?scouts?(?: drawer)?", "active_show_scouts"),
+        (r"(?:hide|collapse|close) (?:the )?scouts?(?: drawer)?", "active_hide_scouts"),
+        (r"(?:read|what'?s|what is) (?:the )?(?:coach|coach tip|guided tip|tip|tips)", "active_read_coach"),
+        (r"scout nearby(?: now)?", "active_scout_nearby"),
+        (r"snap once|take (?:a )?snap|capture frame", "active_snap_once"),
+        (r"(?:pause|stop) (?:the )?(?:companion|observing|screenshots|polling)", "active_pause"),
+        (r"(?:resume|start) (?:the )?(?:companion|observing|screenshots|polling)", "active_resume"),
+        (r"(?:what did you find|what'?s nearby|what is nearby|nearby finds|read discoveries)", "active_nearby"),
+        (r"(?:tell me more|expand discovery|more about that)", "active_tell_more"),
+        (r"(?:dismiss|ignore) (?:the )?(?:discovery|scout|card|that)", "active_dismiss"),
+        (r"clear (?:all |unpinned )?(?:scouts?|discoveries|cards)", "active_clear_unpinned"),
+        (r"(?:what am i doing|companion status|narrative|where am i)", "active_narrative"),
+        (r"(?:switch to |set )?(go crazy|balanced|quiet)(?: mode)?", "active_preset"),
         (r"(?:what'?s next|what is next|next up|next quest|suggest next)", "play_next_up"),
         (r"(?:refresh quests|refresh snapshot|reload snapshot|update quests)", "play_refresh"),
         (r"(?:pop out|popout) (?:the )?quests?|open quests window", "play_popout_quests"),
@@ -329,6 +375,152 @@ class Interpreter:
     def browser_where(self):
         return Outcome("browser", "where")
 
+    # -- Active Agentic Companion spoken commands
+    def active_advanced_on(self):
+        if not self._is_active():
+            return None
+        if self.window.engine.advanced_mode:
+            return Outcome("done", "Advanced mode is already on.")
+        self.window.set_advanced_mode(True)
+        return Outcome("done", "Advanced mode on. Full Settings and toolbar controls are now available.")
+
+    def active_advanced_off(self):
+        if not self._is_active():
+            return None
+        if not self.window.engine.advanced_mode:
+            return Outcome("done", "Already in Beginner mode.")
+        self.window.set_advanced_mode(False)
+        return Outcome("done", f"Switched to Beginner mode. Research uses Balanced with a {BEGINNER_SCOUT_SOFT_CAP}-card soft cap.")
+
+    def active_tooltips_on(self):
+        if not self._is_active():
+            return None
+        if self.window.engine.show_tooltips:
+            return Outcome("done", "Tooltips and guided tips are already on.")
+        self.window.set_tooltips_enabled(True)
+        return Outcome("done", "Tooltips and guided tips are now on.")
+
+    def active_tooltips_off(self):
+        if not self._is_active():
+            return None
+        if not self.window.engine.show_tooltips:
+            return Outcome("done", "Tooltips and guided tips are already off.")
+        self.window.set_tooltips_enabled(False)
+        return Outcome("done", "Tooltips and guided tips are now off.")
+
+    def active_show_scouts(self):
+        if not self._is_active():
+            return None
+        if not self.window._scouts_collapsed:
+            return Outcome("done", "Scouts are already shown.")
+        self.window.toggle_scouts_drawer()
+        return Outcome("done", "Showing Scouts.")
+
+    def active_hide_scouts(self):
+        if not self._is_active():
+            return None
+        if self.window._scouts_collapsed:
+            return Outcome("done", "Scouts are already collapsed.")
+        self.window.toggle_scouts_drawer()
+        return Outcome("done", "Collapsed Scouts.")
+
+    def active_read_coach(self):
+        if not self._is_active():
+            return None
+        return Outcome("done", self.window.coach_tip_text()[:MAX_SPOKEN])
+
+    def active_scout_nearby(self):
+        if not self._is_active():
+            return None
+        if not self.window.engine.advanced_mode:
+            return Outcome("refused", ADVANCED_MODE_REFUSAL)
+        self.later(self.window.scout_nearby_now)
+        return Outcome("done", "Scouting nearby now.")
+
+    def active_snap_once(self):
+        if not self._is_active():
+            return None
+        if not self.window.engine.advanced_mode:
+            return Outcome("refused", ADVANCED_MODE_REFUSAL)
+        self.later(self.window.snap_once)
+        return Outcome("done", "Capturing one WoW frame now.")
+
+    def active_pause(self):
+        if not self._is_active():
+            return None
+        self.later(lambda: self.window.set_observing(False))
+        return Outcome("done", "Paused the 30-second visual observer and nearby scouts.")
+
+    def active_resume(self):
+        if not self._is_active():
+            return None
+        self.later(lambda: self.window.set_observing(True))
+        return Outcome("done", "Observing armed.")
+
+    def active_nearby(self):
+        if not self._is_active():
+            return None
+        items = self.window._ordered_discoveries() if hasattr(self.window, "_ordered_discoveries") else []
+        if not items:
+            return Outcome("done", "No active nearby discoveries yet.")
+        prox_map = getattr(self.window, "_discovery_proximity", {}) or {}
+        lines = []
+        for item in items[:3]:
+            prox = prox_map.get(item["id"])
+            prefix = f"{prox['badge']}: " if prox and prox.get("nearby") else ""
+            lines.append(f"{prefix}{item['title']}: {item['why_for_you']}")
+        return Outcome("done", " ".join(lines)[:MAX_SPOKEN])
+
+    def active_tell_more(self):
+        if not self._is_active():
+            return None
+        items = self.window._ordered_discoveries() if hasattr(self.window, "_ordered_discoveries") else []
+        if not items:
+            return Outcome("refused", "There is no active discovery to expand.")
+        top = items[0]
+        self.later(lambda did=top["id"]: self.window.engine.engage_discovery(did, "tell_me_more"))
+        return Outcome("done", f"Asking for details on {top['title']}.")
+
+    def active_dismiss(self):
+        if not self._is_active():
+            return None
+        items = self.window._ordered_discoveries() if hasattr(self.window, "_ordered_discoveries") else []
+        if not items:
+            return Outcome("done", "No active discovery to dismiss.")
+        target = next((item for item in items if not item.get("pinned")), None)
+        if target is None:
+            return Outcome("refused", "All active scout cards are starred. Unstar one first to dismiss it.")
+        self.later(lambda did=target["id"]: self.window.engine.engage_discovery(did, "dismissed"))
+        return Outcome("done", f"Dismissed {target['title']}.")
+
+    def active_clear_unpinned(self):
+        if not self._is_active():
+            return None
+        items = self.window.engine.discoveries.active() if self.window.engine.discoveries else []
+        unpinned = sum(1 for item in items if not item.get("pinned"))
+        if not unpinned:
+            return Outcome("done", "No unpinned scout cards to clear.")
+        pinned = len(items) - unpinned
+        self.later(self.window.engine.clear_unpinned_discoveries)
+        keep = f" Keeping {pinned} pinned." if pinned else ""
+        return Outcome("done", f"Cleared {unpinned} unpinned scout card{'s' if unpinned != 1 else ''}.{keep}")
+
+    def active_narrative(self):
+        if not self._is_active():
+            return None
+        ribbon = self.window.engine.narrative.context_ribbon_text()
+        summary = self.window.engine.narrative.data["activity"].get("summary", "")
+        return Outcome("done", f"{ribbon}. {summary}".strip()[:MAX_SPOKEN])
+
+    def active_preset(self, mode):
+        if not self._is_active():
+            return None
+        if not self.window.engine.advanced_mode:
+            return Outcome("refused", ADVANCED_MODE_REFUSAL)
+        key = mode.strip().lower().replace(" ", "_")
+        self.later(lambda k=key: self.window.set_preset(k))
+        return Outcome("done", f"Switched research mode to {mode.strip()}.")
+
     # -- Play mode local helpers & mode switch
     def play_next_up(self):
         if not self._is_play():
@@ -340,6 +532,9 @@ class Interpreter:
         return Outcome("done", ". ".join(parts)[:MAX_SPOKEN] or "No Next up suggestion is loaded yet.")
 
     def play_refresh(self):
+        if self._is_active():
+            self.later(self.window.refresh_snapshot_now)
+            return Outcome("done", "Refreshing your local WoW snapshot.")
         if not self._is_play():
             return None
         self.later(self.window.refresh_snapshot)
@@ -393,6 +588,8 @@ class Interpreter:
         return Outcome("done", "Cleared quest target.")
 
     def switch_ui_mode(self, mode):
+        if not hasattr(self.manager, "ui_mode") or not hasattr(self.manager, "switch_mode"):
+            return None
         mode = mode.lower()
         if self.manager.ui_mode == mode:
             return Outcome("done", f"Already in {'Play' if mode == 'play' else 'Dev'} mode.")
@@ -401,6 +598,8 @@ class Interpreter:
 
     # -- general
     def help(self):
+        if self._is_active():
+            return Outcome("done", ACTIVE_ADVANCED_HELP if self.window.engine.advanced_mode else ACTIVE_BEGINNER_HELP)
         return Outcome("done", HELP)
 
     def disconnect(self):
@@ -438,7 +637,15 @@ class Interpreter:
         candidates = self._buttons(top) if top is not None else []
         view = self.view()
         if view is not None and top is None:
-            if self._is_play():
+            if self._is_active():
+                active_buttons = [
+                    view.send_button,
+                    self.window.observe_button,
+                    self.window.mask_button,
+                    self.window.snap_button,
+                ]
+                candidates += [(text_of(b), b) for b in active_buttons if visible(b)]
+            elif self._is_play():
                 play_buttons = [
                     view.send_button,
                     self.window.quests_button,
@@ -458,9 +665,17 @@ class Interpreter:
                 candidates += [(text_of(b), b) for b in (view.send_button, view.new_chat_button, view.model_button)
                                if visible(b)]
         if not candidates:
+            if self._is_active() and top is None and not self.window.engine.advanced_mode:
+                adv_btn, _ = best(target, self.window.advanced_only_button_targets())
+                if adv_btn is not None:
+                    return Outcome("refused", ADVANCED_MODE_REFUSAL)
             return None  # Leave "press ..." to a menu entry of that name, then chat.
         button, close = best(target, candidates)
         if button is None:
+            if not close and self._is_active() and top is None and not self.window.engine.advanced_mode:
+                adv_btn, _ = best(target, self.window.advanced_only_button_targets())
+                if adv_btn is not None:
+                    return Outcome("refused", ADVANCED_MODE_REFUSAL)
             return Outcome("refused", "Did you mean " + " or ".join(close) + "?") if close else None
         if (spoken_label(text_of(button)) == 'send once with provider billing settings'
                 and target != 'send once with provider billing settings'):
@@ -520,6 +735,9 @@ class Interpreter:
                 widget.set(value)
                 widget.event_generate("<<ComboboxSelected>>")
                 return Outcome("done", f"Chose {value}.")
+        view = self.view()
+        if view is None or not hasattr(view, "attachable_sessions"):
+            return None
         return self.switch(target)
 
     def tab(self, target):
@@ -627,6 +845,10 @@ class Interpreter:
         if view is None or not view.editor.get("1.0", "end-1c").strip():
             return Outcome("refused", "The draft is empty. Say type and your message first, or just talk.")
         draft = view.editor.get("1.0", "end-1c").strip()
+        if self._is_active():
+            if not view.send_message(draft, clear_draft=True):
+                return Outcome("refused", view.status.get() or "The draft was kept.")
+            return Outcome("done", "Draft sent.")
         if self._is_play():
             if view.selected is None and not getattr(view, "active_provider", None):
                 return Outcome("refused", "No AI provider detected. Install Codex or Claude Code first.")
@@ -651,6 +873,12 @@ class Interpreter:
         return Outcome("done", "Draft cleared.")
 
     def read_reply(self):
+        if self._is_active():
+            replies = getattr(self.window, "_reply_messages", None) or []
+            reply = next((str(m) for m in reversed(replies) if str(m).strip()), "")
+            if not reply:
+                return Outcome("refused", "There is no reply to read yet.")
+            return Outcome("done", reply.strip()[:MAX_SPOKEN])
         view = self.view()
         messages = view.history_cache.get(view.selection_key, []) if view is not None else []
         reply = next((m.text for m in reversed(messages) if m.role == "assistant" and m.text.strip()), "")
@@ -691,18 +919,30 @@ class Interpreter:
 
     # -- chat sessions
     def new_session(self, provider):
+        if self._is_active():
+            return None
         view = self.view()
-        if view is None:
+        if view is None or not hasattr(view, "start_session"):
             return Outcome("refused", "This window has no chat.")
-        if view._picker:
+        if getattr(view, "_picker", None):
             view._picker.create(provider)
         elif not view.start_session(provider):
             return Outcome("refused", "Wait for the current action before starting a chat.")
         return Outcome("done", f"Starting a new {provider.capitalize()} chat.")
 
     def switch(self, target):
+        if self._is_active():
+            found = self.window.engine.store.find_by_name(target)
+            if found:
+                if not self.window.engine.advanced_mode:
+                    return Outcome("refused", ADVANCED_MODE_REFUSAL)
+                self.later(lambda sid=found["id"]: self.window.engine.switch_session(sid, announce=True))
+                return Outcome("done", f"Switching to session {found['name'][:60]}.")
+            return None
         view = self.view()
-        sessions = view.attachable_sessions() if view else []
+        if view is None or not hasattr(view, "attachable_sessions"):
+            return None
+        sessions = view.attachable_sessions()
         if not sessions:
             return None
         from collections import Counter
@@ -731,6 +971,8 @@ class Interpreter:
     def _menu_rows(self):
         rows = [(label, ("menu", menu, index, kind)) for label, menu, index, kind, _ in
                 menu_entries(self.window.options_menu)]
+        if self._is_active():
+            return rows
         if self._is_play():
             rows += [(label, ("menu", menu, index, kind)) for label, menu, index, kind, _ in
                      menu_entries(self.window.actions_menu)]
@@ -764,6 +1006,15 @@ class Interpreter:
     def open(self, target):
         return self.menu_command(target)
 
+    def _match_advanced_only_menu(self, target, *, bare=False):
+        if not self._is_active() or self.window.engine.advanced_mode:
+            return False
+        adv_rows = self.window.advanced_only_voice_targets()
+        if bare:
+            return any(spoken_label(row[0]) == target for row in adv_rows)
+        found, close = best(target, adv_rows)
+        return found is not None or bool(close)
+
     def menu_command(self, target, *, toggle=None, bare=False):
         target = re.sub(r"\bpin\b(.*?)\bto play\b", r"pin\1as card", target)
         rows = self._menu_rows()
@@ -774,6 +1025,8 @@ class Interpreter:
         if close and not bare:
             return Outcome("refused", "Did you mean " + " or ".join(close) + "?")
         if found is None:
+            if self._match_advanced_only_menu(target, bare=bare):
+                return Outcome("refused", ADVANCED_MODE_REFUSAL)
             return None
         if found[0] == "play_action":
             if toggle is not None:

@@ -196,3 +196,17 @@ def test_only_answers_for_this_research_request_are_displayed():
     messages.append(Message(request + ':assistant', 'assistant', 'Managed answer'))
     assert research_answer(managed, request, 'question', messages, 'running') == ''
     assert research_answer(managed, request, 'question', messages, 'completed') == 'Managed answer'
+
+
+def test_saved_desktop_history_is_selectable_but_not_claimed_active():
+    from types import SimpleNamespace
+    from wow_helper.chat import Session
+    from wow_helper.chat_window import ChatWindow
+    import uuid
+    saved = Session("codex", str(uuid.UUID(int=100)), "Synthetic saved desktop chat", "ExampleProject",
+                    "saved; explicit sends queued")
+    live = Session("codex", str(uuid.UUID(int=101)), "Synthetic live chat", "ExampleProject", "idle")
+    view = SimpleNamespace(open_session_keys=lambda: set(), selected=None, attachable_sessions=lambda items: items)
+    assert ChatWindow.active_sessions(view, [saved, live]) == [live]
+    view.selected = saved
+    assert ChatWindow.active_sessions(view, [saved, live]) == [saved, live]

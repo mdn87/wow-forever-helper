@@ -210,6 +210,8 @@ class AgentSessions:
             else:
                 if (folder / "session.json").exists():
                     raise ChatError("This saved conversation is unreadable. Its files were kept; start a new conversation.")
+                from .activities import inline_preparation
+                startup = inline_preparation(startup, self.capability_storage, key)
                 meta = {"id": key, "provider": provider, "title": title[:80], "native_id": None,
                         "startup": startup, "requests": [], "active": None, "created_at": time.time()}
                 if manifest is not None:
@@ -292,10 +294,14 @@ class AgentSessions:
                 protocol = effective["protocol"]
                 req_schema = CHAT_BROWSER_SCHEMA if protocol == "chat_browser_v1" else None
                 web_research = effective["web_research"]
+            from .activities import inline_preparation
+            agent_body = inline_preparation(body, self.capability_storage, request_id)
             request = {"id": request_id, "body": body, "status": "queued", "at": time.time(),
                        "heartbeat": time.time(), "schema": req_schema, "effort": effort, "model": model,
                        "timeout": max(30, min(int(timeout), 900)),
                        "purpose": purpose, "protocol": protocol, "web_research": web_research}
+            if agent_body != body:
+                request["agent_body"] = agent_body
             if display_body is not None:
                 if not isinstance(display_body, str) or len(display_body) > 6000 or '\0' in display_body:
                     raise ChatError('The request description is invalid.')
@@ -414,7 +420,7 @@ def run_turn(storage, session_id, request_id, *, launcher=None, platform_support
         schema_path = path.with_suffix(".schema.json") if request.get("schema") else None
         if schema_path:
             write_json(schema_path, request["schema"])
-        prompt = request["body"]
+        prompt = request.get("agent_body", request["body"])
         manifest = meta.get("manifest") if isinstance(meta.get("manifest"), dict) else None
         if manifest is not None and request.get("purpose", "interactive") == "interactive":
             effective = {

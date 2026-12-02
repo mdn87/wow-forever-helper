@@ -4,6 +4,55 @@ import os
 
 from .theme import palette, is_modern, apply_theme, display_font, textures
 
+WS_EX_NOACTIVATE = 0x08000000
+
+
+def set_noactivate(root, enabled=True):
+    """Toggle WS_EX_NOACTIVATE on this process's own Tk window only; never touches other apps."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    root.update_idletasks()
+    handle = int(root.frame(), 0)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    owner = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(handle, ctypes.byref(owner))
+    if owner.value != os.getpid():
+        return False
+    suffix = "PtrW" if ctypes.sizeof(ctypes.c_void_p) == 8 else "W"
+    get_style = getattr(user32, "GetWindowLong" + suffix)
+    set_style = getattr(user32, "SetWindowLong" + suffix)
+    get_style.argtypes = [wintypes.HWND, ctypes.c_int]
+    get_style.restype = ctypes.c_ssize_t
+    set_style.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    set_style.restype = ctypes.c_ssize_t
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    user32.SetWindowPos.restype = wintypes.BOOL
+    ex = get_style(handle, -20)  # GWL_EXSTYLE
+    updated = (ex | WS_EX_NOACTIVATE) if enabled else (ex & ~WS_EX_NOACTIVATE)
+    if updated != ex:
+        set_style(handle, -20, updated)
+        # FRAMECHANGED | NOMOVE | NOSIZE | NOZORDER | NOACTIVATE
+        user32.SetWindowPos(handle, None, 0, 0, 0, 0, 0x0037)
+    return True
+
+
+def show_noactivate(root, *, allow_activate=False):
+    """Show a companion popup/dialog without taking keyboard focus away from the game."""
+    if os.name != "nt":
+        root.deiconify()
+        return
+    set_noactivate(root, True)
+    root.deiconify()
+    root.update_idletasks()
+    if allow_activate:
+        set_noactivate(root, False)
+
 
 def hide_native_caption(root):
     """Change only this process's Tk window style; never install a window hook."""

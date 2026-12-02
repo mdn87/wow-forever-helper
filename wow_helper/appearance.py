@@ -43,15 +43,16 @@ def style_text(widget, settings, *, composer=False):
     settings = resolved_appearance(settings, widget)
     family, size = settings["font_family"], settings["font_size"]
     foreground = settings["user_text"] if composer else settings["text"]
+    colors = palette(widget)
     widget.configure(bg=settings["background"], fg=foreground,
                      insertbackground=foreground, font=(family, size),
-                     selectbackground=foreground, selectforeground=settings["background"])
+                     selectbackground=foreground, selectforeground=settings["background"],
+                     inactiveselectbackground=colors.SELECT)
     if composer:
-        widget.configure(highlightthickness=1, highlightbackground=palette(widget).EDGE,
-                         highlightcolor=palette(widget).ACCENT, borderwidth=0, relief="flat")
+        widget.configure(highlightthickness=1, highlightbackground=colors.EDGE,
+                         highlightcolor=colors.ACCENT, borderwidth=0, relief="flat")
         if settings.get("use_theme_colors") and is_modern(widget):
-            widget.configure(bg=palette(widget).EDITOR)
-    colors = palette(widget)
+            widget.configure(bg=colors.EDITOR)
     widget.tag_configure("user", foreground=settings["user_text"])
     widget.tag_configure("assistant", foreground=settings["text"])
     widget.tag_configure("body", spacing1=0, spacing2=0, spacing3=0)
@@ -233,7 +234,8 @@ class AppearanceDialog:
         self._traces = [(variable, variable.trace_add("write", lambda *_, name=key: self._changed(name)))
                         for key, variable in self.variables.items()]
         self.update_preview()
-        self.root.deiconify()
+        from .window_frame import show_noactivate
+        show_noactivate(self.root, allow_activate=True)
         self.chrome.apply_native()
 
     def values(self):

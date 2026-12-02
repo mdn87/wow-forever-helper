@@ -1,5 +1,44 @@
 # Interactive agent chat
 
+## Desktop connection and prepared reports
+
+If the live Codex control socket is unavailable, the companion starts a private,
+windowless stdio reader to list saved local CLI and desktop chats and read their
+history. The picker labels these **saved; explicit sends queued**. Select the
+existing chat and use its current model; an explicit Send uses the existing Codex
+queue command. The reader never resumes a chat or starts a turn. A successful
+queue operation is not proof that the desktop chat has processed the message.
+Model changes require the live connection.
+
+Companion-created Codex and Claude chats receive the complete prepared text in
+their prompt, frozen before dispatch. This includes reviewed combat-log digests,
+snapshot reports, and startup context. They no longer need a file-reading tool
+for that text. Attached external chats retain the local-bundle transport, and
+images still require an image-reading tool. Missing, malformed, oversized, or
+mismatched bundles stop the prepared request before it is queued.
+
+Windows opacity follows native window activation, including a newly opened window
+that has no focused Tk text widget yet. Active windows are solid when **Make a
+window solid while I use it** is enabled; inactive windows use the selected
+opacity. A short read-only activation check handles missing Tk focus events
+without activating a window or sending input.
+
+Combat logs are not attached to ordinary chat automatically. Enable logging in
+WoW with `/combatlog`, then after the fight choose **Ask about the last fight… →
+Read combat log**, review the digest, prepare the review, and explicitly Send.
+The companion does not enable logging or infer a request to share a log from
+conversation text.
+
+Verification on 2026-11-29 (Windows, Python 3.14): the full synthetic suite had
+1,764 passes, five skips, and one mode-switch test-helper timeout. The helper was
+corrected to process the deferred mode switch before waiting on its replacement
+view; 139 follow-up checks passed, covering transport, activation, prepared
+reports, session filtering, combat review, and Play mode. Read-only live checks
+found the current desktop chat and read its history through the fallback.
+Reloading preserved the foreground window and the saved opacity preference.
+No test message was sent to a real chat, and no live combat digest or in-game
+focus interaction was verified in this check.
+
 ## Play mode (default) and Dev mode
 
 Fresh installs launch in **Play mode**: one compact always-on-top desktop window (via the desktop window manager, never a game overlay) designed to stay beside WoW without window juggling, session pickers, model/effort plumbing, or truncated session IDs.

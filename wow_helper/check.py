@@ -12,9 +12,9 @@ from .quests import SCHEMA, STALE_AFTER, VARIABLE, _age, _int, _str, _text_warni
 from .savedvars import SavedVariablesError, as_list
 from .wtf import ADDON_SOURCE, edition_label
 
-# The addon version this helper ships. 0.4.0 was the first to save client build info and API sources; 0.4.1 keeps
-# earlier money and experience when the client reads them as zero while the UI unloads.
-ADDON_VERSION = "0.4.1"
+# The addon version this helper ships. 0.4.0 saved client build info and API sources; 0.4.1 kept
+# earlier money and experience when the client reads them as zero while unloading; 0.4.2 adds display-only /wpin map pins.
+ADDON_VERSION = "0.4.2"
 TOC = ADDON_SOURCE / "WoWCompanion.toc"
 CONFIRMED, MISSING, MISMATCH = "confirmed", "missing", "mismatch"
 

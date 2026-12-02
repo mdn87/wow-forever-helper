@@ -17,10 +17,20 @@ def main(argv=None):
     usage = commands.add_parser("usage-study", help="Start, stop or report local companion action counts")
     usage.add_argument("action", choices=["start", "stop", "report"])
     usage.add_argument("--days", type=int, default=7, help="Testing period, 1 to 30 days; defaults to 7")
-    chat = commands.add_parser("chat", help="Open or reveal persistent companion windows")
+    chat = commands.add_parser("chat", help="Open or reveal the Active Agentic Companion window (use --legacy for previous multi-window UI)")
     chat.add_argument("--restart", action="store_true", help="Save and restart the running companion to load updates (Windows)")
     chat.add_argument("--hotkey", choices=["H", "F10"], default="H",
                       help="Windows reopen shortcut: Ctrl+Alt+H (default) or Ctrl+Alt+F10")
+    chat.add_argument("--legacy", action="store_true",
+                      help="Launch the legacy Play/Dev multi-window workspace instead of the Active Companion UI")
+    review = commands.add_parser("session-review", help="Print a path-free calibration summary from Active Companion session traces")
+    review.add_argument("--session", help="Specific session UUID (omit to aggregate across all sessions)")
+    active_tools = commands.add_parser("active-tools", help="Serve local read-only Active Companion tools over MCP stdio")
+    active_tools.add_argument("--session-root", required=True)
+    active_tools.add_argument("--session-id", required=True)
+    active_tools.add_argument("--settings-path")
+    active_tools.add_argument("--config-path")
+    active_tools.add_argument("--journal-storage")
     poll = commands.add_parser("chat-poll", help="Read one queued chat message from an existing Claude session")
     poll.add_argument("--session", required=True, help="Session selected in the chat window's connection instructions")
     poll.add_argument("--wait", type=float, default=25, help="Wait for a message, at most 50 seconds")
@@ -140,12 +150,35 @@ def main(argv=None):
         except (ChatError, OSError) as error:
             print(json.dumps({"status": "error", "message": str(error) if isinstance(error, ChatError) else "Usage study storage is unavailable."}))
             return 2
+    if args.command == "session-review":
+        from .active_state import session_review
+        from .chat import ChatError
+        try:
+            print(json.dumps(session_review(session_id=args.session), allow_nan=False))
+            return 0
+        except (ChatError, OSError) as error:
+            print(json.dumps({"status": "error", "message": str(error) if isinstance(error, ChatError) else "Session traces unavailable."}))
+            return 2
+    if args.command == "active-tools":
+        from .active_tools import serve_active_tools
+        from .active_state import ACTIVE_CONFIG_PATH
+        from .chat import CHAT_STATE
+        return serve_active_tools(
+            args.session_root, args.session_id,
+            settings_path=args.settings_path,
+            config_path=args.config_path or ACTIVE_CONFIG_PATH,
+            journal_storage=args.journal_storage or CHAT_STATE,
+        )
     if args.command in {"chat", "chat-poll", "chat-ack"}:
         from .chat import ChatError, acknowledge_claude, poll_claude
         try:
             if args.command == "chat":
-                from .chat_window import launch
-                launch(hotkey=args.hotkey, restart=args.restart)
+                if getattr(args, "legacy", False):
+                    from .chat_window import launch
+                    launch(hotkey=args.hotkey, restart=args.restart)
+                else:
+                    from .active_window import launch_active
+                    launch_active(hotkey=args.hotkey, restart=args.restart)
             elif args.command == "chat-poll":
                 print(json.dumps(poll_claude(args.session, wait=args.wait)))
             else:

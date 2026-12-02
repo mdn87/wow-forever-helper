@@ -13,7 +13,7 @@ from .chat import ChatError, write_json
 from .chat_window import BACKGROUND_JOBS
 from .journal import JournalService
 from .theme import palette, is_modern
-from .window_frame import WindowFrame, setup_dialog
+from .window_frame import WindowFrame, setup_dialog, show_noactivate
 
 
 def note_summary(entry):
@@ -118,8 +118,8 @@ class JournalDialog:
     def label(self, parent, text):
         return self.tk.Label(parent, text=text, bg=palette(self.root).PANEL, fg=palette(self.root).TEXT)
 
-    def show(self):
-        self.root.deiconify()
+    def show(self, *, allow_activate=True):
+        show_noactivate(self.root, allow_activate=allow_activate)
         self.chrome.apply_native()
 
 

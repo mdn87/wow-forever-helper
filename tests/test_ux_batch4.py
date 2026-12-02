@@ -375,10 +375,11 @@ def test_u18_setup_health_dialog_install_check_assist_stop_and_inline_prompt(man
     installed_calls = []
 
     def fake_install(install_roots, only=None):
+        from wow_helper.check import ADDON_VERSION
         installed_calls.append((list(install_roots), only))
         target = wow_root / "_forever_" / "Interface" / "AddOns" / "WoWCompanion"
         target.mkdir(parents=True, exist_ok=True)
-        (target / "WoWCompanion.toc").write_text("## Interface: 11508\n## Version: 0.4.1\n", encoding="utf-8")
+        (target / "WoWCompanion.toc").write_text(f"## Interface: 11508\n## Version: {ADDON_VERSION}\n", encoding="utf-8")
         return ["_forever_"]
 
     manager = manager_factory()
@@ -407,7 +408,8 @@ def test_u18_setup_health_dialog_install_check_assist_stop_and_inline_prompt(man
         time.sleep(0.02)
     manager.root.update()
     assert len(installed_calls) == 1 and installed_calls[0][1] == "_forever_"
-    assert "Installed (0.4.1)" in dialog.tree.item("_forever_", "values")[1]
+    from wow_helper.check import ADDON_VERSION
+    assert f"Installed ({ADDON_VERSION})" in dialog.tree.item("_forever_", "values")[1]
 
     # Explicit Check snapshot renders path-free report without local paths or account IDs.
     dialog.check_button.invoke()

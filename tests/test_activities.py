@@ -165,3 +165,29 @@ def test_capture_failure_never_falls_back_to_a_desktop_capture(tmp_path, monkeyp
         screen_capture.capture_game(tmp_path, "_classic_beta_")
     assert len(calls) == 1 and calls[0][0][-1] == "_classic_beta_"
     assert calls[0][1]["timeout"] == 10
+
+
+def test_inline_preparation_never_follows_another_requests_pointer(tmp_path):
+    from wow_helper.activities import inline_preparation
+    activity = ActivityService(tmp_path)
+    packet = activity.prepare("chat", profile_settings("chat"))
+    message = activity.request_message(packet, str(uuid.UUID(int=1)))
+    assert inline_preparation(message, tmp_path, str(uuid.UUID(int=2))) == message
+    assert inline_preparation("Ordinary chat", tmp_path, str(uuid.UUID(int=1))) == "Ordinary chat"
+
+
+@pytest.mark.parametrize("failure", ["changed", "invalid", "oversized"])
+def test_inline_preparation_rejects_unreadable_or_changed_review(tmp_path, failure):
+    from wow_helper.activities import inline_preparation, MAX_PREPARATION_BYTES
+    activity = ActivityService(tmp_path)
+    packet = activity.prepare("chat", profile_settings("chat"))
+    key = str(uuid.UUID(int=1))
+    message = activity.request_message(packet, key)
+    path = tmp_path / "prepared" / (key + ".json")
+    if failure == "changed":
+        packet["task"] = "Different request"
+        path.write_text(json.dumps(packet), encoding="utf-8")
+    else:
+        path.write_text("x" * (MAX_PREPARATION_BYTES + 1 if failure == "oversized" else 1), encoding="utf-8")
+    with pytest.raises(ChatError, match="fresh review"):
+        inline_preparation(message, tmp_path, key)

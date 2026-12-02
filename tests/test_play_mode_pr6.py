@@ -12,6 +12,9 @@ def _say(manager, bridge_root, text):
     request_id = write_request(text, storage=bridge_root)
     assert request_id, "bridge binding must be live"
     manager.handsfree.poll()
+    # Voice mode switches run after_idle. Settle the replacement views, not a
+    # disposed view whose polling callback was cancelled during the switch.
+    manager.root.update()
     for view in (w.view for w in manager.windows if w.view):
         settle(view)
     manager.root.update()

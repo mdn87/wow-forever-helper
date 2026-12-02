@@ -196,6 +196,20 @@ class HandsFree:
             if current != text and not current.endswith("\n" + text):
                 view.replace_draft("\n".join(filter(None, (current, text))))
 
+        if view is not None and getattr(view, "active_companion", False):
+            def active_delivered(result, error):
+                if error:
+                    keep_question()
+                self.bridge.report(request_id, "failed" if error else "sent", error or "")
+                self._note(text, "failed" if error else "sent", error or "Sent.")
+
+            if not view.send_handsfree(text, request_id=request_id, on_delivery=active_delivered):
+                keep_question()
+                detail = view.status.get() or "The companion is busy. Your question is in the draft."
+                self.bridge.report(request_id, "rejected", detail)
+                self._note(text, "refused", detail)
+            return
+
         if view is not None and getattr(view, "play_mode", False):
             if not view.selected and not getattr(view, "active_provider", None):
                 keep_question()

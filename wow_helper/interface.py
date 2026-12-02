@@ -1,5 +1,7 @@
 """Live interface preferences and bounded opacity for companion windows only."""
 
+import os
+
 from .theme import PALETTES, palette
 
 MIN_OPACITY = 65
@@ -19,6 +21,18 @@ def interface_settings(raw):
     return result
 
 
+def native_window_active(root):
+    """Read activation without activating a window or relying on Tk widget focus."""
+    if os.name != "nt":
+        return None
+    try:
+        from .tooltip_probe import foreground_window
+        foreground = foreground_window()
+        return int(root.frame(), 0) == foreground if foreground else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 class WindowOpacity:
     """Use Tk's supported whole-window alpha; never create transparent hit holes."""
 
@@ -27,9 +41,17 @@ class WindowOpacity:
         self.supported = True
         self.closed = False
         self._after = None
+        self._poll = None
         for event in ("<FocusIn>", "<FocusOut>", "<Map>"):
             root.bind(event, self.schedule, add="+")
         self.apply()
+        self._poll = self.root.after(100, self.poll_activation)
+
+    def poll_activation(self):
+        self._poll = None
+        if not self.closed:
+            self.apply()
+            self._poll = self.root.after(100, self.poll_activation)
 
     def schedule(self, _event=None):
         if not self.closed and self._after is None:
@@ -46,10 +68,13 @@ class WindowOpacity:
         try:
             # ttk popdowns exist in Tcl without Python widget objects, so
             # focus_displayof() can raise KeyError while the selector is open.
-            focused = str(self.root.tk.call("focus", "-displayof", self.root))
-            active = focused == str(self.root) or focused.startswith(str(self.root) + ".")
+            active = native_window_active(self.root)
+            if active is None:
+                focused = str(self.root.tk.call("focus", "-displayof", self.root))
+                active = focused == str(self.root) or focused.startswith(str(self.root) + ".")
             opacity = 100 if settings["solid_when_active"] and active else settings["opacity"]
-            self.root.attributes("-alpha", opacity / 100)
+            if abs(float(self.root.attributes("-alpha")) - opacity / 100) >= .01:
+                self.root.attributes("-alpha", opacity / 100)
             self.supported = abs(float(self.root.attributes("-alpha")) - opacity / 100) < .01
             if not self.supported:
                 self.root.attributes("-alpha", 1.0)
@@ -62,6 +87,9 @@ class WindowOpacity:
 
     def close(self):
         self.closed = True
+        if self._poll is not None:
+            self.root.after_cancel(self._poll)
+            self._poll = None
         if self._after is not None:
             self.root.after_cancel(self._after)
             self._after = None
@@ -139,7 +167,8 @@ class InterfaceDialog:
         self.save_button.pack(side="right")
         ttk.Button(buttons, text="Cancel", command=self.close).pack(side="right", padx=8)
         self.percent.set(f"{round(self.opacity.get())}%")
-        self.root.deiconify()
+        from .window_frame import show_noactivate
+        show_noactivate(self.root, allow_activate=True)
         self.chrome.apply_native()
 
     def values(self):

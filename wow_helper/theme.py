@@ -108,6 +108,244 @@ def settings_icon(root):
     return icons[color]
 
 
+_PIXEL_GLYPHS = {
+    "trash": (
+        "....######....",
+        "....#....#....",
+        "..##########..",
+        "..............",
+        "...########...",
+        "...#......#...",
+        "...#.#..#.#...",
+        "...#.#..#.#...",
+        "...#.#..#.#...",
+        "...#.#..#.#...",
+        "...#.#..#.#...",
+        "...#......#...",
+        "...########...",
+        "..............",
+    ),
+    "collapse": (
+        "..............",
+        "......##......",
+        ".....####.....",
+        "....##..##....",
+        "...##....##...",
+        "..##......##..",
+        "..............",
+        "......##......",
+        ".....####.....",
+        "....##..##....",
+        "...##....##...",
+        "..##......##..",
+        "..............",
+        "..............",
+    ),
+    "pin": (
+        "..............",
+        ".....####.....",
+        "....######....",
+        "...###..###...",
+        "...##....##...",
+        "...##....##...",
+        "...###..###...",
+        "....######....",
+        ".....####.....",
+        "......##......",
+        "......##......",
+        "......##......",
+        "..............",
+        "..............",
+    ),
+}
+
+
+def pixel_icon(root, name):
+    """Crisp 14x14 accent-colored icon that never clips or falls back to missing Unicode glyphs."""
+    import tkinter as tk
+    owner = root._root()
+    color = palette(root).ACCENT
+    cache = getattr(owner, "_companion_pixel_icons", {})
+    key = (name, color)
+    if key not in cache:
+        grid = _PIXEL_GLYPHS[name]
+        icon = tk.PhotoImage(master=root, width=14, height=14)
+        for y, row in enumerate(grid):
+            for x, ch in enumerate(row):
+                if ch == "#":
+                    icon.put(color, to=(x, y))
+        cache[key] = icon
+        owner._companion_pixel_icons = cache
+    return cache[key]
+
+
+def tooltips_enabled(widget):
+    """Return whether hover tooltips are enabled for this window (defaults True)."""
+    try:
+        top = widget.winfo_toplevel()
+    except Exception:
+        top = None
+    if top is not None and hasattr(top, "_companion_tooltips_enabled"):
+        return bool(top._companion_tooltips_enabled)
+    try:
+        owner = widget._root()
+    except Exception:
+        owner = None
+    if owner is not None and hasattr(owner, "_companion_tooltips_enabled"):
+        return bool(owner._companion_tooltips_enabled)
+    return True
+
+
+def hide_tooltips(root):
+    """Cancel pending hover timers and destroy any open tooltip popups owned by this toplevel."""
+    try:
+        top = root.winfo_toplevel()
+    except Exception:
+        return
+    hiders = getattr(top, "_companion_tooltip_hiders", None)
+    if not hiders:
+        return
+    alive = []
+    for ref, hide_fn in list(hiders):
+        if ref() is not None:
+            try:
+                hide_fn()
+            except Exception:
+                pass
+            alive.append((ref, hide_fn))
+    top._companion_tooltip_hiders = alive
+
+
+def set_tooltips_enabled(root, enabled):
+    """Enable or disable hover tooltips for this toplevel; immediately dismisses active tips when OFF."""
+    try:
+        top = root.winfo_toplevel()
+    except Exception:
+        return bool(enabled)
+    flag = bool(enabled)
+    top._companion_tooltips_enabled = flag
+    if not flag:
+        hide_tooltips(top)
+    return flag
+
+
+def _clamp_tooltip_pos(widget, tip_w, tip_h):
+    from .window_state import display_workareas
+
+    wx = widget.winfo_rootx()
+    wy = widget.winfo_rooty()
+    ww = max(1, widget.winfo_width())
+    wh = max(1, widget.winfo_height())
+    cx, cy = wx + ww // 2, wy + wh // 2
+    try:
+        areas = display_workareas(widget.winfo_toplevel())
+    except Exception:
+        areas = [(0, 0, max(640, widget.winfo_screenwidth()), max(480, widget.winfo_screenheight()))]
+    area = next((a for a in areas if a[0] <= cx < a[2] and a[1] <= cy < a[3]), areas[0])
+    left, top, right, bottom = area
+    x = wx
+    y = wy + wh + 4
+    if y + tip_h > bottom - 4:
+        y = wy - tip_h - 4
+    x = max(left + 4, min(x, right - tip_w - 4))
+    y = max(top + 4, min(y, bottom - tip_h - 4))
+    return int(x), int(y)
+
+
+def attach_tooltip(widget, text_or_fn):
+    """Attach a dark-themed, non-activating hover tooltip that never takes keyboard focus."""
+    import tkinter as tk
+    import weakref
+    from .window_frame import show_noactivate
+
+    if hasattr(widget, "_tooltip_source_ref"):
+        widget._tooltip_source_ref[0] = text_or_fn
+        return
+
+    source_ref = [text_or_fn]
+    state = {"tip": None, "after": None}
+
+    def get_text():
+        src = source_ref[0]
+        return src() if callable(src) else str(src or "")
+
+    def hide(_event=None):
+        if state["after"] is not None:
+            try:
+                widget.after_cancel(state["after"])
+            except Exception:
+                pass
+            state["after"] = None
+        tip = state["tip"]
+        state["tip"] = None
+        if tip is not None:
+            try:
+                if tip.winfo_exists():
+                    tip.destroy()
+            except Exception:
+                pass
+
+    def show():
+        state["after"] = None
+        if not widget.winfo_exists() or not tooltips_enabled(widget):
+            return
+        msg = get_text().strip()
+        if not msg:
+            return
+        hide()
+        colors = palette(widget)
+        tip = tk.Toplevel(widget)
+        tip._companion_tooltip = True
+        tip.withdraw()
+        tip.overrideredirect(True)
+        try:
+            tip.attributes("-topmost", True)
+        except Exception:
+            pass
+        frame = tk.Frame(tip, bg=colors.TITLE, padx=7, pady=4, highlightthickness=1, highlightbackground=colors.EDGE)
+        frame.pack()
+        tk.Label(
+            frame,
+            text=msg,
+            bg=colors.TITLE,
+            fg=colors.TEXT,
+            font=("Segoe UI", 8),
+            wraplength=280,
+            justify="left",
+        ).pack()
+        tip.update_idletasks()
+        tip_w = max(24, tip.winfo_reqwidth())
+        tip_h = max(16, tip.winfo_reqheight())
+        x, y = _clamp_tooltip_pos(widget, tip_w, tip_h)
+        tip.geometry(f"+{x}+{y}")
+        show_noactivate(tip, allow_activate=False)
+        state["tip"] = tip
+
+    def schedule(_event=None):
+        hide()
+        if not tooltips_enabled(widget):
+            return
+        state["after"] = widget.after(350, show)
+
+    widget._tooltip_source_ref = source_ref
+    widget._tooltip_text = get_text
+    widget._tooltip_show = show
+    widget._tooltip_hide = hide
+    try:
+        top = widget.winfo_toplevel()
+        hiders = getattr(top, "_companion_tooltip_hiders", None)
+        if hiders is None:
+            hiders = []
+            top._companion_tooltip_hiders = hiders
+        hiders.append((weakref.ref(widget), hide))
+    except Exception:
+        pass
+    widget.bind("<Enter>", schedule, add="+")
+    widget.bind("<Leave>", hide, add="+")
+    widget.bind("<ButtonPress>", hide, add="+")
+    widget.bind("<Destroy>", hide, add="+")
+
+
 def _button_image(root, material, edge, *, brightness=1.0, pressed=False):
     import tkinter as tk
     image = tk.PhotoImage(master=root, width=160, height=40)
@@ -356,6 +594,8 @@ def _recolor(widget, old, new):
         icons = getattr(widget._root(), "_companion_settings_icons", {}).values()
         if len(images) == 1 and str(images[0]) in {str(icon) for icon in icons}:
             widget.configure(image=settings_icon(widget))
+        elif hasattr(widget, "_companion_icon_name"):
+            widget.configure(image=pixel_icon(widget, widget._companion_icon_name))
     if hasattr(widget, "_companion_appearance"):
         from .appearance import style_text
         settings, composer = widget._companion_appearance

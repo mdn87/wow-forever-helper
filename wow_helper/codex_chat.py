@@ -95,6 +95,52 @@ class PipeSocket:
         self.close()
 
 
+class StdioSocket:
+    """Bounded JSON-lines transport for a private, read-only app-server client."""
+
+    def __init__(self, process):
+        self.process = process
+        self.timeout = 6
+        self.messages = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        try:
+            while line := self.process.stdout.readline(16_000_001):
+                if len(line) > 16_000_000 or not line.endswith(b"\n"):
+                    break
+                self.messages.put(line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.messages.put(None)
+
+    def send(self, data):
+        self.process.stdin.write(data.encode("utf-8") + b"\n")
+        self.process.stdin.flush()
+
+    def recv(self):
+        try:
+            line = self.messages.get(timeout=self.timeout)
+        except queue.Empty:
+            raise socket.timeout() from None
+        if line is None:
+            raise OSError("The local history reader closed.")
+        return line.decode("utf-8")
+
+    def settimeout(self, timeout):
+        self.timeout = timeout
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=3)
+
+
 class CodexClient:
     """Single-worker reads and explicit sends; model overrides use turn/start."""
 
@@ -102,6 +148,7 @@ class CodexClient:
         self.ws = None
         self.pipe = None
         self.sequence = 0
+        self.history_only = False
 
     def close(self):
         if self.pipe is not None:
@@ -113,6 +160,7 @@ class CodexClient:
             import websocket
         except ImportError:
             raise ChatError("Chat needs websocket-client. Install the project's chat extra.") from None
+        self.history_only = False
         try:
             process = subprocess.Popen(
                 [codex_executable(), "app-server", "proxy"],
@@ -131,9 +179,24 @@ class CodexClient:
                 "capabilities": {"experimentalApi": True},
             })
             self.ws.send(json.dumps({"method": "initialized", "params": {}}))
-        except ChatError:
+        except Exception:
             self.close()
-            raise
+            self._connect_history()
+
+    def _connect_history(self):
+        try:
+            process = subprocess.Popen(
+                [codex_executable(), "app-server", "--stdio"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                **process_options(),
+            )
+            self.pipe = self.ws = StdioSocket(process)
+            self.history_only = True
+            self._rpc("initialize", {
+                "clientInfo": {"name": "wow_helper", "version": "0.1.0"},
+                "capabilities": {"experimentalApi": True},
+            })
+            self.ws.send(json.dumps({"method": "initialized", "params": {}}))
         except Exception:
             self.close()
             raise ChatError("Codex is unavailable. Open a local Codex session, then refresh.") from None
@@ -155,7 +218,7 @@ class CodexClient:
 
     def rpc(self, method, params):
         # Generic RPC is read-only. Explicit user sends have a separate boundary.
-        if method not in {"thread/loaded/list", "thread/read", "thread/items/list", "thread/turns/list",
+        if method not in {"thread/list", "thread/loaded/list", "thread/read", "thread/items/list", "thread/turns/list",
                           "model/list", "account/rateLimits/read"}:
             raise ChatError("Unsupported chat operation.")
         try:
@@ -174,14 +237,20 @@ class CodexClient:
         cursor = None
         for _ in range(20):
             page = self.rpc("thread/loaded/list", {"limit": 100, "cursor": cursor})
-            for session_id in page.get("data", []):
-                summary = self.rpc("thread/read", {"threadId": session_id, "includeTurns": False})["thread"]
+            if self.history_only:
+                page = self.rpc("thread/list", {"limit": 100, "cursor": cursor, "archived": False,
+                                                "sourceKinds": ["cli", "vscode"]})
+            for entry in page.get("data", []):
+                summary = (entry if self.history_only else
+                           self.rpc("thread/read", {"threadId": entry, "includeTurns": False})["thread"])
                 # Include terminal and desktop sessions, but exclude background child agents.
                 if (summary.get("parentThreadId") or isinstance(summary.get("source"), dict)
                         or summary.get("canAcceptDirectInput") is False):
                     continue
-                if summary.get("status", {}).get("type") == "notLoaded":
+                if not self.history_only and summary.get("status", {}).get("type") == "notLoaded":
                     continue
+                if self.history_only:
+                    summary = {**summary, "status": {"type": "saved; explicit sends queued"}}
                 found.append(summary)
             cursor = page.get("nextCursor")
             if not cursor:
@@ -215,6 +284,8 @@ class CodexClient:
 
     def prepare_turn(self, session_id, message, model, effort):
         effort = self.check_model(model, effort)
+        if getattr(self, "history_only", False):
+            raise ChatError("The live Codex connection is unavailable. Use the session’s existing model to queue a message.")
         thread = self.rpc('thread/read', {'threadId': session_id, 'includeTurns': False})['thread']
         if thread.get('status', {}).get('type') != 'idle':
             raise ChatError('Wait for the attached Codex session to become idle before changing its model.')
@@ -225,6 +296,8 @@ class CodexClient:
         self.start_turn(self.prepare_turn(session_id, message, model, effort))
 
     def start_turn(self, params):
+        if getattr(self, "history_only", False):
+            raise ChatError("The live Codex connection is unavailable. Use the session’s existing model to queue a message.")
         try:
             # Keep arbitrary mutation out of rpc(). No resume, tool execution,
             # approval, sandbox, authentication, or global configuration changes.

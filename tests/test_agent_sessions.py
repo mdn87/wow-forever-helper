@@ -240,3 +240,51 @@ def test_turn_passes_an_active_grant_token_only_through_the_environment(tmp_path
     processes = fake_cli(monkeypatch, events)
     agents.run_turn(store.storage, session.id, uid(22))
     assert processes[0].kwargs.get("env") is None and grant not in " ".join(processes[0].args)
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude"])
+def test_reviewed_fight_text_is_frozen_and_delivered_without_file_tools(store, monkeypatch, provider):
+    from wow_helper.activities import ActivityService
+    from wow_helper.fight_question import prepare_fight_question
+    store.capability_storage = store.storage / "context"
+    service = ActivityService(store.capability_storage)
+    digest = "Synthetic Player 1 damage summary. " * 650 + "END OF REVIEWED DIGEST"
+    packet = prepare_fight_question({"edition": "Classic Forever", "question": "What happened?", "digest": digest})
+    request = uid(120)
+    message = service.request_message(packet, request)
+    assert len(message) < 6000
+    session = store.create(provider)
+    store.send(session, message, request)
+    (service.storage / "prepared" / (request + ".json")).unlink()
+    processes = fake_cli(monkeypatch, [])
+    agents.run_turn(store.storage, session.id, request)
+    prompt = processes[0].inputs[0].decode()
+    assert digest in prompt
+    assert "PREPARATION BUNDLE (JSON)" in prompt
+    assert "Read the local preparation bundle at" not in prompt
+    assert store.history(session)[0].text == message
+
+
+def test_prepared_startup_is_inline_and_survives_bundle_removal(store):
+    from wow_helper.activities import ActivityService, profile_settings, STARTUP_PREFIX
+    store.capability_storage = store.storage / "context"
+    activity = ActivityService(store.capability_storage)
+    packet = activity.prepare("chat", profile_settings("chat"))
+    startup = STARTUP_PREFIX + activity.request_message(packet, uid(121))
+    session = store.create("codex", startup=startup, creation_id=uid(121))
+    assert "PREPARATION BUNDLE (JSON)" in store.session_meta(session.id)["startup"]
+    assert "Read the local preparation bundle at" not in store.session_meta(session.id)["startup"]
+
+
+def test_missing_reviewed_bundle_refuses_before_queuing(store):
+    from wow_helper.activities import ActivityService, profile_settings
+    store.capability_storage = store.storage / "context"
+    activity = ActivityService(store.capability_storage)
+    packet = activity.prepare("chat", profile_settings("chat"))
+    message = activity.request_message(packet, uid(122))
+    (activity.storage / "prepared" / (uid(122) + ".json")).unlink()
+    session = store.create("codex")
+    with pytest.raises(ChatError, match="fresh review"):
+        store.send(session, message, uid(122))
+    assert store.session_meta(session.id)["active"] is None
+    assert not (store.folder(session.id) / "requests" / (uid(122) + ".json")).exists()

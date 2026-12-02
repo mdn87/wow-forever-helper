@@ -4,9 +4,20 @@ The caller runs this native boundary in the existing ten-second capture worker.
 It never targets a monitor or falls back to desktop/PrintWindow capture.
 """
 
+import sys
+
 from .chat import ChatError
 
 MAX_PIXELS = 40_000_000
+BORDERLESS_MIN_BUILD = 20348
+
+
+def _draw_border_option():
+    """Request borderless capture on Windows builds that support IsBorderRequired."""
+    version = getattr(sys, "getwindowsversion", None)
+    if version is not None and version().build < BORDERLESS_MIN_BUILD:
+        return None
+    return False
 
 
 def qpc_timestamp():
@@ -32,7 +43,12 @@ def grab_window(window, *, factory=None, timestamp=qpc_timestamp):
             from windows_capture import WindowsCapture
             factory = WindowsCapture
         started = timestamp()
-        capture = factory(window_hwnd=window, monitor_index=None, cursor_capture=False)
+        capture = factory(
+            window_hwnd=window,
+            monitor_index=None,
+            cursor_capture=False,
+            draw_border=_draw_border_option(),
+        )
 
         @capture.event
         def on_frame_arrived(frame, control):

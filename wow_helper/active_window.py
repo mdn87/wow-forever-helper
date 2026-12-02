@@ -1,0 +1,2505 @@
+"""Single-window Active Agentic Companion UI: one live Claude Sonnet chat with 30s visual observer & nearby scouts."""
+
+from copy import deepcopy
+from datetime import datetime
+import json
+from pathlib import Path
+import queue
+import time
+import uuid
+import webbrowser
+
+from . import wtf
+from .active_engine import ActiveCompanionEngine, apply_privacy_masks
+from .active_state import (
+    ACTIVE_CONFIG_PATH,
+    ACTIVE_DEFAULT_BOUNDS,
+    ACTIVE_MINIMUM,
+    ACTIVE_ROOT,
+    ADVANCED_MODE_REFUSAL,
+    BEGINNER_SCOUT_SOFT_CAP,
+    COACH_MILESTONES,
+    PRESETS,
+    WAYPOINT_MODE_LABELS,
+    _zone_matches,
+    discovery_proximity,
+    format_waypoint_command,
+    session_review,
+)
+from .activities import FLAVORS, ActivityService
+from .appearance import (
+    DEFAULTS as APPEARANCE_DEFAULTS,
+    AppearanceDialog,
+    append_turn,
+    appearance_settings,
+    resolved_appearance,
+    style_text,
+)
+from .chat import CHAT_STATE, ChatError, ChatService, Message, read_json, write_json
+from .handsfree import HandsFree
+from .interface import InterfaceDialog, WindowOpacity, interface_settings
+from .journal import JournalService
+from .journal_ui import JournalDialog, style_journal_tree
+from .markdown_text import extract_commands, valid_http_url
+from .theme import (
+    BusyBar,
+    apply_theme,
+    attach_tooltip,
+    menu as themed_menu,
+    palette,
+    pixel_icon,
+    set_tooltips_enabled,
+    settings_icon,
+)
+from .window_access import WindowAccess, restart_existing, signal_existing, start_restart
+from .window_frame import WindowFrame
+from .window_state import LayoutLock, display_workareas, window_bounds
+
+ACTIVE_LAYOUT_LOCK = ACTIVE_ROOT / "active.lock"
+RESTART_LABEL = "Restart companion (load updates)"
+
+CATEGORY_LABELS = {
+    "rares": "Nearby Rare",
+    "class_loot": "Class / Role Loot",
+    "prep_keep": "Keep / Prep",
+    "quest_synergy": "Quest Hook",
+    "dungeon_prep": "Dungeon Prep",
+    "professions": "Profession",
+    "local_nearby": "Right Here",
+}
+
+
+class PrivacyMaskDialog(JournalDialog):
+    """Draw normalized dark privacy masks (e.g., over WoW chat/whispers) applied before saving/sending 30s frames."""
+
+    def __init__(self, window):
+        self.window = window
+        self.engine = window.engine
+        self.masks = deepcopy(self.engine.config.get("privacy_masks", []))
+        self.preview_img = None
+        self.photo = None
+        self.drag_start = None
+        self.display_rect = (0, 0, 1, 1)
+        self.closed = False
+        super().__init__(window.view, "Privacy mask regions", size=(640, 520), minimum=(460, 380))
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.notice.set(
+            "Drag boxes over areas to hide (like WoW chat or whispers). Masked regions are flattened to solid dark pixels "
+            "locally before any 30-second screenshot is saved or sent."
+        )
+        bar = self.frame(self.surface, padding=6)
+        bar.pack(fill="x", padx=4)
+        self.ttk.Button(bar, text="Capture WoW preview", command=self.capture_preview).pack(side="left", padx=(0, 4))
+        self.ttk.Button(bar, text="Undo last", command=self.undo).pack(side="left", padx=(0, 4))
+        self.ttk.Button(bar, text="Clear all masks", command=self.clear_all).pack(side="left")
+
+        colors = palette(self.root)
+        self.canvas = self.tk.Canvas(
+            self.surface, bg=colors.EDITOR, highlightthickness=1, highlightbackground=colors.EDGE, cursor="crosshair",
+        )
+        self.canvas.pack(fill="both", expand=True, padx=8, pady=6)
+        self.canvas.bind("<Configure>", lambda _e: self.redraw())
+        self.canvas.bind("<ButtonPress-1>", self._begin)
+        self.canvas.bind("<B1-Motion>", self._drag)
+        self.canvas.bind("<ButtonRelease-1>", self._end)
+
+        self.ttk.Button(self.actions, text="Save masks", style="Primary.TButton", command=self.save).pack(side="left")
+        self.show(allow_activate=False)
+        self.redraw()
+
+    def capture_preview(self):
+        try:
+            self.preview_img = self.engine.capture_fn(self.engine.narrative.data["edition"])
+            self.notice.set("Preview captured locally. Drag boxes over chat or names, then click Save masks.")
+            self.redraw()
+        except ChatError as error:
+            self.notice.set(f"{error} You can still draw masks on the grid proportional to your WoW window.")
+
+    def _canvas_box(self):
+        cw = max(100, self.canvas.winfo_width() - 16)
+        ch = max(80, self.canvas.winfo_height() - 16)
+        if self.preview_img is not None:
+            scale = min(cw / self.preview_img.width, ch / self.preview_img.height, 1.0)
+            w = max(1, round(self.preview_img.width * scale))
+            h = max(1, round(self.preview_img.height * scale))
+        else:
+            # Standard 16:9 guide rectangle when WoW is not running.
+            scale = min(cw / 16.0, ch / 9.0)
+            w, h = max(1, round(16 * scale)), max(1, round(9 * scale))
+        x0 = (self.canvas.winfo_width() - w) // 2
+        y0 = (self.canvas.winfo_height() - h) // 2
+        return x0, y0, w, h
+
+    def redraw(self):
+        if self.closed or not self.canvas.winfo_exists():
+            return
+        from PIL import ImageTk
+        x0, y0, w, h = self._canvas_box()
+        self.display_rect = (x0, y0, w, h)
+        self.canvas.delete("all")
+        colors = palette(self.root)
+        if self.preview_img is not None:
+            shown = apply_privacy_masks(self.preview_img, self.masks).resize((w, h))
+            self.photo = ImageTk.PhotoImage(shown, master=self.root)
+            self.canvas.create_image(x0, y0, image=self.photo, anchor="nw")
+        else:
+            self.canvas.create_rectangle(x0, y0, x0 + w, y0 + h, outline=colors.EDGE, fill=colors.PANEL, width=2)
+            self.canvas.create_text(
+                x0 + w // 2, y0 + h // 2,
+                text="WoW window proportions (16:9)\nDrag over bottom-left to mask chat frame",
+                fill=colors.MUTED, justify="center", font=("Segoe UI", 9),
+            )
+        for box in self.masks:
+            bx1 = x0 + round(box[0] * w)
+            by1 = y0 + round(box[1] * h)
+            bx2 = x0 + round(box[2] * w)
+            by2 = y0 + round(box[3] * h)
+            self.canvas.create_rectangle(bx1, by1, bx2, by2, fill="#101010", outline=colors.ACCENT, width=2)
+
+    def _norm_point(self, x, y):
+        x0, y0, w, h = self.display_rect
+        return max(0.0, min(1.0, (x - x0) / max(1, w))), max(0.0, min(1.0, (y - y0) / max(1, h)))
+
+    def _begin(self, event):
+        self.drag_start = (event.x, event.y)
+
+    def _drag(self, event):
+        if not self.drag_start:
+            return
+        self.canvas.delete("draft")
+        self.canvas.create_rectangle(
+            self.drag_start[0], self.drag_start[1], event.x, event.y,
+            outline=palette(self.root).ACCENT, width=2, dash=(4, 2), tags="draft",
+        )
+
+    def _end(self, event):
+        if not self.drag_start:
+            return
+        sx, sy = self.drag_start
+        self.drag_start = None
+        self.canvas.delete("draft")
+        nx1, ny1 = self._norm_point(sx, sy)
+        nx2, ny2 = self._norm_point(event.x, event.y)
+        box = [round(min(nx1, nx2), 4), round(min(ny1, ny2), 4), round(max(nx1, nx2), 4), round(max(ny1, ny2), 4)]
+        if box[2] - box[0] >= 0.02 and box[3] - box[1] >= 0.02:
+            self.masks = (self.masks + [box])[-8:]
+            self.redraw()
+
+    def undo(self):
+        if self.masks:
+            self.masks.pop()
+            self.redraw()
+
+    def clear_all(self):
+        self.masks = []
+        self.redraw()
+
+    def save(self):
+        self.engine.set_privacy_masks(self.masks)
+        self.close()
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.window._mask_dialog is self:
+            self.window._mask_dialog = None
+        self.photo = None
+        if self.root.winfo_exists():
+            self.root.destroy()
+
+
+class SessionSwitchDialog(JournalDialog):
+    """Browse, resume, or start a fresh named Active Companion play session."""
+
+    def __init__(self, window):
+        self.window = window
+        self.engine = window.engine
+        self.closed = False
+        super().__init__(window.view, "Switch or start Play session", size=(660, 420), minimum=(460, 320))
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.notice.set("Pick a previous named session to resume, or start a fresh named session with Kickoff.")
+
+        holder = self.frame(self.surface, padding=8)
+        holder.pack(fill="both", expand=True)
+        self.tree = self.ttk.Treeview(
+            holder, columns=("last_seen", "edition", "frames", "updated"), show="tree headings",
+            selectmode="browse", style="Journal.Treeview",
+        )
+        style_journal_tree(self.tree)
+        self.tree.heading("#0", text="Session")
+        self.tree.heading("last_seen", text="Last seen")
+        self.tree.heading("edition", text="Edition")
+        self.tree.heading("frames", text="Frames")
+        self.tree.heading("updated", text="Last active")
+        self.tree.column("#0", width=210, minwidth=120, stretch=True)
+        self.tree.column("last_seen", width=165, minwidth=110, stretch=True)
+        self.tree.column("edition", width=105, minwidth=80, stretch=False)
+        self.tree.column("frames", width=60, minwidth=45, anchor="e", stretch=False)
+        self.tree.column("updated", width=100, minwidth=80, stretch=False)
+        scroll = self.ttk.Scrollbar(holder, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<Double-1>", lambda _e: self.resume_selected())
+
+        new_bar = self.frame(self.surface, padding=8)
+        new_bar.pack(fill="x")
+        self.label(new_bar, "New session name (optional):").pack(side="left", padx=(0, 4))
+        self.new_name = self.tk.StringVar(master=self.root, value="")
+        self.ttk.Entry(new_bar, textvariable=self.new_name).pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.ttk.Button(new_bar, text="Start new session", command=self.start_new).pack(side="right")
+
+        self.ttk.Button(self.actions, text="Switch to selected", style="Primary.TButton",
+                        command=self.resume_selected).pack(side="left")
+        self.reload()
+        self.show()
+
+    def reload(self):
+        self.tree.delete(*self.tree.get_children())
+        for row in self.engine.store.list_sessions():
+            try:
+                ts = datetime.fromtimestamp(row["updated_at"]).strftime("%b %d %H:%M") if row["updated_at"] else "—"
+            except (OSError, ValueError):
+                ts = "—"
+            self.tree.insert(
+                "", "end", iid=row["id"], text=row["name"],
+                values=(row.get("last_seen", "—"), wtf.edition_label(row["edition"]), str(row["frame_count"]), ts),
+            )
+        cur = self.engine.meta["id"] if self.engine.meta else None
+        if cur and self.tree.exists(cur):
+            self.tree.selection_set(cur)
+
+    def resume_selected(self):
+        sel = self.tree.selection()
+        if not sel:
+            self.notice.set("Select a session first.")
+            return
+        self.engine.switch_session(sel[0], announce=True)
+        self.close()
+
+    def start_new(self):
+        name = self.new_name.get().strip() or None
+        self.engine.start_new_session(name=name, kickoff=True)
+        self.close()
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.window._sessions_dialog is self:
+            self.window._sessions_dialog = None
+        if self.root.winfo_exists():
+            self.root.destroy()
+
+
+class SessionReviewDialog(JournalDialog):
+    """Display path-free calibration metrics so the player can dial Go Crazy -> Balanced cleanly."""
+
+    def __init__(self, window):
+        self.window = window
+        self.closed = False
+        super().__init__(window.view, "Session calibration review", size=(560, 440), minimum=(420, 320))
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.notice.set("Path-free calibration summary from local session traces. Use this to tighten presets.")
+        review = session_review(window.engine.session_root)
+        lines = [
+            f"Sessions reviewed: {review['sessions_reviewed']}",
+            f"30s observer ticks: {review['observer_ticks']}  (skipped unchanged: {review['frames_skipped_unchanged']})",
+            f"Vision analyses: {review['vision_calls']}  (errors: {review['vision_errors']})",
+            f"Clarifying questions asked: {review['clarifying_questions']}",
+            f"Subagents dispatched: {review['subagents_dispatched']}  (fuse blocked: {review['subagents_fuse_blocked']})",
+            f"Nearby discoveries surfaced: {review['discoveries_surfaced']}",
+            "",
+            "ENGAGEMENT BY CATEGORY",
+        ]
+        if review["by_category"]:
+            for cat, stats in sorted(review["by_category"].items()):
+                lines.append(
+                    f"  • {CATEGORY_LABELS.get(cat, cat)}: dispatched {stats['dispatched']}, "
+                    f"surfaced {stats['surfaced']}, engaged {stats['engaged']}, dismissed {stats['dismissed']}"
+                )
+        else:
+            lines.append("  No scout subagent runs recorded yet.")
+        self.box = self.text(self.surface, "\n".join(lines))
+        self.show(allow_activate=False)
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.window._review_dialog is self:
+            self.window._review_dialog = None
+        if self.root.winfo_exists():
+            self.root.destroy()
+
+
+class ThemedConfirmDialog(JournalDialog):
+    """Dark-themed, non-activating confirmation popup that never takes keyboard focus from the game."""
+
+    def __init__(self, window, title, message, *, confirm_label="Confirm", on_confirm=None):
+        self.window = window
+        self._on_confirm = on_confirm
+        self.closed = False
+        super().__init__(window.view, title, size=(420, 210), minimum=(340, 170))
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.notice.set(message)
+        self.confirm_button = self.ttk.Button(
+            self.actions, text=confirm_label, style="Primary.TButton", command=self.confirm,
+        )
+        self.confirm_button.pack(side="left")
+        # Rename default Close button to Cancel for clarity.
+        for child in self.actions.winfo_children():
+            if child is not self.confirm_button and getattr(child, "cget", None):
+                try:
+                    if child.cget("text") == "Close":
+                        child.configure(text="Cancel")
+                except Exception:
+                    pass
+        self.show(allow_activate=False)
+
+    def confirm(self):
+        cb = self._on_confirm
+        self.close()
+        if cb is not None:
+            cb()
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.window._confirm_dialog is self:
+            self.window._confirm_dialog = None
+        if self.root.winfo_exists():
+            self.root.destroy()
+
+
+class ActiveCompanionView:
+    """Adapter exposing the standard chat-view contract so Voice, HandsFree, Gear, and Setup dialogs plug in cleanly."""
+
+    active_companion = True
+    play_mode = False
+
+    def __init__(self, window):
+        self.window = window
+        self.tk = window.tk
+        self.root = window.chat_host
+        self.editor = window.editor
+        self.transcript = window.transcript
+        self.status = window.status
+        self.send_button = window.send_button
+        self.closed = False
+        self.activity = window.manager.activity_factory()
+        self.appearance = appearance_settings(window.manager.config_appearance)
+        self.profile = {"flavor": window.engine.narrative.data["edition"]}
+        self.journal_id = window.engine.meta["id"]
+        self.service = ChatService(state=window.engine.journal_storage)
+        self.worker = window.engine._main_pool
+        self.selected = None
+        self.selection_revision = 0
+        self.history_cache = {}
+        self.quest_chats = {}
+        self.book = None
+        self._gear_dialog = None
+        self._appearance_dialog = None
+        self._journal_dialog = None
+        self.on_change = window.manager.schedule_save
+
+    @property
+    def selection_key(self):
+        return self.selected.key if self.selected else None
+
+    def set_appearance(self, settings):
+        self.appearance = appearance_settings(settings)
+        self.window.manager.config_appearance = dict(self.appearance)
+        self.window._apply_appearance()
+        self.window._render_discoveries()
+        if self.window._clarify_question:
+            self.window._show_clarifying_card(self.window._clarify_question)
+        self.window.manager.schedule_save()
+
+    def show_appearance(self):
+        if self._appearance_dialog is not None:
+            self._appearance_dialog.root.lift()
+            return
+        self._appearance_dialog = AppearanceDialog(self)
+
+    def replace_draft(self, text):
+        self.editor.delete("1.0", "end")
+        self.editor.insert("1.0", text)
+        self.window._resize_editor()
+
+    def send_message(self, text, *, request_id=None, on_delivery=None, clear_draft=False, **_kwargs):
+        ok = self.window.send_text(text, clear_draft=clear_draft)
+        if on_delivery is not None:
+            on_delivery("started" if ok else None, None if ok else "Companion is busy.")
+        return ok
+
+    def send_handsfree(self, text, *, request_id=None, on_delivery=None):
+        ok = self.window.send_text(text, clear_draft=False)
+        if on_delivery is not None:
+            on_delivery("started" if ok else None, None if ok else "Companion is busy.")
+        return ok
+
+    def show_live_gear(self):
+        from .gear_ui import GearDialog
+        if self._gear_dialog is not None and not self._gear_dialog.closed:
+            self._gear_dialog.root.lift()
+            return
+        if self.selected is None:
+            try:
+                sess = self.service.create(
+                    self.window.engine.config["provider"],
+                    title=self.window.engine.meta["name"],
+                    creation_id=str(uuid.uuid4()),
+                )
+                self.selected = sess
+                self.selection_revision += 1
+            except ChatError:
+                pass
+        self._gear_dialog = GearDialog(self)
+
+    def close(self):
+        self.closed = True
+        if self._gear_dialog is not None:
+            self._gear_dialog.close()
+        if self._appearance_dialog is not None:
+            self._appearance_dialog.close()
+
+
+class ActiveCompanionWindow:
+    """Single compact always-on-top chat window wired directly to the ActiveCompanionEngine."""
+
+    def __init__(self, manager, engine, *, run_kickoff=True):
+        from tkinter import ttk
+
+        self.manager = manager
+        self.engine = engine
+        self.tk = manager.tk
+        self.id = engine.meta["id"]
+        self.kind = "active_companion"
+        self.display = None
+        self.display_area = None
+        self.card = None
+        self.closed = False
+        self._mask_dialog = None
+        self._sessions_dialog = None
+        self._review_dialog = None
+        self._confirm_dialog = None
+        self._after_id = None
+        self._last_visual_tick_at = 0.0
+        self._last_snapshot_poll_at = 0.0
+        self._last_nearby_check_at = 0.0
+        self._discovery_widgets = []
+        self._discovery_widget_map = {}
+        self._discovery_order = []
+        self._discovery_proximity = {}
+        self._last_proximity_key = None
+        self._discovery_body_labels = []
+        self._discovery_expanded_title_labels = []
+        self._expanded_discoveries = set()
+        self._scouts_collapsed = False
+        self._clarify_widget = None
+        self._clarify_question = None
+        self._reply_messages = []
+        self._cmd_buttons = []
+        self._ribbon_expanded = False
+        self._held_enter = False
+        self._main_busy = False
+
+        self.bounds = window_bounds(
+            engine.config.get("bounds") or ACTIVE_DEFAULT_BOUNDS, manager.areas, ACTIVE_MINIMUM,
+        )
+        self.caption = f"WoW Companion · {engine.meta['name']}"
+
+        tk = manager.tk
+        self.root = tk.Toplevel(manager.root)
+        self.root._companion_manager = manager
+        self.root.withdraw()
+        colors = palette(self.root)
+        self.root.configure(bg=colors.BACKGROUND)
+        self.root.minsize(*ACTIVE_MINIMUM)
+        self.topmost = tk.BooleanVar(master=self.root, value=engine.config.get("topmost", True))
+        self.advanced_mode_var = tk.BooleanVar(master=self.root, value=engine.advanced_mode)
+        self.show_tooltips_var = tk.BooleanVar(master=self.root, value=engine.show_tooltips)
+        self.preset_var = tk.StringVar(master=self.root, value=engine.config.get("preset", "balanced"))
+        self.edition_var = tk.StringVar(master=self.root, value=wtf.edition_label(engine.narrative.data["edition"]))
+        self.waypoint_mode_var = tk.StringVar(master=self.root, value=engine.config.get("waypoint_mode", "wpin"))
+        self.combat_log_var = tk.BooleanVar(master=self.root, value=engine.config.get("combat_log_enabled", False))
+        set_tooltips_enabled(self.root, engine.show_tooltips)
+        self.root.attributes("-topmost", self.topmost.get())
+        self.root.protocol("WM_DELETE_WINDOW", lambda: manager.close_window(self))
+        self.root.bind("<Configure>", self._configure, add="+")
+        self.root.bind("<Control-f>", lambda _e: self.show_find(), add="+")
+        self._place()
+
+        self.chrome = WindowFrame(
+            self.root, title=self.caption, close=lambda: manager.close_window(self), minimum=ACTIVE_MINIMUM,
+        )
+        self.root.title(self.caption)
+        surface = self.chrome.content
+
+        # Top control bar: Observer status pill | Start/Pause | [Mask in Advanced] | Settings ⚙
+        bar = self.toolbar = tk.Frame(surface, bg=colors.BACKGROUND, padx=8, pady=5)
+        bar.pack(fill="x")
+        self.observer_status_var = tk.StringVar(master=self.root, value="⏸ Paused · Ready to watch")
+        self.observer_status_label = tk.Label(
+            bar, textvariable=self.observer_status_var, bg=colors.BACKGROUND, fg=colors.ACCENT,
+            font=("Segoe UI", 8, "bold"), anchor="w",
+        )
+        self.observer_status_label.pack(side="left", fill="x", expand=True)
+        attach_tooltip(
+            self.observer_status_label,
+            lambda: (
+                "Watching your WoW window periodically for zone and quest updates."
+                if self.engine.armed
+                else "Observer is paused. Click Start Observing to track your zone and nearby finds."
+            ),
+        )
+
+        self.options_button = ttk.Menubutton(
+            bar, text="Settings", image=settings_icon(self.root), style="Settings.TMenubutton",
+        )
+        self.options_button.pack(side="right", padx=(4, 0))
+        attach_tooltip(self.options_button, "Open Settings (WoW setup, voice, tooltips, Advanced mode)")
+        self.mask_button = ttk.Button(bar, text="Mask", style="Agent.TButton", command=self.show_privacy_masks)
+        attach_tooltip(self.mask_button, "Draw dark privacy masks over chat or whispers before saving frames")
+        self.observe_button = ttk.Button(
+            bar, text="Start Observing", style="Primary.TButton", command=self.toggle_observing,
+        )
+        self.observe_button.pack(side="right", padx=(4, 0))
+        attach_tooltip(
+            self.observe_button,
+            lambda: (
+                "Pause automatic visual tracking and nearby scouting"
+                if self.engine.armed
+                else "Start watching WoW periodically to surface nearby finds"
+            ),
+        )
+
+        # Dynamic mode-aware Settings menu (child submenus created once and reused across rebuilds)
+        self.options_menu = themed_menu(self.options_button)
+        self.options_button.configure(menu=self.options_menu)
+        self.preset_menu = themed_menu(self.options_menu)
+        for key, info in PRESETS.items():
+            self.preset_menu.add_radiobutton(
+                label=info["label"], variable=self.preset_var, value=key,
+                command=lambda k=key: self.set_preset(k),
+            )
+        self.edition_menu = themed_menu(self.options_menu)
+        for label, flavor in FLAVORS.items():
+            self.edition_menu.add_radiobutton(
+                label=label, variable=self.edition_var, value=label,
+                command=lambda f=flavor: self.set_edition(f),
+            )
+        self.waypoint_menu = themed_menu(self.options_menu)
+        for mode_key, mode_label in WAYPOINT_MODE_LABELS.items():
+            self.waypoint_menu.add_radiobutton(
+                label=mode_label, variable=self.waypoint_mode_var, value=mode_key,
+                command=lambda m=mode_key: self.set_waypoint_mode(m),
+            )
+        self._rebuild_options_menu(refresh=False)
+
+        # Active mode badges & notice strip
+        self.mode_bar = tk.Frame(surface, bg=colors.BACKGROUND, padx=8, pady=2)
+        self._mode_badges = []
+        self.notice = tk.StringVar(master=self.root, value="")
+        self._system_notice = ""
+        self._user_notice = ""
+        self.notice_label = tk.Label(
+            surface, textvariable=self.notice, bg=colors.BACKGROUND, fg=colors.MUTED,
+            anchor="w", justify="left", padx=8, pady=2, wraplength=420, font=("Segoe UI", 8),
+        )
+
+        self.body = tk.Frame(surface, bg=colors.PANEL)
+        self.body.pack(fill="both", expand=True)
+
+        # 1-line collapsible Context Ribbon (merged NarrativeState)
+        self.ribbon_frame = tk.Frame(
+            self.body, bg=colors.PANEL, padx=8, pady=4,
+            highlightthickness=1, highlightbackground=colors.EDGE,
+        )
+        self.ribbon_frame.pack(fill="x", padx=6, pady=(4, 2))
+        self.ribbon_var = tk.StringVar(master=self.root, value=engine.narrative.context_ribbon_text())
+        self.ribbon_label = tk.Label(
+            self.ribbon_frame, textvariable=self.ribbon_var, bg=colors.PANEL, fg=colors.TEXT,
+            font=("Segoe UI", 8), anchor="w", justify="left", wraplength=540, cursor="hand2",
+        )
+        self.ribbon_label.pack(fill="x")
+        self.ribbon_label.bind("<Button-1>", lambda _e: self.toggle_ribbon_detail())
+        attach_tooltip(self.ribbon_label, "Click to expand or hide live activity details")
+        self.ribbon_detail_var = tk.StringVar(master=self.root, value="")
+        self.ribbon_detail_label = tk.Label(
+            self.ribbon_frame, textvariable=self.ribbon_detail_var, bg=colors.PANEL, fg=colors.MUTED,
+            font=("Segoe UI", 8), anchor="w", justify="left", wraplength=540,
+        )
+
+        # Inline Smart Focus Coach strip (hidden when tooltips are off, in Advanced mode, or once done)
+        self._coach_step_id = None
+        self._coach_frame = tk.Frame(
+            self.body, bg=colors.TITLE, padx=8, pady=5,
+            highlightthickness=1, highlightbackground=colors.ACCENT,
+        )
+        self._coach_title_var = tk.StringVar(master=self.root, value="")
+        self._coach_title_label = tk.Label(
+            self._coach_frame, textvariable=self._coach_title_var, bg=colors.TITLE, fg=colors.ACCENT,
+            font=("Segoe UI", 8, "bold"), anchor="w", justify="left", wraplength=540,
+        )
+        self._coach_title_label.pack(fill="x")
+        self._coach_body_var = tk.StringVar(master=self.root, value="")
+        self._coach_body_label = tk.Label(
+            self._coach_frame, textvariable=self._coach_body_var, bg=colors.TITLE, fg=colors.TEXT,
+            font=("Segoe UI", 8), anchor="w", justify="left", wraplength=540,
+        )
+        self._coach_body_label.pack(fill="x", pady=(1, 4))
+        self._coach_btn_row = tk.Frame(self._coach_frame, bg=colors.TITLE)
+        self._coach_btn_row.pack(fill="x")
+        self._coach_action_btn = ttk.Button(
+            self._coach_btn_row, text="Continue", style="Primary.TButton", command=self._run_coach_action,
+        )
+        self._coach_action_btn.pack(side="left", padx=(0, 4))
+        self._coach_skip_btn = ttk.Button(
+            self._coach_btn_row, text="Skip", style="Agent.TButton", command=self._skip_coach_step,
+        )
+        self._coach_skip_btn.pack(side="left", padx=(0, 4))
+        attach_tooltip(self._coach_skip_btn, "Skip this Smart Focus step")
+        self._coach_hide_btn = ttk.Button(
+            self._coach_btn_row, text="Hide tips", style="Agent.TButton",
+            command=lambda: self.set_tooltips_enabled(False),
+        )
+        self._coach_hide_btn.pack(side="right")
+        attach_tooltip(self._coach_hide_btn, "Turn off hover tooltips and guided tips (re-enable in Settings)")
+
+        # Proactive Clarifying Question + collapsible, height-capped, scrollable Scout drawer
+        self.cards_frame = tk.Frame(self.body, bg=colors.PANEL, padx=6)
+        self.clarify_host = tk.Frame(self.cards_frame, bg=colors.PANEL)
+        self._scouts_section = tk.Frame(
+            self.cards_frame, bg=colors.PANEL, highlightthickness=1, highlightbackground=colors.EDGE,
+        )
+        self._cards_header = tk.Frame(self._scouts_section, bg=colors.PANEL, padx=6, pady=3)
+        self._cards_header.pack(fill="x")
+        self._cards_header_var = tk.StringVar(master=self.root, value="▾ Scouts (0)")
+        self._cards_header_label = tk.Label(
+            self._cards_header, textvariable=self._cards_header_var, bg=colors.PANEL, fg=colors.ACCENT,
+            font=("Segoe UI", 10, "bold"), anchor="w", cursor="hand2",
+        )
+        self._cards_header_label.pack(side="left", fill="x", expand=True)
+        self._cards_header_label.bind("<Button-1>", lambda _e: self.toggle_scouts_drawer())
+        self._cards_header.bind("<Button-1>", lambda _e: self.toggle_scouts_drawer())
+        attach_tooltip(self._cards_header_label, "Click to collapse or expand Scouts (closest finds highlight first)")
+        self._clear_unpinned_btn = ttk.Button(
+            self._cards_header, text="", image=pixel_icon(self.root, "trash"), style="Window.TButton",
+            command=self.clear_unpinned_discoveries,
+        )
+        self._clear_unpinned_btn._companion_icon_name = "trash"
+        attach_tooltip(self._clear_unpinned_btn, "Clear unpinned scouts (keeps ★ starred)")
+        self._copy_pinned_pins_btn = ttk.Button(
+            self._cards_header, text="", image=pixel_icon(self.root, "pin"), style="Window.TButton",
+            command=self.copy_pinned_waypoints,
+        )
+        self._copy_pinned_pins_btn._companion_icon_name = "pin"
+        attach_tooltip(self._copy_pinned_pins_btn, lambda: f"Copy starred {self._waypoint_slash()} map pins")
+        self._collapse_all_btn = ttk.Button(
+            self._cards_header, text="", image=pixel_icon(self.root, "collapse"), style="Window.TButton",
+            command=self.collapse_all_discoveries,
+        )
+        self._collapse_all_btn._companion_icon_name = "collapse"
+        attach_tooltip(self._collapse_all_btn, "Collapse all expanded scout cards")
+        self._cards_scroll_host = tk.Frame(self._scouts_section, bg=colors.PANEL, padx=4)
+        self._cards_scroll_host.pack(fill="x", pady=(0, 4))
+        self._cards_scrollbar = ttk.Scrollbar(self._cards_scroll_host, orient="vertical")
+        self._cards_canvas = tk.Canvas(
+            self._cards_scroll_host, bg=colors.PANEL, bd=0, highlightthickness=0, height=1,
+            yscrollcommand=self._cards_scrollbar.set,
+        )
+        self._cards_scrollbar.configure(command=self._cards_canvas.yview)
+        self._cards_canvas.pack(side="left", fill="both", expand=True)
+        self._cards_inner = tk.Frame(self._cards_canvas, bg=colors.PANEL)
+        self._cards_window_id = self._cards_canvas.create_window((0, 0), window=self._cards_inner, anchor="nw")
+        self._cards_canvas.bind("<Configure>", self._on_cards_canvas_configure, add="+")
+        self._cards_inner.bind("<Configure>", lambda _e: self._sync_cards_viewport_height(), add="+")
+        self._cards_canvas.bind("<MouseWheel>", self._on_cards_mousewheel, add="+")
+        self._cards_inner.bind("<MouseWheel>", self._on_cards_mousewheel, add="+")
+        self.body.bind("<Configure>", lambda _e: self._sync_cards_viewport_height(), add="+")
+
+        # Main Chat host
+        self.chat_host = tk.Frame(self.body, bg=colors.PANEL, padx=6, pady=2)
+        self.chat_host.pack(fill="both", expand=True)
+
+        # Inline Ctrl+F find bar (hidden by default)
+        self._find_bar = tk.Frame(self.chat_host, bg=colors.PANEL)
+        self.find_query = tk.StringVar(master=self.root)
+        self.find_entry = ttk.Entry(self._find_bar, textvariable=self.find_query, width=22)
+        self.find_entry.pack(side="left", fill="x", expand=True)
+        self.find_query.trace_add("write", lambda *_: self._update_find())
+        self.find_entry.bind("<Escape>", lambda _e: self.hide_find())
+        ttk.Button(self._find_bar, text="×", style="Window.TButton", command=self.hide_find).pack(side="right", padx=(4, 0))
+
+        # Status footer & composer packed side="bottom" first so Send is ALWAYS visible at minimum window size!
+        self.status = tk.StringVar(master=self.root, value=self._ready_status_text())
+        self.status_label = tk.Label(
+            self.chat_host, textvariable=self.status, bg=colors.PANEL, fg=colors.MUTED,
+            font=("Segoe UI", 8), anchor="w", justify="left", wraplength=540,
+        )
+        self.status_label.pack(side="bottom", fill="x", pady=(0, 2))
+
+        comp = self._composer = tk.Frame(self.chat_host, bg=colors.PANEL, pady=4)
+        comp.pack(side="bottom", fill="x")
+        self.editor = tk.Text(
+            comp, height=2, width=1, wrap="word", bd=0, highlightthickness=1,
+            highlightbackground=colors.EDGE, padx=6, pady=4,
+        )
+        self.editor.pack(side="left", fill="x", expand=True)
+        self.editor.bind("<Return>", self._on_enter)
+        self.editor.bind("<KeyRelease-Return>", self._on_release_enter)
+        self.editor.bind("<Shift-Return>", lambda _e: None)
+        self.editor.bind("<KeyRelease>", lambda _e: self._resize_editor())
+
+        btn_col = tk.Frame(comp, bg=colors.PANEL)
+        btn_col.pack(side="right", anchor="s", padx=(6, 0))
+        self.send_button = ttk.Button(btn_col, text="Send ↵", style="Primary.TButton", command=self.send_composer)
+        self.send_button.pack(side="top", fill="x")
+        attach_tooltip(self.send_button, "Send your question (Enter sends, Shift+Enter adds a new line)")
+        self.snap_button = ttk.Button(btn_col, text="Snap", style="Agent.TButton", command=self.snap_once)
+        attach_tooltip(self.snap_button, "Capture one fresh WoW screenshot right now")
+
+        self.busy_bar = BusyBar(self.chat_host, side="bottom", fill="x", pady=(2, 0))
+
+        # Quick reply actions bar (Copy / Save note / 1-click /cmd copy)
+        self.reply_bar = tk.Frame(self.chat_host, bg=colors.PANEL)
+        self.copy_reply_btn = ttk.Button(self.reply_bar, text="Copy reply", style="Agent.TButton", command=self.copy_last_reply)
+        self.copy_reply_btn.pack(side="left", padx=(0, 4))
+        attach_tooltip(self.copy_reply_btn, "Copy the latest companion reply to your clipboard")
+        self.save_note_btn = ttk.Button(self.reply_bar, text="Save note", style="Agent.TButton", command=self.save_last_reply_note)
+        self.save_note_btn.pack(side="left", padx=(0, 4))
+        attach_tooltip(self.save_note_btn, "Save the latest reply to your local session journal")
+
+        # Transcript Text widget (height=1, width=1 so it yields smoothly to bottom controls at min height)
+        tframe = self._transcript_frame = tk.Frame(self.chat_host, bg=colors.PANEL)
+        tframe.pack(fill="both", expand=True)
+        self.transcript = tk.Text(
+            tframe, height=1, width=1, wrap="word", state="disabled", bd=0, highlightthickness=1,
+            highlightbackground=colors.EDGE, padx=8, pady=6, exportselection=True, cursor="xterm",
+        )
+        self._wire_selectable_text(self.transcript)
+        tscroll = ttk.Scrollbar(tframe, command=self.transcript.yview)
+        self.transcript.configure(yscrollcommand=tscroll.set)
+        tscroll.pack(side="right", fill="y")
+        self.transcript.pack(side="left", fill="both", expand=True)
+
+        self.view = ActiveCompanionView(self)
+        self._apply_appearance()
+        self.body._companion_theme_refresh = self._refresh_theme
+        self._sync_mode_ui(rebuild_menu=False)
+        self._render_session_history()
+        self._render_discoveries()
+        self._render_coach()
+        self._sync_observer_chrome()
+
+        self.root.deiconify()
+        self.chrome.apply_native()
+        self.opacity = WindowOpacity(self.root, lambda: manager.display_settings)
+        self.refresh_menu()
+
+        if run_kickoff and not self.engine.meta.get("transcript"):
+            self.engine.run_kickoff()
+        self._schedule_tick()
+
+    @property
+    def minimum(self):
+        return ACTIVE_MINIMUM
+
+    @property
+    def hide_menu_index(self):
+        end = self.options_menu.index("end")
+        if end is not None:
+            for idx in range(end + 1):
+                if self.options_menu.type(idx) == "command":
+                    if str(self.options_menu.entrycget(idx, "label")).startswith("Hide helper"):
+                        return idx
+        raise self.tk.TclError("Hide helper menu item not found")
+
+    @property
+    def restart_menu_index(self):
+        return self.options_menu.index(RESTART_LABEL)
+
+    def _ready_status_text(self):
+        if self.engine.advanced_mode:
+            return "Ready · Claude Sonnet · Enter sends · Shift+Enter newline"
+        return "Ready · Ask anything (Enter sends, Shift+Enter new line)"
+
+    def _settings_catalog(self):
+        """Single-source Settings menu specification driving both Tk options_menu and voice gating."""
+        return [
+            # Section 1: Game & Setup
+            {"kind": "command", "label": "WoW setup & addon health…",
+             "command": lambda: self.manager.show_setup_health(self), "advanced_only": False},
+            {"kind": "cascade", "label": "Game edition", "menu": self.edition_menu, "advanced_only": False},
+            {"kind": "command", "label": "Refresh WoW snapshot now",
+             "command": self.refresh_snapshot_now, "advanced_only": False},
+            {"kind": "separator"},
+            # Section 2: Voice & Live Tools (kept reachable in Beginner Mode per Decision #4)
+            {"kind": "command", "label": "Live gear compare…  Ctrl+Alt+F9",
+             "command": lambda: self.view.show_live_gear(), "advanced_only": False},
+            {"kind": "command", "label": "Voice input…  Keypad -",
+             "command": lambda: self.manager.show_voice_input(self), "advanced_only": False},
+            {"kind": "command", "label": "Hands-free voice (Lugos Voice)…",
+             "command": lambda: self.manager.show_handsfree_voice(self), "advanced_only": False},
+            {"kind": "checkbutton", "label": "Allow post-fight combat log tool",
+             "variable": self.combat_log_var, "command": self.toggle_combat_log, "advanced_only": True,
+             "voice_aliases": ("combat log", "combat log tool", "post fight combat log", "allow combat log")},
+            {"kind": "separator"},
+            # Section 3: Scouting & Sessions
+            {"kind": "command", "label": "Start / Pause 30s observer",
+             "command": self.toggle_observing, "advanced_only": False},
+            {"kind": "cascade", "label": "Research mode", "menu": self.preset_menu, "advanced_only": True,
+             "voice_aliases": tuple(info["label"] for info in PRESETS.values()) + ("research mode", "research presets")},
+            {"kind": "command", "label": "Scout nearby now",
+             "command": self.scout_nearby_now, "advanced_only": True,
+             "voice_aliases": ("scout nearby", "scout nearby now")},
+            {"kind": "cascade", "label": "Map pins", "menu": self.waypoint_menu, "advanced_only": True,
+             "voice_aliases": tuple(WAYPOINT_MODE_LABELS.values()) + ("map pins", "tomtom", "wpin", "way")},
+            {"kind": "command", "label": "Privacy mask regions…",
+             "command": self.show_privacy_masks, "advanced_only": True,
+             "voice_aliases": ("privacy mask", "privacy masks", "privacy mask regions", "mask regions")},
+            {"kind": "command", "label": "Switch / resume session…",
+             "command": self.show_sessions, "advanced_only": True,
+             "voice_aliases": ("switch session", "resume session", "switch resume session", "sessions")},
+            {"kind": "command", "label": "New Play session",
+             "command": lambda: self.engine.start_new_session(kickoff=True), "advanced_only": True,
+             "voice_aliases": ("new play session", "new session")},
+            {"kind": "command", "label": "Session calibration review…",
+             "command": self.show_session_review, "advanced_only": True,
+             "voice_aliases": ("session calibration review", "calibration review", "session review")},
+            {"kind": "separator"},
+            # Section 4: Appearance & Guidance
+            {"kind": "checkbutton", "label": "Show tooltips & tips",
+             "variable": self.show_tooltips_var, "command": self.toggle_tooltips, "advanced_only": False},
+            {"kind": "command", "label": "Interface & transparency…",
+             "command": lambda: self.manager.show_interface(self), "advanced_only": False},
+            {"kind": "command", "label": "Chat appearance…",
+             "command": lambda: self.view.show_appearance(), "advanced_only": False},
+            {"kind": "checkbutton", "label": "Keep above other windows",
+             "variable": self.topmost, "command": self.set_topmost, "advanced_only": False},
+            {"kind": "separator"},
+            # Section 5: Mode & App
+            {"kind": "checkbutton", "label": "Advanced mode",
+             "variable": self.advanced_mode_var, "command": self.toggle_advanced_mode, "advanced_only": False},
+            {"kind": "command", "label": "Hide helper",
+             "command": self.manager.hide_all, "state": "disabled", "advanced_only": False},
+            {"kind": "command", "label": RESTART_LABEL,
+             "command": self.manager.restart, "state": "disabled", "advanced_only": False},
+            {"kind": "command", "label": "Quit companion (stops shortcut)",
+             "command": self.manager.close, "advanced_only": False},
+        ]
+
+    def advanced_only_voice_targets(self):
+        """Return (label, kind) rows for every Advanced-only menu entry, cascade leaf, and hidden button."""
+        rows = []
+        for entry in self._settings_catalog():
+            if not entry.get("advanced_only"):
+                continue
+            kind = entry["kind"]
+            rows.append((entry["label"], kind))
+            for alias in entry.get("voice_aliases") or ():
+                rows.append((alias, kind))
+        return rows
+
+    def advanced_only_button_targets(self):
+        """Return hidden toolbar/composer button labels that require Advanced mode."""
+        return [("Mask", "button"), ("Snap", "button")]
+
+    def _rebuild_options_menu(self, *, refresh=True):
+        adv = self.engine.advanced_mode
+        self.options_menu.delete(0, "end")
+        prev_sep = True
+        for entry in self._settings_catalog():
+            if entry["kind"] == "separator":
+                if not prev_sep:
+                    self.options_menu.add_separator()
+                    prev_sep = True
+                continue
+            if entry.get("advanced_only") and not adv:
+                continue
+            prev_sep = False
+            kind = entry["kind"]
+            if kind == "command":
+                kwargs = {"label": entry["label"], "command": entry["command"]}
+                if "state" in entry:
+                    kwargs["state"] = entry["state"]
+                self.options_menu.add_command(**kwargs)
+            elif kind == "cascade":
+                self.options_menu.add_cascade(label=entry["label"], menu=entry["menu"])
+            elif kind == "checkbutton":
+                self.options_menu.add_checkbutton(
+                    label=entry["label"], variable=entry["variable"], command=entry["command"],
+                )
+        if refresh:
+            self.refresh_menu()
+
+    def _sync_mode_ui(self, *, rebuild_menu=True):
+        adv = self.engine.advanced_mode
+        self.advanced_mode_var.set(adv)
+        self.show_tooltips_var.set(self.engine.show_tooltips)
+        set_tooltips_enabled(self.root, self.engine.show_tooltips)
+        if adv:
+            if not self.mask_button.winfo_manager():
+                self.mask_button.pack(side="right", padx=(4, 0), before=self.observe_button)
+            if not self.snap_button.winfo_manager():
+                self.snap_button.pack(side="top", fill="x", pady=(3, 0))
+        else:
+            if self.mask_button.winfo_manager():
+                self.mask_button.pack_forget()
+            if self.snap_button.winfo_manager():
+                self.snap_button.pack_forget()
+        if rebuild_menu:
+            self._rebuild_options_menu(refresh=True)
+        if not self._main_busy:
+            self.status.set(self._ready_status_text())
+        hf_dialog = getattr(self.manager, "_handsfree_dialog", None)
+        if hf_dialog is not None and not getattr(hf_dialog, "closed", True) and hasattr(hf_dialog, "refresh_help"):
+            hf_dialog.refresh_help()
+
+    def set_advanced_mode(self, enabled):
+        enabled = self.engine.set_advanced_mode(enabled)
+        self._sync_mode_ui(rebuild_menu=True)
+        self._sync_observer_chrome()
+        self._render_discoveries(preserve_scroll=True)
+        self._render_coach()
+        return enabled
+
+    def toggle_advanced_mode(self):
+        return self.set_advanced_mode(self.advanced_mode_var.get())
+
+    def set_tooltips_enabled(self, enabled):
+        enabled = self.engine.set_show_tooltips(enabled)
+        self.show_tooltips_var.set(enabled)
+        set_tooltips_enabled(self.root, enabled)
+        self._render_coach()
+        return enabled
+
+    def toggle_tooltips(self):
+        return self.set_tooltips_enabled(self.show_tooltips_var.get())
+
+    def set_observing(self, armed):
+        self.engine.set_armed(armed)
+        if self.engine.armed:
+            self._last_visual_tick_at = 0.0  # Run first observation soon after arming!
+        self._sync_observer_chrome()
+        self._render_coach()
+        return self.engine.armed
+
+    # -- Inline Smart Focus Coach (4 auto-completing Beginner milestones) --------------------------
+
+    def _current_coach_step(self):
+        if self.engine.advanced_mode or not self.engine.show_tooltips:
+            return None
+        done = set(self.engine.config.get("coach_completed") or ())
+        snap_ok = bool(self.engine.narrative.data["snapshot"].get("available"))
+        if "connect_wow" not in done and not snap_ok:
+            return {
+                "id": "connect_wow",
+                "title": "Smart Focus · Step 1 of 4: Connect WoW",
+                "body": (
+                    "Open WoW Setup to install the read-only WoW Companion addon (or run /reload in WoW) "
+                    "so live zone, quests, and map coordinates appear automatically."
+                ),
+                "action_label": "Open WoW setup",
+            }
+        if "start_observing" not in done and not self.engine.armed:
+            return {
+                "id": "start_observing",
+                "title": "Smart Focus · Step 2 of 4: Start Observing",
+                "body": (
+                    "Click Start Observing to watch your game periodically and surface nearby rares, "
+                    "class loot, and prep tips while you play."
+                ),
+                "action_label": "Start Observing",
+            }
+        has_user_msg = any(
+            entry.get("role") == "user" for entry in (self.engine.meta.get("transcript") or ())
+        )
+        if "ask_first_question" not in done and not has_user_msg:
+            return {
+                "id": "ask_first_question",
+                "title": "Smart Focus · Step 3 of 4: Ask Anything",
+                "body": (
+                    "Ask a question below — your detected level, zone, and active quests are included automatically."
+                ),
+                "action_label": "Fill sample question",
+            }
+        has_scouts = bool(self.engine.discoveries and self.engine.discoveries.active())
+        if "use_smart_focus" not in done and has_scouts:
+            return {
+                "id": "use_smart_focus",
+                "title": "Smart Focus · Step 4 of 4: Use Nearby Scouts",
+                "body": (
+                    "Closest finds highlight at the top with +/- x, y deltas (+x East, +y South). "
+                    "Click a card to expand, ★ to star, or the pin icon to copy /wpin."
+                ),
+                "action_label": "Expand top card",
+            }
+        return None
+
+    def coach_tip_text(self):
+        if not self.engine.show_tooltips:
+            return "Tooltips and guided tips are currently off. Say 'turn on tooltips' or enable them in Settings."
+        if self.engine.advanced_mode:
+            return "Smart Focus onboarding tips are shown in Beginner mode. Say 'switch to beginner mode' to view them."
+        step = self._current_coach_step()
+        if step is None:
+            return "All Smart Focus onboarding steps are complete."
+        return f"{step['title']}. {step['body']}"
+
+    def _render_coach(self):
+        if self.closed or not self.root.winfo_exists():
+            return
+        step = self._current_coach_step()
+        if step is None:
+            self._coach_step_id = None
+            if self._coach_frame.winfo_manager():
+                self._coach_frame.pack_forget()
+                self._sync_cards_viewport_height()
+            return
+        self._coach_step_id = step["id"]
+        self._coach_title_var.set(step["title"])
+        self._coach_body_var.set(step["body"])
+        self._coach_action_btn.configure(text=step["action_label"])
+        colors = palette(self.root)
+        self._coach_frame.configure(bg=colors.TITLE, highlightbackground=colors.ACCENT)
+        self._coach_title_label.configure(bg=colors.TITLE, fg=colors.ACCENT)
+        self._coach_body_label.configure(bg=colors.TITLE, fg=colors.TEXT)
+        self._coach_btn_row.configure(bg=colors.TITLE)
+        if not self._coach_frame.winfo_manager():
+            target = self.cards_frame if self.cards_frame.winfo_manager() else self.chat_host
+            self._coach_frame.pack(fill="x", padx=6, pady=(2, 2), before=target)
+            self._sync_cards_viewport_height()
+
+    def _run_coach_action(self):
+        step_id = self._coach_step_id
+        if step_id == "connect_wow":
+            self.manager.show_setup_health(self)
+        elif step_id == "start_observing":
+            self.set_observing(True)
+        elif step_id == "ask_first_question":
+            if not self.editor.get("1.0", "end-1c").strip():
+                self.editor.insert("1.0", "What should I watch out for in my current zone?")
+                self._resize_editor()
+            self.status.set("Sample question drafted — edit or press Send when ready.")
+        elif step_id == "use_smart_focus":
+            ordered = self._ordered_discoveries()
+            if ordered:
+                top_id = ordered[0]["id"]
+                self._expanded_discoveries.add(top_id)
+                self.engine.mark_coach_milestone("use_smart_focus")
+                self._render_discoveries(preserve_scroll=True, anchor_card_id=top_id)
+                self._render_coach()
+
+    def _skip_coach_step(self):
+        if self._coach_step_id:
+            self.engine.mark_coach_milestone(self._coach_step_id)
+            self._render_coach()
+
+    def _card_fonts(self):
+        app = resolved_appearance(self.view.appearance, self.root)
+        family = app["font_family"]
+        size = app["font_size"]
+        return {
+            "family": family,
+            "size": size,
+            "header": (family, max(8, size - 1), "bold"),
+            "title": (family, size, "bold"),
+            "body": (family, size),
+        }
+
+    def _apply_appearance(self):
+        style_text(self.transcript, self.view.appearance)
+        style_text(self.editor, self.view.appearance, composer=True)
+        colors = palette(self.root)
+        fonts = self._card_fonts()
+        family, size = fonts["family"], fonts["size"]
+        self.transcript.tag_configure("kickoff", foreground=colors.ACCENT, font=(family, max(8, size - 1), "italic"))
+        self.transcript.tag_configure("system", foreground=colors.MUTED, font=(family, max(8, size - 2)))
+        self.transcript.tag_configure("companion_note", foreground=colors.ACCENT, font=(family, max(8, size - 1)))
+        self._cards_header_label.configure(font=fonts["header"])
+
+    def _refresh_theme(self):
+        if self.closed or not self.root.winfo_exists():
+            return
+        colors = palette(self.root)
+        self.ribbon_frame.configure(highlightbackground=colors.EDGE)
+        self._coach_frame.configure(bg=colors.TITLE, highlightbackground=colors.ACCENT)
+        self._coach_title_label.configure(bg=colors.TITLE, fg=colors.ACCENT)
+        self._coach_body_label.configure(bg=colors.TITLE, fg=colors.TEXT)
+        self._coach_btn_row.configure(bg=colors.TITLE)
+        self._scouts_section.configure(bg=colors.PANEL, highlightbackground=colors.EDGE)
+        self._cards_header.configure(bg=colors.PANEL)
+        self._cards_header_label.configure(bg=colors.PANEL, fg=colors.ACCENT)
+        for btn in (self._clear_unpinned_btn, self._copy_pinned_pins_btn, self._collapse_all_btn):
+            if hasattr(btn, "_companion_icon_name"):
+                btn.configure(image=pixel_icon(self.root, btn._companion_icon_name))
+        self._cards_scroll_host.configure(bg=colors.PANEL)
+        self._cards_canvas.configure(bg=colors.PANEL)
+        self._cards_inner.configure(bg=colors.PANEL)
+        self.clarify_host.configure(bg=colors.PANEL)
+        self.transcript.configure(highlightbackground=colors.EDGE)
+        self.editor.configure(highlightbackground=colors.EDGE)
+        self._apply_appearance()
+        self._render_discoveries()
+        self._render_coach()
+        if self._clarify_question:
+            self._show_clarifying_card(self._clarify_question)
+
+    def refresh_menu(self):
+        self.options_menu.entryconfigure(
+            self.hide_menu_index,
+            state="normal" if self.manager.can_reopen else "disabled",
+            label=(f"Hide helper ({self.manager.access.shortcut} reopens)"
+                   if self.manager.can_reopen else "Hide helper (shortcut unavailable)"),
+        )
+        self.options_menu.entryconfigure(
+            self.restart_menu_index,
+            state="normal" if self.manager.can_restart else "disabled",
+        )
+
+    def refresh_mode_badges(self):
+        from tkinter import ttk
+        if self.closed:
+            return
+        for b in self._mode_badges:
+            b.destroy()
+        self._mode_badges = []
+        items = []
+        if self.manager.handsfree.connected and self.manager.handsfree.window is self:
+            items.append(("● Hands-free", lambda: self.manager.show_handsfree_voice(self)))
+        voice = self.manager._voice_dialog
+        if voice is not None and voice.window is self and voice.dictation is not None:
+            items.append(("● Mic (Keypad -)", lambda: self.manager.show_voice_input(self)))
+        gear = getattr(self.view, "_gear_dialog", None)
+        if gear is not None and not gear.closed and gear.key is not None and gear.key.available:
+            items.append(("● Live gear (Ctrl+Alt+F9)", self.view.show_live_gear))
+        for label, cmd in items:
+            btn = ttk.Button(self.mode_bar, text=label, style="Agent.TButton", command=cmd)
+            btn.pack(side="left", padx=(0, 4))
+            self._mode_badges.append(btn)
+        if items:
+            if not self.mode_bar.winfo_manager():
+                self.mode_bar.pack(before=self.body, fill="x")
+        elif self.mode_bar.winfo_manager():
+            self.mode_bar.pack_forget()
+
+    def set_notice(self, message, *, system=False):
+        if system:
+            self._system_notice = message or ""
+        else:
+            self._user_notice = message or ""
+        shown = self._system_notice or self._user_notice
+        self.notice.set(shown)
+        if shown:
+            self.notice_label.pack(side="bottom", fill="x", before=self.body)
+        elif self.notice_label.winfo_manager():
+            self.notice_label.pack_forget()
+
+    def _sync_observer_chrome(self):
+        adv = self.engine.advanced_mode
+        preset = self.engine.preset()
+        scouts = self.engine.active_subagents
+        scout_txt = f" · {scouts} scout{'s' if scouts != 1 else ''}" if scouts else ""
+        if self.engine.armed:
+            if self.engine.wow_status == "waiting_for_wow":
+                pill = (
+                    f"◌ WoW waiting ({preset['capture_interval_sec']}s){scout_txt}"
+                    if adv else f"◌ Waiting for WoW…{scout_txt}"
+                )
+            else:
+                pill = (
+                    f"● Observing ({preset['capture_interval_sec']}s){scout_txt}"
+                    if adv else f"● Watching WoW{scout_txt}"
+                )
+            self.observe_button.configure(text="⏸ Pause")
+        else:
+            pill = f"⏸ Paused · {preset['label']}{scout_txt}" if adv else f"⏸ Paused · Ready to watch{scout_txt}"
+            self.observe_button.configure(text="Start Observing")
+        self.observer_status_var.set(pill)
+        masks = len(self.engine.config.get("privacy_masks", []))
+        self.mask_button.configure(text=f"Mask ({masks})" if masks else "Mask")
+        self.advanced_mode_var.set(adv)
+        self.show_tooltips_var.set(self.engine.show_tooltips)
+        self.preset_var.set(self.engine.config["preset"])
+        self.edition_var.set(wtf.edition_label(self.engine.narrative.data["edition"]))
+        self.waypoint_mode_var.set(self.engine.config.get("waypoint_mode", "wpin"))
+        self.ribbon_var.set(self.engine.narrative.context_ribbon_text())
+        act = self.engine.narrative.data["activity"]
+        subzone = (self.engine.narrative.data["character"].get("subzone") or "").strip()
+        zone = (self.engine.narrative.data["character"].get("zone") or "").strip()
+        sub_txt = f"Subzone: {subzone} · " if subzone and subzone.casefold() != zone.casefold() else ""
+        if adv:
+            self.ribbon_detail_var.set(
+                f"{sub_txt}Activity ({act.get('confidence', 'low')}): {act.get('summary', '')} · "
+                f"Model: {self.engine.config['provider'].title()} {self.engine.config['model']} · "
+                f"Frames saved: {self.engine.meta.get('frame_count', 0)}"
+            )
+        else:
+            self.ribbon_detail_var.set(f"{sub_txt}Activity: {act.get('summary', '')}")
+
+    def toggle_ribbon_detail(self):
+        self._ribbon_expanded = not self._ribbon_expanded
+        if self._ribbon_expanded:
+            self.ribbon_detail_label.pack(fill="x", pady=(2, 0))
+        else:
+            self.ribbon_detail_label.pack_forget()
+
+    def toggle_observing(self):
+        self.set_observing(not self.engine.armed)
+
+    def set_preset(self, key):
+        self.engine.set_preset(key)
+        self._sync_observer_chrome()
+
+    def set_edition(self, flavor):
+        self.engine.set_edition(flavor)
+        self.view.profile["flavor"] = flavor
+        self._sync_observer_chrome()
+        self._render_coach()
+
+    def set_waypoint_mode(self, mode):
+        self.engine.set_waypoint_mode(mode)
+        self.waypoint_mode_var.set(mode)
+        self._render_discoveries(preserve_scroll=True)
+        self.status.set(f"Map pins set to {WAYPOINT_MODE_LABELS.get(mode, mode)}.")
+
+    def toggle_combat_log(self):
+        self.engine.config["combat_log_enabled"] = self.combat_log_var.get()
+        self.engine._save_config()
+
+    def set_topmost(self):
+        self.root.update_idletasks()
+        val = self.topmost.get()
+        self.root.attributes("-topmost", val)
+        self.engine.config["topmost"] = val
+        self.engine._save_config()
+
+    def refresh_snapshot_now(self):
+        ok, _ = self.engine.refresh_snapshot(trigger_scout=True)
+        self.status.set("Refreshed local WoW snapshot." if ok else "No WoW snapshot found yet — /reload in game first.")
+        self._sync_observer_chrome()
+
+    def scout_nearby_now(self):
+        count = self.engine.poll_nearby(reason="manual", force=True)
+        self.status.set(
+            f"Dispatched {count} nearby scout(s) for {self.engine.narrative.data['character'].get('zone') or 'your zone'}."
+            if count else "No nearby scouts dispatched (set a zone via snapshot/vision or check preset/fuse)."
+        )
+        self._sync_observer_chrome()
+
+    def snap_once(self):
+        self.engine.trigger_visual_tick(force=True)
+        self.status.set("Capturing and analyzing one WoW frame locally…")
+
+    def show_privacy_masks(self):
+        if self._mask_dialog is not None and not self._mask_dialog.closed:
+            self._mask_dialog.root.lift()
+            return
+        self._mask_dialog = PrivacyMaskDialog(self)
+
+    def show_sessions(self):
+        if self._sessions_dialog is not None and not self._sessions_dialog.closed:
+            self._sessions_dialog.reload()
+            self._sessions_dialog.root.lift()
+            return
+        self._sessions_dialog = SessionSwitchDialog(self)
+
+    def show_session_review(self):
+        if self._review_dialog is not None and not self._review_dialog.closed:
+            self._review_dialog.root.lift()
+            return
+        self._review_dialog = SessionReviewDialog(self)
+
+    # -- Transcript & Discovery cards rendering ---------------------------------------------------
+
+    def _open_link(self, url):
+        safe = valid_http_url(url)
+        if safe:
+            try:
+                webbrowser.open(safe)
+            except (OSError, webbrowser.Error):
+                pass
+
+    def _copy_text(self, text):
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.status.set("Copied to clipboard.")
+        except Exception:
+            pass
+
+    def _append_chat_line(self, role, text):
+        self.transcript.configure(state="normal")
+        if role in ("user", "assistant"):
+            append_turn(
+                self.transcript, text, role,
+                on_link=self._open_link,
+                on_copy=self._copy_text if role == "assistant" else None,
+            )
+            if role == "assistant":
+                self._reply_messages.append(text)
+                self.view.history_cache[self.view.selection_key] = [
+                    Message(str(i), "assistant", m, 0.0) for i, m in enumerate(self._reply_messages)
+                ]
+                self._refresh_reply_bar(text)
+        else:
+            labels = {
+                "kickoff": "KICKOFF",
+                "companion_note": "COMPANION NOTE",
+                "question": "QUICK CHECK",
+                "system": "SESSION",
+            }
+            tag = role if role in ("kickoff", "system", "companion_note") else "kickoff"
+            if self.transcript.index("end-1c") != "1.0":
+                self.transcript.insert("end", "\n")
+            self.transcript.insert("end", f"[{labels.get(role, role.upper())}]\n{text}\n", tag)
+        self.transcript.configure(state="disabled")
+        self.transcript.see("end")
+
+    def _render_session_history(self):
+        self.transcript.configure(state="normal")
+        self.transcript.delete("1.0", "end")
+        self.transcript._md_links = {}
+        self.transcript.configure(state="disabled")
+        self._reply_messages.clear()
+        for entry in self.engine.meta.get("transcript", []):
+            self._append_chat_line(entry.get("role", "system"), entry.get("text", ""))
+        self.caption = f"WoW Companion · {self.engine.meta['name']}"
+        self.root.title(self.caption)
+        self.chrome.caption.set(self.caption)
+        self.id = self.engine.meta["id"]
+        self.view.journal_id = self.id
+
+    def _refresh_reply_bar(self, reply_text):
+        from tkinter import ttk
+        for btn in self._cmd_buttons:
+            btn.destroy()
+        self._cmd_buttons = []
+        for cmd in extract_commands(reply_text)[:2]:
+            label = cmd.splitlines()[0][:24]
+            btn = ttk.Button(
+                self.reply_bar, text=f"Copy: {label}", style="Agent.TButton",
+                command=lambda c=cmd: self._copy_text(c),
+            )
+            btn.pack(side="left", padx=(0, 4))
+            self._cmd_buttons.append(btn)
+        if not self.reply_bar.winfo_manager():
+            self.reply_bar.pack(side="bottom", before=self._transcript_frame, fill="x", pady=(2, 0))
+
+    def copy_last_reply(self):
+        if self._reply_messages:
+            self._copy_text(self._reply_messages[-1])
+
+    def save_last_reply_note(self):
+        if not self._reply_messages:
+            return
+        try:
+            JournalService(self.engine.journal_storage).add(
+                self.view.journal_id, self.engine.meta["name"][:80],
+                self._reply_messages[-1][:8000], str(uuid.uuid4()),
+            )
+            self.engine.store.append_trace(self.engine.meta["id"], "saved_note")
+            self.status.set("Saved reply to local session journal.")
+        except ChatError as error:
+            self.status.set(str(error))
+
+    def _proximity_key(self):
+        char = self.engine.narrative.data["character"]
+        c = char.get("coords")
+        xy = (c.get("x"), c.get("y")) if isinstance(c, dict) and c.get("x") is not None else None
+        return (char.get("zone"), xy)
+
+    def _ordered_discoveries(self):
+        active = self.engine.discoveries.active() if self.engine.discoveries else []
+        char = self.engine.narrative.data["character"]
+        cur_zone, cur_coords = char.get("zone"), char.get("coords")
+        prox_map = {item["id"]: discovery_proximity(item, cur_zone, cur_coords) for item in active}
+        self._discovery_proximity = prox_map
+        self._last_proximity_key = self._proximity_key()
+
+        pinned = [item for item in active if item.get("pinned")]
+        unpinned = [item for item in active if not item.get("pinned")]
+
+        pinned_nearby = [item for item in pinned if (prox_map.get(item["id"]) or {}).get("nearby")]
+        pinned_nearby.sort(key=lambda item: (prox_map[item["id"]]["distance"], -float(item.get("created_at") or 0.0)))
+        pinned_far = [item for item in pinned if not (prox_map.get(item["id"]) or {}).get("nearby")]
+        pinned_far.sort(key=lambda item: float(item.get("pinned_at") or item.get("created_at") or 0.0), reverse=True)
+
+        # Uncapped simultaneous Smart Focus highlights: closer coordinate distance always wins priority.
+        nearby = [item for item in unpinned if (prox_map.get(item["id"]) or {}).get("nearby")]
+        nearby.sort(key=lambda item: (prox_map[item["id"]]["distance"], -float(item.get("created_at") or 0.0)))
+
+        far = [item for item in unpinned if not (prox_map.get(item["id"]) or {}).get("nearby")]
+        far_same_coords = [item for item in far if prox_map.get(item["id"]) is not None]
+        far_same_coords.sort(key=lambda item: (prox_map[item["id"]]["distance"], -float(item.get("created_at") or 0.0)))
+        far_same_nocoords = [
+            item for item in reversed(far)
+            if prox_map.get(item["id"]) is None and _zone_matches(item.get("zone"), cur_zone)
+        ]
+        far_other = [
+            item for item in reversed(far)
+            if prox_map.get(item["id"]) is None and not _zone_matches(item.get("zone"), cur_zone)
+        ]
+        return pinned_nearby + pinned_far + nearby + far_same_coords + far_same_nocoords + far_other
+
+    def _visible_discoveries(self, ordered=None):
+        """Return (visible_items, hidden_count).
+
+        In Beginner Mode, applies a non-destructive 10-card soft cap while ALWAYS
+        preserving starred (★), Smart Focus (NEARBY), and currently expanded cards.
+        """
+        items = self._ordered_discoveries() if ordered is None else ordered
+        if self.engine.advanced_mode:
+            return items, 0
+        protected = {
+            item["id"]
+            for item in items
+            if item.get("pinned")
+            or (self._discovery_proximity.get(item["id"]) or {}).get("nearby")
+            or item["id"] in self._expanded_discoveries
+        }
+        chosen = set(protected)
+        if len(chosen) < BEGINNER_SCOUT_SOFT_CAP:
+            for item in items:
+                if item["id"] not in chosen:
+                    chosen.add(item["id"])
+                    if len(chosen) >= BEGINNER_SCOUT_SOFT_CAP:
+                        break
+        visible = [item for item in items if item["id"] in chosen]
+        return visible, max(0, len(items) - len(visible))
+
+    def _max_cards_viewport_height(self):
+        body_h = self.body.winfo_height()
+        if body_h <= 1:
+            body_h = max(320, self.bounds.get("height", ACTIVE_DEFAULT_BOUNDS["height"]) - 90)
+        return max(96, min(260, int(body_h * 0.34)))
+
+    def _wire_selectable_text(self, widget):
+        """Allow mouse drag-selection, Ctrl+C copy, and right-click Copy on read-only Text widgets."""
+        def copy_selection(_event=None):
+            try:
+                selected = widget.get("sel.first", "sel.last")
+            except Exception:
+                return None
+            if selected:
+                self._copy_text(selected)
+                return "break"
+            return None
+
+        def show_context_menu(event):
+            popup = themed_menu(widget)
+            try:
+                selected = widget.get("sel.first", "sel.last")
+            except Exception:
+                selected = ""
+            popup.add_command(
+                label="Copy",
+                state="normal" if selected else "disabled",
+                command=lambda s=selected: self._copy_text(s) if s else None,
+            )
+            full_text = widget.get("1.0", "end-1c").strip()
+            popup.add_command(
+                label="Copy all",
+                state="normal" if full_text else "disabled",
+                command=lambda t=full_text: self._copy_text(t) if t else None,
+            )
+            try:
+                popup.tk_popup(event.x_root, event.y_root)
+            finally:
+                try:
+                    popup.grab_release()
+                except Exception:
+                    pass
+            return "break"
+
+        widget.bind("<Button-1>", lambda _e: widget.focus_set(), add="+")
+        widget.bind("<Control-c>", copy_selection, add="+")
+        widget.bind("<Control-C>", copy_selection, add="+")
+        widget.bind("<Button-3>", show_context_menu, add="+")
+
+    def _fit_text_height(self, widget):
+        if self.closed or not widget.winfo_exists():
+            return
+        try:
+            res = widget.count("1.0", "end", "displaylines")
+            lines = int(res[0]) if isinstance(res, (tuple, list)) and res else int(res or 1)
+        except Exception:
+            lines = max(1, widget.get("1.0", "end-1c").count("\n") + 1)
+        lines = max(1, min(lines, 18))
+        if int(widget.cget("height")) != lines:
+            widget.configure(height=lines)
+
+    def _make_selectable_text(self, parent, text, *, font, fg, bg, scroll_cards=False):
+        colors = palette(self.root)
+        box = self.tk.Text(
+            parent, height=1, width=1, wrap="word", bd=0, highlightthickness=0, relief="flat",
+            bg=bg, fg=fg, font=font, padx=0, pady=0, cursor="xterm", exportselection=True,
+            selectbackground=colors.SELECT, selectforeground=colors.TEXT,
+            inactiveselectbackground=colors.SELECT,
+        )
+        box.insert("1.0", text)
+        box.configure(state="disabled")
+        self._wire_selectable_text(box)
+        if scroll_cards:
+            self._bind_cards_wheel(box)
+        box.bind("<Configure>", lambda _e, w=box: (self._fit_text_height(w), self._sync_cards_viewport_height() if scroll_cards else None), add="+")
+        return box
+
+    def _on_cards_canvas_configure(self, event):
+        if self.closed:
+            return
+        width = max(1, event.width)
+        self._cards_canvas.itemconfigure(self._cards_window_id, width=width)
+        title_wrap = max(140, width - 110)
+        for box in self._discovery_body_labels:
+            if box.winfo_exists():
+                self._fit_text_height(box)
+        for lbl in self._discovery_expanded_title_labels:
+            if lbl.winfo_exists():
+                lbl.configure(wraplength=title_wrap)
+        self._sync_cards_viewport_height()
+
+    def _on_cards_mousewheel(self, event):
+        if self.closed or self._scouts_collapsed or not self._discovery_widgets:
+            return
+        if self._cards_inner.winfo_reqheight() <= self._max_cards_viewport_height():
+            return
+        delta = -1 if event.delta > 0 else 1
+        self._cards_canvas.yview_scroll(delta, "units")
+        return "break"
+
+    def _bind_cards_wheel(self, widget):
+        widget.bind("<MouseWheel>", self._on_cards_mousewheel, add="+")
+
+    def _sync_cards_viewport_height(self):
+        if self.closed or not self._cards_canvas.winfo_exists():
+            return
+        if self._scouts_collapsed or not self._discovery_widgets:
+            return
+        content_h = max(1, self._cards_inner.winfo_reqheight())
+        max_h = self._max_cards_viewport_height()
+        target_h = min(content_h, max_h)
+        if int(self._cards_canvas.cget("height")) != target_h:
+            self._cards_canvas.configure(height=target_h)
+        scroll_w = max(1, self._cards_canvas.winfo_width(), self._cards_inner.winfo_reqwidth())
+        self._cards_canvas.configure(scrollregion=(0, 0, scroll_w, content_h))
+        if content_h > max_h:
+            if not self._cards_scrollbar.winfo_manager():
+                self._cards_scrollbar.pack(side="right", fill="y", before=self._cards_canvas)
+        elif self._cards_scrollbar.winfo_manager():
+            self._cards_scrollbar.pack_forget()
+
+    def toggle_scouts_drawer(self):
+        self._scouts_collapsed = not self._scouts_collapsed
+        self._update_scouts_header()
+        if self._scouts_collapsed:
+            if self._cards_scroll_host.winfo_manager():
+                self._cards_scroll_host.pack_forget()
+        else:
+            if not self._cards_scroll_host.winfo_manager():
+                self._cards_scroll_host.pack(fill="x", pady=(0, 4))
+            self._cards_inner.update_idletasks()
+            self._sync_cards_viewport_height()
+
+    def toggle_discovery_card(self, discovery_id):
+        if discovery_id in self._expanded_discoveries:
+            self._expanded_discoveries.discard(discovery_id)
+        else:
+            self._expanded_discoveries.add(discovery_id)
+            self.engine.mark_coach_milestone("use_smart_focus")
+            self._render_coach()
+        self._render_discoveries(preserve_scroll=True, anchor_card_id=discovery_id)
+
+    def collapse_all_discoveries(self):
+        if not self._expanded_discoveries:
+            return
+        self._expanded_discoveries.clear()
+        self._render_discoveries(preserve_scroll=True)
+
+    def toggle_discovery_pin(self, discovery_id):
+        self.engine.engage_discovery(discovery_id, "toggle_pin")
+
+    def clear_unpinned_discoveries(self, *, confirm_fn=None):
+        items = self._ordered_discoveries()
+        _, hidden_count = self._visible_discoveries(items)
+        unpinned_count = sum(1 for item in items if not item.get("pinned"))
+        if unpinned_count <= 0:
+            self.status.set("All scout cards are starred — unstar a card to clear it.")
+            return 0
+        pinned_count = len(items) - unpinned_count
+        hidden_note = (
+            f" (includes {hidden_count} hidden older find{'s' if hidden_count != 1 else ''})"
+            if hidden_count else ""
+        )
+        keep_note = (
+            f"{pinned_count} pinned (★) card{'s' if pinned_count != 1 else ''} will stay.\n"
+            if pinned_count else ""
+        )
+        prompt = (
+            f"Clear {unpinned_count} unpinned scout card{'s' if unpinned_count != 1 else ''}{hidden_note}?\n\n"
+            f"{keep_note}Cleared finds are marked dismissed so they won't return."
+        )
+
+        def execute_clear():
+            cleared = self.engine.clear_unpinned_discoveries()
+            self._render_discoveries(preserve_scroll=False)
+            self.status.set(
+                f"Cleared {cleared} unpinned scout card{'s' if cleared != 1 else ''}"
+                + (f" ({pinned_count} pinned kept)." if pinned_count else ".")
+            )
+            return cleared
+
+        if confirm_fn is not None:
+            if not confirm_fn("Clear unpinned scouts", prompt):
+                return 0
+            return execute_clear()
+
+        if self._confirm_dialog is not None and not self._confirm_dialog.closed:
+            self._confirm_dialog.close()
+        self._confirm_dialog = ThemedConfirmDialog(
+            self,
+            "Clear unpinned scouts",
+            prompt,
+            confirm_label="Clear unpinned",
+            on_confirm=execute_clear,
+        )
+        return 0
+
+    def _waypoint_slash(self):
+        return "/way" if self.engine.config.get("waypoint_mode") == "tomtom" else "/wpin"
+
+    def copy_discovery_waypoint(self, item):
+        mode = self.engine.config.get("waypoint_mode", "wpin")
+        cur_zone = self.engine.narrative.data["character"].get("zone")
+        cmd = format_waypoint_command(item, mode=mode, current_zone=cur_zone)
+        if not cmd:
+            self.status.set("This scout card has no verified map coordinates.")
+            return None
+        self.engine.engage_discovery(item["id"], "copied_pin")
+        self._copy_text(cmd)
+        self.status.set(f"Copied {self._waypoint_slash()} — paste into WoW chat to pin on map.")
+        return cmd
+
+    def copy_pinned_waypoints(self):
+        mode = self.engine.config.get("waypoint_mode", "wpin")
+        cur_zone = self.engine.narrative.data["character"].get("zone")
+        pinned_mappable = [
+            item for item in self._ordered_discoveries()
+            if item.get("pinned") and item.get("coords")
+        ]
+        cmd = format_waypoint_command(pinned_mappable, mode=mode, current_zone=cur_zone)
+        if not cmd:
+            self.status.set("No pinned scout cards have verified map coordinates yet.")
+            return None
+        for item in pinned_mappable:
+            self.engine.engage_discovery(item["id"], "copied_pin")
+        self._copy_text(cmd)
+        n = len(pinned_mappable)
+        self.status.set(f"Copied {n} pinned {self._waypoint_slash()} marker{'s' if n != 1 else ''} — paste into WoW chat.")
+        return cmd
+
+    def _update_scouts_header(self, ordered=None, *, visible_count=None, hidden_count=0):
+        items = self._ordered_discoveries() if ordered is None else ordered
+        total = len(items)
+        shown = total if visible_count is None else visible_count
+        pinned = sum(1 for item in items if item.get("pinned"))
+        nearby = sum(1 for item in items if (self._discovery_proximity.get(item["id"]) or {}).get("nearby"))
+        pinned_mappable = sum(1 for item in items if item.get("pinned") and item.get("coords"))
+        unpinned = total - pinned
+        arrow = "▸" if self._scouts_collapsed else "▾"
+        bits = [f"{shown} of {total}" if hidden_count > 0 else str(total)]
+        if nearby:
+            bits.append(f"{nearby} nearby")
+        if pinned:
+            bits.append(f"{pinned} pinned")
+        self._cards_header_var.set(f"{arrow} Scouts ({' · '.join(bits)})")
+        if unpinned > 0:
+            if not self._clear_unpinned_btn.winfo_manager():
+                self._clear_unpinned_btn.pack(side="right")
+        elif self._clear_unpinned_btn.winfo_manager():
+            self._clear_unpinned_btn.pack_forget()
+        if pinned_mappable > 0:
+            if not self._copy_pinned_pins_btn.winfo_manager():
+                self._copy_pinned_pins_btn.pack(side="right", padx=(0, 3))
+        elif self._copy_pinned_pins_btn.winfo_manager():
+            self._copy_pinned_pins_btn.pack_forget()
+        if self._expanded_discoveries and not self._scouts_collapsed and total:
+            if not self._collapse_all_btn.winfo_manager():
+                self._collapse_all_btn.pack(side="right", padx=(0, 3))
+        elif self._collapse_all_btn.winfo_manager():
+            self._collapse_all_btn.pack_forget()
+
+    def _capture_cards_scroll_anchor(self, ordered, *, anchor_card_id=None):
+        if self._scouts_collapsed or not self._discovery_widget_map:
+            return None, 0.0
+        active_ids = {item["id"] for item in ordered}
+        scroll_h = max(1, self._cards_inner.winfo_reqheight())
+        view_h = max(1, self._cards_canvas.winfo_height())
+        top_px = self._cards_canvas.yview()[0] * scroll_h
+
+        if anchor_card_id and anchor_card_id in active_ids and anchor_card_id in self._discovery_widget_map:
+            w = self._discovery_widget_map[anchor_card_id]
+            if w.winfo_exists():
+                return anchor_card_id, w.winfo_y() - top_px
+
+        for did in self._discovery_order:
+            if did in self._expanded_discoveries and did in active_ids and did in self._discovery_widget_map:
+                w = self._discovery_widget_map[did]
+                if w.winfo_exists():
+                    wy, wh = w.winfo_y(), max(1, w.winfo_height())
+                    if wy + wh > top_px and wy < top_px + view_h:
+                        return did, wy - top_px
+
+        if top_px > 2.0:
+            for did in self._discovery_order:
+                if did in active_ids and did in self._discovery_widget_map:
+                    w = self._discovery_widget_map[did]
+                    if w.winfo_exists():
+                        wy, wh = w.winfo_y(), max(1, w.winfo_height())
+                        if wy + wh > top_px:
+                            return did, wy - top_px
+        return None, 0.0
+
+    def _render_discoveries(self, *, preserve_scroll=True, anchor_card_id=None):
+        from tkinter import ttk
+        ordered = self._ordered_discoveries()
+        active_ids = {item["id"] for item in ordered}
+        # Intersect against full active IDs (not capped visible IDs) so mid-read cards never vanish.
+        self._expanded_discoveries.intersection_update(active_ids)
+        visible, hidden_count = self._visible_discoveries(ordered)
+
+        anchor_id, anchor_offset = (
+            self._capture_cards_scroll_anchor(visible, anchor_card_id=anchor_card_id)
+            if preserve_scroll else (None, 0.0)
+        )
+
+        for w in self._discovery_widgets:
+            w.destroy()
+        old_footer = getattr(self, "_scouts_footer", None)
+        if old_footer is not None:
+            old_footer.destroy()
+            self._scouts_footer = None
+        self._discovery_widgets = []
+        self._discovery_widget_map = {}
+        self._discovery_order = []
+        self._discovery_body_labels = []
+        self._discovery_expanded_title_labels = []
+
+        colors = palette(self.root)
+        fonts = self._card_fonts()
+        self._cards_header_label.configure(font=fonts["header"], bg=colors.PANEL, fg=colors.ACCENT)
+        canvas_w = self._cards_canvas.winfo_width()
+        if canvas_w <= 1:
+            canvas_w = max(220, self.bounds.get("width", ACTIVE_DEFAULT_BOUNDS["width"]) - 36)
+        title_wrap = max(140, canvas_w - 86)
+
+        nearby_ids = [
+            item["id"] for item in visible
+            if (self._discovery_proximity.get(item["id"]) or {}).get("nearby")
+        ]
+        closest_nearby_id = None
+        if nearby_ids:
+            closest_nearby_id = min(
+                nearby_ids,
+                key=lambda did: self._discovery_proximity[did]["distance"],
+            )
+
+        for item in visible:
+            did = item["id"]
+            is_pinned = bool(item.get("pinned"))
+            is_expanded = did in self._expanded_discoveries
+            prox = self._discovery_proximity.get(did)
+            is_nearby = bool(prox and prox.get("nearby"))
+            if is_nearby:
+                card_bg = colors.TITLE
+                border_color = colors.ACCENT
+                title_fg = colors.ACCENT
+            elif is_pinned:
+                card_bg = colors.PANEL
+                border_color = colors.SECONDARY
+                title_fg = colors.TEXT
+            elif is_expanded:
+                card_bg = colors.PANEL
+                border_color = colors.ACCENT
+                title_fg = colors.ACCENT
+            else:
+                card_bg = colors.PANEL
+                border_color = colors.EDGE
+                title_fg = colors.TEXT
+
+            card = self.tk.Frame(
+                self._cards_inner, bg=card_bg, padx=6, pady=3,
+                highlightthickness=1, highlightbackground=border_color,
+            )
+            card.pack(fill="x", pady=(0, 3))
+            self._bind_cards_wheel(card)
+
+            cat_label = CATEGORY_LABELS.get(item["category"], item["category"].title())
+            hdr = self.tk.Frame(card, bg=card_bg)
+            hdr.pack(fill="x")
+            self._bind_cards_wheel(hdr)
+
+            dismiss_btn = ttk.Button(
+                hdr, text="×", style="Window.TButton", width=2,
+                command=lambda cid=did: self.engine.engage_discovery(cid, "dismissed"),
+            )
+            dismiss_btn.pack(side="right")
+            attach_tooltip(dismiss_btn, "Dismiss card")
+            self._bind_cards_wheel(dismiss_btn)
+
+            pin_btn = ttk.Button(
+                hdr, text="★" if is_pinned else "☆", style="Window.TButton", width=2,
+                command=lambda cid=did: self.toggle_discovery_pin(cid),
+            )
+            pin_btn.pack(side="right", padx=(0, 2))
+            attach_tooltip(pin_btn, "Unstar card" if is_pinned else "Star card to top (★)")
+            self._bind_cards_wheel(pin_btn)
+
+            chevron = "▾" if is_expanded else "▸"
+            coords = item.get("coords")
+            if isinstance(coords, dict):
+                quick_pin_btn = ttk.Button(
+                    hdr, text="", image=pixel_icon(self.root, "pin"), style="Window.TButton",
+                    command=lambda it=item: self.copy_discovery_waypoint(it),
+                )
+                quick_pin_btn._companion_icon_name = "pin"
+                quick_pin_btn.pack(side="right", padx=(0, 2))
+                attach_tooltip(
+                    quick_pin_btn,
+                    lambda c=coords: f"Copy {self._waypoint_slash()} map marker ({c['x']:.1f}, {c['y']:.1f})",
+                )
+                self._bind_cards_wheel(quick_pin_btn)
+            coord_tag = ""
+            if isinstance(coords, dict):
+                if prox and not is_nearby:
+                    coord_tag = f" ({coords['x']:.1f}, {coords['y']:.1f} · {prox['badge']})"
+                else:
+                    coord_tag = f" ({coords['x']:.1f}, {coords['y']:.1f})"
+            if is_nearby:
+                badge = prox["badge"]
+                if len(nearby_ids) >= 2 and did == closest_nearby_id and badge.startswith("NEARBY · "):
+                    badge = "NEARBY #1 · " + badge[len("NEARBY · "):]
+                nearby_prefix = f"[{badge}] "
+            else:
+                nearby_prefix = ""
+            title_lbl = self.tk.Label(
+                hdr,
+                text=f"{chevron} {nearby_prefix}{cat_label}: {item['title']}{coord_tag}",
+                bg=card_bg,
+                fg=title_fg,
+                font=fonts["title"],
+                anchor="w",
+                justify="left",
+                wraplength=title_wrap if is_expanded else 0,
+                cursor="hand2",
+            )
+            title_lbl.pack(side="left", fill="x", expand=True)
+            title_lbl.bind("<Button-1>", lambda _e, cid=did: self.toggle_discovery_card(cid))
+            self._bind_cards_wheel(title_lbl)
+            if is_expanded:
+                self._discovery_expanded_title_labels.append(title_lbl)
+
+            if is_expanded:
+                body_text = item["why_for_you"]
+                loc_bits = []
+                if item.get("location_hint"):
+                    loc_bits.append(item["location_hint"])
+                if isinstance(coords, dict):
+                    coord_str = f"{coords['x']:.1f}, {coords['y']:.1f}"
+                    if prox:
+                        coord_str += f" ({prox['delta']})"
+                    loc_bits.append(coord_str)
+                if loc_bits:
+                    body_text += f" ({' · '.join(loc_bits)})"
+                body_box = self._make_selectable_text(
+                    card, body_text, font=fonts["body"], fg=colors.TEXT, bg=card_bg, scroll_cards=True,
+                )
+                body_box.pack(fill="x", pady=(3, 4))
+                self._discovery_body_labels.append(body_box)
+
+                btns = self.tk.Frame(card, bg=card_bg)
+                btns.pack(fill="x")
+                self._bind_cards_wheel(btns)
+                if isinstance(coords, dict):
+                    pin_cmd_btn = ttk.Button(
+                        btns, text=f"Copy {self._waypoint_slash()}", style="Agent.TButton",
+                        command=lambda it=item: self.copy_discovery_waypoint(it),
+                    )
+                    pin_cmd_btn.pack(side="left", padx=(0, 4))
+                    self._bind_cards_wheel(pin_cmd_btn)
+                more_btn = ttk.Button(
+                    btns, text="Tell me more", style="Agent.TButton",
+                    command=lambda cid=did: self.engine.engage_discovery(cid, "tell_me_more"),
+                )
+                more_btn.pack(side="left", padx=(0, 4))
+                self._bind_cards_wheel(more_btn)
+                if item.get("sources"):
+                    url = item["sources"][0]
+                    link_btn = ttk.Button(
+                        btns, text="Wowhead ↗", style="Agent.TButton",
+                        command=lambda cid=did, u=url: (self.engine.engage_discovery(cid, "opened_link"), self._open_link(u)),
+                    )
+                    link_btn.pack(side="left", padx=(0, 4))
+                    self._bind_cards_wheel(link_btn)
+                pin_text_btn = ttk.Button(
+                    btns, text="Unstar" if is_pinned else "Star to top", style="Agent.TButton",
+                    command=lambda cid=did: self.toggle_discovery_pin(cid),
+                )
+                pin_text_btn.pack(side="left", padx=(0, 4))
+                self._bind_cards_wheel(pin_text_btn)
+
+            self._discovery_widgets.append(card)
+            self._discovery_widget_map[did] = card
+            self._discovery_order.append(did)
+
+        if not self.engine.advanced_mode and (hidden_count > 0 or self.engine.beginner_scout_cap_reached()):
+            footer = self._scouts_footer = self.tk.Frame(self._cards_inner, bg=colors.PANEL, padx=4, pady=2)
+            footer.pack(fill="x", pady=(2, 0))
+            self._bind_cards_wheel(footer)
+            if hidden_count > 0:
+                msg = f"{hidden_count} older find{'s' if hidden_count != 1 else ''} hidden (Beginner {BEGINNER_SCOUT_SOFT_CAP}-card view)"
+            else:
+                msg = f"Auto-scouting paused at {BEGINNER_SCOUT_SOFT_CAP} unpinned finds — dismiss or clear to find more"
+            lbl = self.tk.Label(
+                footer, text=msg, bg=colors.PANEL, fg=colors.MUTED,
+                font=("Segoe UI", 8), anchor="w", justify="left",
+            )
+            lbl.pack(side="left", fill="x", expand=True)
+            self._bind_cards_wheel(lbl)
+            clr = ttk.Button(footer, text="Clear unpinned", style="Agent.TButton", command=self.clear_unpinned_discoveries)
+            clr.pack(side="right")
+            self._bind_cards_wheel(clr)
+
+        self._update_scouts_header(ordered, visible_count=len(visible), hidden_count=hidden_count)
+        self._sync_cards_visibility()
+
+        if visible and not self._scouts_collapsed:
+            live_w = self._cards_canvas.winfo_width()
+            self._cards_canvas.itemconfigure(self._cards_window_id, width=live_w if live_w > 1 else canvas_w)
+            self._cards_inner.update_idletasks()
+            for box in self._discovery_body_labels:
+                self._fit_text_height(box)
+            if self._discovery_body_labels:
+                self._cards_inner.update_idletasks()
+            self._sync_cards_viewport_height()
+            if anchor_id is not None and anchor_id in self._discovery_widget_map:
+                new_scroll_h = max(1, self._cards_inner.winfo_reqheight())
+                new_y = self._discovery_widget_map[anchor_id].winfo_y()
+                target_top = max(0.0, new_y - anchor_offset)
+                self._cards_canvas.yview_moveto(min(1.0, target_top / new_scroll_h))
+            else:
+                self._cards_canvas.yview_moveto(0.0)
+
+    def _show_clarifying_card(self, question):
+        from tkinter import ttk
+        self._clarify_question = question
+        if self._clarify_widget is not None:
+            self._clarify_widget.destroy()
+            self._clarify_widget = None
+        colors = palette(self.root)
+        fonts = self._card_fonts()
+        wrap = max(180, getattr(self, "_wrap_width", 400) - 16)
+        card = self.tk.Frame(
+            self.clarify_host, bg=colors.PANEL, padx=8, pady=5,
+            highlightthickness=1, highlightbackground=colors.ACCENT,
+        )
+        card.pack(fill="x", pady=(0, 4))
+        q_box = self._make_selectable_text(
+            card, "QUICK CHECK · " + question, font=fonts["title"], fg=colors.TEXT, bg=colors.PANEL,
+        )
+        q_box.pack(fill="x", pady=(0, 4))
+        row = self.tk.Frame(card, bg=colors.PANEL)
+        row.pack(fill="x")
+
+        def reply_chip(answer):
+            self._clear_clarifying_card()
+            self.send_text(answer, clear_draft=False)
+
+        for label in ("Questing", "Dungeon next", "Town / bags"):
+            ttk.Button(row, text=label, style="Agent.TButton", command=lambda a=label: reply_chip(a)).pack(side="left", padx=(0, 4))
+        ttk.Button(row, text="Dismiss", style="Agent.TButton", command=self._clear_clarifying_card).pack(side="right")
+        self._clarify_widget = card
+        self._sync_cards_visibility()
+
+    def _clear_clarifying_card(self):
+        self._clarify_question = None
+        if self._clarify_widget is not None:
+            self._clarify_widget.destroy()
+            self._clarify_widget = None
+        self._sync_cards_visibility()
+
+    def _sync_cards_visibility(self):
+        has_clarify = self._clarify_widget is not None
+        has_scouts = bool(self._discovery_widgets)
+        if has_clarify:
+            if not self.clarify_host.winfo_manager():
+                if self._scouts_section.winfo_manager():
+                    self.clarify_host.pack(fill="x", before=self._scouts_section)
+                else:
+                    self.clarify_host.pack(fill="x")
+        elif self.clarify_host.winfo_manager():
+            self.clarify_host.pack_forget()
+
+        if has_scouts:
+            if not self._scouts_section.winfo_manager():
+                self._scouts_section.pack(fill="x")
+            if self._scouts_collapsed:
+                if self._cards_scroll_host.winfo_manager():
+                    self._cards_scroll_host.pack_forget()
+            elif not self._cards_scroll_host.winfo_manager():
+                self._cards_scroll_host.pack(fill="x", pady=(0, 4))
+        elif self._scouts_section.winfo_manager():
+            self._scouts_section.pack_forget()
+
+        if has_clarify or has_scouts:
+            if not self.cards_frame.winfo_manager():
+                self.cards_frame.pack(fill="x", before=self.chat_host, pady=(2, 2))
+        elif self.cards_frame.winfo_manager():
+            self.cards_frame.pack_forget()
+
+    # -- Composer & find --------------------------------------------------------------------------
+
+    def _on_enter(self, _event=None):
+        if self._held_enter:
+            return "break"
+        self._held_enter = True
+        self.send_composer()
+        return "break"
+
+    def _on_release_enter(self, _event=None):
+        self._held_enter = False
+
+    def _resize_editor(self):
+        lines = int(self.editor.index("end-1c").split(".")[0])
+        self.editor.configure(height=max(2, min(6, lines)))
+
+    def send_composer(self):
+        text = self.editor.get("1.0", "end-1c").strip()
+        if not text:
+            return False
+        return self.send_text(text, clear_draft=True)
+
+    def send_text(self, text, *, clear_draft=False):
+        raw = str(text or "").strip()
+        if not raw:
+            return False
+        self._clear_clarifying_card()
+        ok = self.engine.send_user_message(raw)
+        if ok and clear_draft:
+            self.editor.delete("1.0", "end")
+            self._resize_editor()
+        return ok
+
+    def show_find(self):
+        if not self._find_bar.winfo_manager():
+            self._find_bar.pack(before=self._transcript_frame, fill="x", pady=(0, 3))
+        self.find_entry.focus_set()
+
+    def hide_find(self):
+        self.transcript.tag_remove("find_match", "1.0", "end")
+        if self._find_bar.winfo_manager():
+            self._find_bar.pack_forget()
+        self.editor.focus_set()
+
+    def _update_find(self):
+        self.transcript.tag_remove("find_match", "1.0", "end")
+        needle = self.find_query.get()
+        if not needle:
+            return
+        pos = "1.0"
+        while True:
+            found = self.transcript.search(needle, pos, stopindex="end", nocase=True)
+            if not found:
+                break
+            end = f"{found}+{len(needle)}c"
+            self.transcript.tag_add("find_match", found, end)
+            pos = end
+
+    # -- Tk event pump & polling timers -----------------------------------------------------------
+
+    def _schedule_tick(self):
+        if not self.closed and self.root.winfo_exists():
+            self._after_id = self.root.after(250, self._tick)
+
+    def _tick(self):
+        self._after_id = None
+        if self.closed:
+            return
+        while True:
+            try:
+                evt = self.engine.events.get_nowait()
+            except queue.Empty:
+                break
+            self._handle_engine_event(evt)
+
+        now = self.engine.clock()
+        preset = self.engine.preset()
+        if self.engine.armed and preset["capture_interval_sec"] > 0:
+            if (now - self._last_visual_tick_at) >= preset["capture_interval_sec"]:
+                self._last_visual_tick_at = now
+                self.engine.trigger_visual_tick()
+        if self.engine.armed and preset["nearby_poll_interval_sec"] > 0:
+            if (now - self._last_nearby_check_at) >= preset["nearby_poll_interval_sec"]:
+                self._last_nearby_check_at = now
+                self.engine.poll_nearby(reason="timer")
+        if (now - self._last_snapshot_poll_at) >= 3.0:
+            self._last_snapshot_poll_at = now
+            self.engine.poll_snapshot_if_changed()
+
+        self._schedule_tick()
+
+    def _handle_engine_event(self, evt):
+        kind = evt.get("kind")
+        if kind == "message":
+            self._append_chat_line(evt.get("role", "assistant"), evt.get("text", ""))
+            self._render_coach()
+        elif kind == "clarifying_question":
+            self._append_chat_line("question", evt.get("text", ""))
+            self._show_clarifying_card(evt.get("text", ""))
+        elif kind == "narrative_updated":
+            self._sync_observer_chrome()
+            if self._proximity_key() != self._last_proximity_key and self.engine.discoveries and self.engine.discoveries.active():
+                self._render_discoveries(preserve_scroll=True)
+            self._render_coach()
+        elif kind in ("observer_state", "preset_changed", "masks_updated"):
+            self._sync_observer_chrome()
+            self._render_coach()
+        elif kind == "mode_changed":
+            self._sync_mode_ui(rebuild_menu=True)
+            self._sync_observer_chrome()
+            self._render_discoveries(preserve_scroll=True)
+            self._render_coach()
+        elif kind == "tooltips_changed":
+            self.show_tooltips_var.set(self.engine.show_tooltips)
+            set_tooltips_enabled(self.root, self.engine.show_tooltips)
+            self._render_coach()
+        elif kind == "coach_updated":
+            self._render_coach()
+        elif kind == "waypoint_mode_changed":
+            self._sync_observer_chrome()
+            self._render_discoveries(preserve_scroll=True)
+        elif kind in ("discoveries_added", "discoveries_updated"):
+            self._render_discoveries()
+            self._render_coach()
+        elif kind == "session_changed":
+            self._expanded_discoveries.clear()
+            self._clear_clarifying_card()
+            self._render_session_history()
+            self._render_discoveries(preserve_scroll=False)
+            self._sync_observer_chrome()
+            self._render_coach()
+        elif kind == "main_busy":
+            busy = bool(evt.get("busy"))
+            self._main_busy = busy
+            self.busy_bar.set(busy)
+            self.send_button.configure(state="disabled" if busy else "normal")
+            if busy:
+                self.status.set("Claude Sonnet is replying…" if self.engine.advanced_mode else "Companion is replying…")
+            else:
+                self.status.set(self._ready_status_text())
+        elif kind == "notice":
+            self.set_notice(evt.get("text", ""))
+
+    # -- Geometry & disposal ----------------------------------------------------------------------
+
+    def _place(self):
+        b = self.bounds
+        geom = f"{b['width']}x{b['height']}+{b['x']}+{b['y']}"
+        if hasattr(self, "chrome"):
+            self.chrome.place(geom)
+        else:
+            self.root.geometry(geom)
+
+    def _configure(self, event):
+        if event.widget is not self.root or self.closed:
+            return
+        wrap = max(180, event.width - 40)
+        if getattr(self, "_wrap_width", None) != wrap:
+            self._wrap_width = wrap
+            self.ribbon_label.configure(wraplength=wrap)
+            self.ribbon_detail_label.configure(wraplength=wrap)
+            self._coach_title_label.configure(wraplength=wrap)
+            self._coach_body_label.configure(wraplength=wrap)
+            self.status_label.configure(wraplength=wrap)
+            self.notice_label.configure(wraplength=wrap)
+        if self.root.state() == "normal" and self.root.winfo_width() > 1:
+            self.capture_bounds()
+            self.manager.schedule_save()
+
+    def capture_bounds(self):
+        if self.root.state() == "normal" and self.root.winfo_width() > 1:
+            self.bounds = {
+                "width": self.root.winfo_width(), "height": self.root.winfo_height(),
+                "x": self.root.winfo_x(), "y": self.root.winfo_y(),
+            }
+        return dict(self.bounds)
+
+    def dispose(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self._after_id is not None:
+            try:
+                self.root.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+        for dlg in (self._mask_dialog, self._sessions_dialog, self._review_dialog, self._confirm_dialog):
+            if dlg is not None and not dlg.closed:
+                dlg.close()
+        self.manager.handsfree.window_closed(self)
+        self.opacity.close()
+        self.view.close()
+        if self.root.winfo_exists():
+            self.root.destroy()
+
+
+class ActiveCompanionManager:
+    """Single-window manager hosting ActiveCompanionWindow with full Voice, Setup, Theme, and Hotkey support."""
+
+    def __init__(self, root, *, session_root=ACTIVE_ROOT, config_path=ACTIVE_CONFIG_PATH,
+                 settings_path=None, journal_storage=CHAT_STATE,
+                 runner=None, capture_fn=None, roots_fn=None, clock=time.time,
+                 handsfree_factory=None, run_kickoff=True, lock_path=None):
+        import tkinter as tk
+        self.tk = tk
+        self.root = root
+        self.session_root = Path(session_root)
+        self.config_path = Path(config_path)
+        self.settings_path = Path(settings_path) if settings_path else self.config_path.with_name("companion.json")
+        self.journal_storage = Path(journal_storage)
+        self.lock = LayoutLock(lock_path or (self.session_root / "active.lock"))
+        self.closed = False
+        self.access = None
+        self._restart_process = None
+        self._access_after = None
+        self._save_after = None
+        self._voice_dialog = None
+        self._handsfree_dialog = None
+        self._interface_dialog = None
+        self._setup_health_dialog = None
+        self._interface_preview = None
+
+        ui_prefs = read_json(self.session_root / "ui-prefs.json")
+        self.interface = interface_settings(ui_prefs.get("interface") if isinstance(ui_prefs, dict) else None)
+        self.config_appearance = appearance_settings(ui_prefs.get("appearance") if isinstance(ui_prefs, dict) else APPEARANCE_DEFAULTS)
+        apply_theme(self.root, self.interface["theme"])
+        self.areas = display_workareas(self.root)
+
+        self.engine = ActiveCompanionEngine(
+            session_root=self.session_root,
+            config_path=self.config_path,
+            settings_path=self.settings_path,
+            journal_storage=self.journal_storage,
+            runner=runner,
+            capture_fn=capture_fn,
+            roots_fn=roots_fn,
+            clock=clock,
+        )
+        self.handsfree = handsfree_factory(self) if handsfree_factory else HandsFree(self)
+        self.window = ActiveCompanionWindow(self, self.engine, run_kickoff=run_kickoff)
+        self.windows = [self.window]
+        if isinstance(ui_prefs, dict) and isinstance(ui_prefs.get("handsfree"), dict):
+            self.handsfree.restore(ui_prefs["handsfree"])
+        self.refresh_mode_badges()
+
+    def activity_factory(self):
+        return ActivityService(self.journal_storage, settings=self.settings_path)
+
+    @property
+    def display_settings(self):
+        return self._interface_preview or self.interface
+
+    @property
+    def can_reopen(self):
+        return bool(not self.closed and self.access and self.access.available)
+
+    @property
+    def can_restart(self):
+        return bool(not self.closed and self.access and self.access.restart_handle and self._restart_process is None)
+
+    def preview_interface(self, settings):
+        self._interface_preview = interface_settings(settings) if settings is not None else None
+        apply_theme(self.root, self.display_settings["theme"])
+        if not self.window.closed:
+            self.window.opacity.apply()
+
+    def show_interface(self, window):
+        if self._interface_dialog is None:
+            self._interface_dialog = InterfaceDialog(self, window.root)
+        else:
+            self._interface_dialog.root.deiconify()
+            self._interface_dialog.root.lift()
+
+    def show_setup_health(self, window):
+        from .setup_health_ui import SetupHealthDialog
+        if self._setup_health_dialog is None:
+            self._setup_health_dialog = SetupHealthDialog(self, window, settings_path=self.settings_path)
+        else:
+            self._setup_health_dialog.refresh()
+            self._setup_health_dialog.root.deiconify()
+            self._setup_health_dialog.root.lift()
+
+    def show_voice_input(self, window):
+        from .voice_ui import VoiceDialog
+        if self._voice_dialog:
+            self._voice_dialog.root.lift()
+        else:
+            self._voice_dialog = VoiceDialog(self, window)
+
+    def show_handsfree_voice(self, window):
+        from .voice_ui import HandsFreeDialog
+        if self._handsfree_dialog:
+            self._handsfree_dialog.root.lift()
+        else:
+            self._handsfree_dialog = HandsFreeDialog(self, window)
+
+    def refresh_mode_badges(self):
+        if not self.closed and not self.window.closed:
+            self.window.refresh_mode_badges()
+
+    def enable_reopening(self, access):
+        self.access = access
+        self.window.refresh_menu()
+        self._check_reopen()
+
+    def _check_reopen(self):
+        if self.closed:
+            return
+        if self._access_after is not None:
+            self.root.after_cancel(self._access_after)
+            self._access_after = None
+        if self.access.restart_requested():
+            self.show_all()
+            self.close()
+            if self.closed:
+                return
+        if self.access.requested():
+            self.show_all()
+        self._access_after = self.root.after(100, self._check_reopen)
+
+    def show_all(self):
+        self.reveal(self.window)
+
+    def hide_all(self):
+        if not self.can_reopen or not self.save_layout():
+            return
+        self.window.root.withdraw()
+
+    def reveal(self, window):
+        if self.closed or window.closed:
+            return
+        self.areas = display_workareas(self.root)
+        window.root.deiconify()
+        window.bounds = window_bounds(window.capture_bounds(), self.areas, window.minimum)
+        window._place()
+        window.root.lift()
+
+    def restart(self):
+        if not self.can_restart or not self.save_layout():
+            return
+        try:
+            self._restart_process = start_restart(self.access.hotkey)
+        except OSError:
+            self.window.set_notice("Could not start the restart command.")
+            return
+        self.window.refresh_menu()
+
+    def close_window(self, window):
+        if self.closed:
+            return
+        if self.can_reopen:
+            self.hide_all()
+        else:
+            self.close()
+
+    def schedule_save(self):
+        if self.closed:
+            return
+        if self._save_after is not None:
+            self.root.after_cancel(self._save_after)
+        self._save_after = self.root.after(400, self.save_layout)
+
+    def save_layout(self):
+        if self.closed:
+            return True
+        if self._save_after is not None:
+            self.root.after_cancel(self._save_after)
+            self._save_after = None
+        try:
+            self.engine.config["bounds"] = self.window.capture_bounds()
+            self.engine.config["topmost"] = self.window.topmost.get()
+            self.engine._save_config()
+            write_json(self.session_root / "ui-prefs.json", {
+                "version": 1,
+                "interface": dict(self.interface),
+                "appearance": dict(self.config_appearance),
+                "handsfree": self.handsfree.settings(),
+            })
+            return True
+        except (OSError, ChatError):
+            self.window.set_notice("Could not save companion state.", system=True)
+            return False
+
+    def close(self):
+        if self.closed:
+            return
+        self.save_layout()
+        self.closed = True
+        for dlg in (self._voice_dialog, self._handsfree_dialog, self._setup_health_dialog, self._interface_dialog):
+            if dlg is not None:
+                try:
+                    dlg.close()
+                except Exception:
+                    pass
+        self.handsfree.close()
+        if self._access_after is not None:
+            self.root.after_cancel(self._access_after)
+            self._access_after = None
+        if self.access:
+            self.access.close()
+        self.window.dispose()
+        self.engine.close()
+        self.lock.close()
+        if self.root.winfo_exists():
+            self.root.destroy()
+
+
+def launch_active(*, hotkey="H", restart=False):
+    """Default entrypoint for `python -m wow_helper chat`: opens the single-window Active Companion."""
+    if restart:
+        restart_existing(ACTIVE_LAYOUT_LOCK)
+    elif signal_existing(ACTIVE_LAYOUT_LOCK):
+        return
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+    except (ImportError, RuntimeError):
+        raise ChatError("Chat needs Python with Tk and a graphical desktop.") from None
+    except Exception:
+        raise ChatError("The companion window could not open on this desktop.") from None
+    manager = access = None
+    try:
+        manager = ActiveCompanionManager(root)
+        access = WindowAccess(ACTIVE_LAYOUT_LOCK, hotkey=hotkey)
+        manager.enable_reopening(access)
+        root.mainloop()
+    except ChatError:
+        if root.winfo_exists():
+            root.destroy()
+        if manager is None and signal_existing(ACTIVE_LAYOUT_LOCK):
+            return
+        raise
+    except Exception:
+        if root.winfo_exists():
+            root.destroy()
+        raise ChatError("The companion window could not run on this desktop.") from None
+    finally:
+        if access:
+            access.close()

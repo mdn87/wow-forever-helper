@@ -11,7 +11,7 @@ from wow_helper import check
 from wow_helper.savedvars import SavedVariablesError, parse
 
 FIXTURES = Path(__file__).parent / "fixtures"
-CURRENT = FIXTURES / "savedvariables_check.lua"      # addon 0.4.1, modern API
+CURRENT = FIXTURES / "savedvariables_check.lua"      # addon 0.4.2, modern API
 OLDER = FIXTURES / "savedvariables_quests.lua"       # a snapshot from before client info existed
 ADDON = Path(__file__).resolve().parents[1] / "wow_addon" / "WoWCompanion"
 
@@ -50,7 +50,7 @@ def test_older_addon_snapshot_names_what_is_missing():
     checks = by_name(report)
     assert {name for name, c in checks.items() if c["result"] == "missing"} == {
         "addon_version", "client_build", "toc_interface", "distance", "api_sources"}
-    assert checks["addon_version"]["detail"] == "saved by an addon older than 0.4.1; run install-addon and /reload"
+    assert checks["addon_version"]["detail"] == "saved by an addon older than 0.4.2; run install-addon and /reload"
     assert checks["toc_interface"]["detail"] == "unknown until the addon saves the client build"
     assert checks["objective_counts"]["result"] == "confirmed"  # the older fixture already carried counts
     assert report["counts"]["mismatch"] == 0
@@ -66,7 +66,7 @@ def test_interface_outside_the_toc_is_a_mismatch_with_the_fix_spelled_out():
     assert checks["toc_interface"]["result"] == "mismatch"
     assert checks["toc_interface"]["detail"] == ("the client reports interface 11507 but the .toc lists 16001, 120001; "
                                                  "tick Load out of date AddOns, then update the .toc")
-    assert checks["addon_version"]["detail"] == "addon 0.3.9 saved it; this helper ships 0.4.1; run install-addon and /reload"
+    assert checks["addon_version"]["detail"] == "addon 0.3.9 saved it; this helper ships 0.4.2; run install-addon and /reload"
     assert checks["schema"]["detail"] == "data version 2; this helper reads 1"
     assert report["counts"]["mismatch"] == 3
 
@@ -94,7 +94,7 @@ def test_text_and_json_carry_no_zone_quest_title_or_path():
     text = check.as_text(report)
     lines = text.splitlines()
     assert lines[0] == "Snapshot check from just now (Classic Forever): 13 confirmed, 0 missing, 0 mismatched."
-    assert lines[1] == "  confirmed  addon_version: addon 0.4.1 saved this snapshot"
+    assert lines[1] == "  confirmed  addon_version: addon 0.4.2 saved this snapshot"
     assert len(lines) == 14
     for leak in ("Testvale", "Example", "Synthetic", "Otherfield", "\\", "/"):
         assert leak not in text and leak not in json.dumps(report)
