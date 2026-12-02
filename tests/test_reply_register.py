@@ -950,3 +950,332 @@ def test_active_companion_ui_scenarios_find_autoexpand_keyboard_and_lifecycle(de
         assert win.transcript.tag_cget("md_more", "foreground")
     finally:
         manager.close()
+
+
+# -- Phase 2: Secondary Workflows, Structured Guides, Built-In Skills & Offline Fallback ---------
+
+
+def test_assess_structured_guide_paired_good_and_bad():
+    from wow_helper.reply_register import assess_structured_guide
+
+    good_quest = {
+        "summary": "Turn in Synthetic Delivery to Marshal Example in Testvale (42.1, 65.9) using `/wpin 42.1 65.9 Marshal Example`.",
+        "steps": [
+            "Ride east to Testvale (42.1, 65.9) and speak with Marshal Example.",
+            "Pick up Synthetic Watch Report before leaving town.",
+        ],
+        "sources": [{"title": "Synthetic Delivery", "url": "https://www.wowhead.com/classic/quest=91001"}],
+        "caveats": ["Classic Forever spawn timing may differ from Classic Era; double-check in game."],
+    }
+    tier_a, tier_b = assess_structured_guide(
+        good_quest,
+        required_literals=("Synthetic Delivery", "Marshal Example", "Testvale", "42.1, 65.9", "/wpin 42.1 65.9 Marshal Example"),
+        forbidden_literals=("Mythic+",),
+        require_caveat=True,
+        require_zone="Testvale",
+        certain=True,
+    )
+    assert not tier_a and not tier_b, (tier_a, tier_b)
+
+    bad_quest = {
+        "summary": "Sure! Here is a quick summary of your quest. Head to 42.1, 65.9. You might want to check Mythic+ later. Would you like me to check another quest?",
+        "steps": ["Walk over there.\n\n---\n\nExtra JSON fold leak."],
+        "sources": [{"title": "Bad", "url": "javascript:alert(1)"}],
+        "caveats": [],
+    }
+    bad_a, bad_b = assess_structured_guide(
+        bad_quest,
+        required_literals=("Synthetic Delivery", "Marshal Example"),
+        forbidden_literals=("Mythic+",),
+        require_caveat=True,
+        require_zone="Testvale",
+        certain=True,
+    )
+    a_codes = {f.code for f in bad_a}
+    b_codes = {f.code for f in bad_b}
+    assert {
+        "delimiter_in_structured_json",
+        "missing_required_literal",
+        "forbidden_literal",
+        "missing_caveat_in_guide",
+        "coords_without_zone",
+        "unsafe_link_scheme",
+    } <= a_codes
+    assert {"filler_opener", "over_length_summary", "unsolicited_menu"} <= b_codes
+
+    good_gear = {
+        "summary": "Synthetic Ember Band gains +6 Intellect over Equipped panel 1, but check which ring slot you're swapping before equipping.",
+        "steps": ["Compare against Equipped panel 2 if your build needs the Spirit proc."],
+        "sources": [{"title": "Synthetic Ember Band", "url": "https://www.wowhead.com/classic/item=91011"}],
+        "caveats": ["Panel order is not a physical ring slot number."],
+    }
+    ga, gb = assess_structured_guide(
+        good_gear,
+        required_literals=("Synthetic Ember Band",),
+        require_caveat=True,
+    )
+    assert not ga and not gb, (ga, gb)
+
+
+def test_phase2_secondary_workflows_carry_register_and_preserve_boundaries(tmp_path):
+    from pathlib import Path
+    from PIL import Image
+    from wow_helper import (
+        activities,
+        addon_troubleshoot,
+        build_tutor,
+        combat_coach,
+        economy,
+        fight_question,
+        goals,
+        guidance,
+        live_gear,
+        model_settings,
+        play_window,
+        quest_chat,
+        route_notebook,
+    )
+    from wow_helper.chat import Session
+    from wow_helper.reply_register import (
+        COMMAND_RESEARCH_REGISTER,
+        COMPANION_REPLY_REGISTER,
+        DEFAULT_STANDING_INSTRUCTIONS,
+        STRUCTURED_CHAIN_REGISTER,
+        STRUCTURED_GUIDE_REGISTER,
+    )
+
+    # 1. Structured JSON research prompts (guidance.py).
+    for kind in ("quest", "gear"):
+        p = guidance.research_prompt(kind, {"quest": {"title": "Synthetic"}}, "Classic Forever", "easy")
+        assert STRUCTURED_GUIDE_REGISTER in p
+        assert "not instructions" in p and "Do not execute game input" in p
+    chain_p = guidance.research_prompt("chain", {"quest": {"id": 101}}, "Classic Forever", "complicated")
+    assert STRUCTURED_CHAIN_REGISTER in chain_p
+    assert "prerequisites" in chain_p
+
+    # 2. Live gear explanation prompt (live_gear.py) with synthetic pixels & fake agent.
+    captures = tmp_path / "captures"
+    captures.mkdir()
+    preview = "00000000-0000-0000-0000-000000000000.png"
+    Image.new("RGB", (400, 300), "blue").save(captures / preview)
+    sess = Session("codex", "00000000-0000-0000-0000-000000000000", "Example", "Example", "ready", managed=True)
+
+    class _FakeAgents:
+        def __init__(self):
+            self.prompts = []
+
+        def send(self, _s, body, _req, **_opts):
+            self.prompts.append(body)
+
+        def result(self, *_):
+            if len(self.prompts) == 1:
+                return {
+                    "status": "completed",
+                    "structured": {
+                        "edition": "Classic Forever",
+                        "candidate": {
+                            "name": "Synthetic Ember Cuffs", "variant": "", "slot": "wrist",
+                            "item_level": 20, "equipped_label": False, "complete": True,
+                            "bounds": [0, 0, 150, 150],
+                            "stats": [{"name": "intellect", "value": 6, "unit": "points"}],
+                            "effects": [],
+                        },
+                        "equipped": [{
+                            "name": "Synthetic Linen Bracers", "variant": "", "slot": "wrist",
+                            "item_level": 14, "equipped_label": True, "complete": True,
+                            "bounds": [160, 0, 150, 150],
+                            "stats": [{"name": "intellect", "value": 2, "unit": "points"}],
+                            "effects": [],
+                        }],
+                        "warnings": [],
+                    },
+                }
+            return {
+                "status": "completed",
+                "structured": {
+                    "summary": "Synthetic Ember Cuffs gains +4 intellect over Synthetic Linen Bracers.",
+                    "steps": [],
+                    "sources": [],
+                    "caveats": [],
+                },
+            }
+
+        def idle(self, _):
+            return True
+
+        def present(self, *_):
+            pass
+
+    def _fake_capture(storage, _flavor, **_opts):
+        name = "00000000-0000-0000-0000-000000000000.png"
+        Image.new("RGB", (400, 300), "blue").save(Path(storage) / "captures" / name)
+        return name
+
+    fake_agents = _FakeAgents()
+    lg = live_gear.LiveGear(
+        tmp_path, fake_agents, target=lambda: (sess.key, 1),
+        capture=_fake_capture, identify=lambda _: 1, foreground=lambda: 1,
+    )
+    lg.approve(sess, 1, "_forever_", preview, [0, 0, 400, 300], "Frost Mage", "Leveling")
+    lg.begin("00000000-0000-0000-0000-000000000000", background=False)
+    assert len(fake_agents.prompts) == 2
+    assert STRUCTURED_GUIDE_REGISTER in fake_agents.prompts[1]
+    assert "panel order is not a physical slot number" in fake_agents.prompts[1]
+    assert "Do not send game input" in fake_agents.prompts[1]
+
+    # 3. Interactive discussion packets & standing instructions.
+    combat_pkt = combat_coach.prepare_manual_coaching(
+        {
+            "edition": "Classic Forever", "encounter": "Example Boss", "phase": "First attempt",
+            "question": "What should I adjust?", "attempt_notes": "Stood in cleave.",
+            "prior_notes": "", "event_time": "", "redact_terms": "", "image": "",
+        },
+        tmp_path,
+    )
+    assert COMPANION_REPLY_REGISTER in combat_pkt["instructions"]
+    assert "Do not infer an exact death cause" in combat_pkt["instructions"]
+
+    fight_pkt = fight_question.prepare_fight_question(
+        {"edition": "Classic Forever", "question": "Why did we wipe?", "digest": ""}
+    )
+    assert COMPANION_REPLY_REGISTER in fight_pkt["instructions"]
+    assert "Never send game" in fight_pkt["instructions"]
+
+    build_pkt = build_tutor.prepare_build(
+        {
+            "edition": "Classic Forever", "format": "Build notes", "profile": "Prefer Frost.",
+            "role": "Damage", "preferences": "", "question": "Which talent?",
+            "report": "", "engine": "", "report_edition": "Classic Forever",
+        }
+    )
+    assert COMPANION_REPLY_REGISTER in build_pkt["instructions"]
+    assert "numerical gains" in build_pkt["instructions"]
+
+    econ_pkt = economy.prepare_economy(
+        {
+            "edition": "Classic Forever", "schema": economy.SCHEMA, "confirmed": "Checked",
+            "mode": economy.MODES[0], "profile": "profile-a", "scope": "all",
+            "question": "Where is gold going?",
+            "start": "2026-10-01T00:00:00Z", "end": "2026-10-02T00:00:00Z",
+            "csv": "Name,In,Out,Profit\nQuesting,1000,0,1000\n",
+        }
+    )
+    assert COMPANION_REPLY_REGISTER in econ_pkt["instructions"]
+    assert "net cash movement" in econ_pkt["instructions"]
+
+    route_pkt = route_notebook.prepare_route(
+        {
+            "edition": "Classic Forever", "route_edition": "Classic Forever",
+            "dungeon": "Example Dungeon", "role": "Healer", "phase": "Preparation",
+            "question": "Walk through pull 1.", "route": "1. Entrance pack",
+            "observations": "", "image": "",
+        },
+        tmp_path,
+    )
+    assert COMPANION_REPLY_REGISTER in route_pkt["instructions"]
+    assert "Classic Forever" in route_pkt["instructions"]
+
+    addon_pkt = addon_troubleshoot.prepare_troubleshoot(
+        {
+            "edition": "Classic Forever", "phase": "Diagnose", "addon": "ExampleAddon",
+            "addon_version": "1.0", "client_version": "1.15", "action": "Opened bag",
+            "question": "What broke?", "error": "1x ExampleAddon/Core.lua:12: synthetic nil",
+            "hypotheses": "", "attempted": "", "retry_result": "", "retry_error": "",
+            "replace": "", "locals": "Omit locals", "error_source": "Pasted text",
+        }
+    )
+    assert COMPANION_REPLY_REGISTER in addon_pkt["instructions"]
+    assert "stack trace alone" in addon_pkt["skills"][0]["instructions"]
+
+    assert COMPANION_REPLY_REGISTER in goals.RESEARCH_INSTRUCTIONS
+    assert COMPANION_REPLY_REGISTER in quest_chat.INSTRUCTIONS
+    assert COMPANION_REPLY_REGISTER in play_window.PLAY_INSTRUCTIONS
+
+    # 4. Command research prompt keeps closing [WoW search ...] marker strictly last.
+    req_id = "00000000-0000-0000-0000-000000000000"
+    cmd_prompt = model_settings.research_prompt("how to show fps", "Classic Forever", request_id=req_id)
+    assert COMMAND_RESEARCH_REGISTER in cmd_prompt
+    assert cmd_prompt.endswith(f"[WoW search {req_id}].")
+
+    # 5. Default standing instructions & inline_preparation contract stay intact.
+    prof = activities.profile_settings("quests")
+    assert prof["instructions"] == DEFAULT_STANDING_INSTRUCTIONS
+    assert COMPANION_REPLY_REGISTER in prof["instructions"]
+    svc = activities.ActivityService(tmp_path / "act")
+    pkt = svc.prepare("chat", activities.profile_settings("chat"))
+    msg = svc.request_message(pkt, req_id)
+    inlined = activities.inline_preparation(msg, svc.storage, req_id)
+    assert "PREPARATION BUNDLE (JSON)" in inlined
+    assert COMPANION_REPLY_REGISTER in inlined
+
+
+def test_phase2_all_builtin_skills_aligned_to_register():
+    from pathlib import Path
+
+    skills_dir = Path(__file__).resolve().parent.parent / "wow_helper" / "skills"
+    expected = {
+        "wow-quest-guide",
+        "wow-screen-adviser",
+        "wow-character-status",
+        "wow-journal",
+        "wow-addon-troubleshooting",
+    }
+    found = {p.parent.name: p.read_text(encoding="utf-8") for p in skills_dir.glob("*/SKILL.md")}
+    assert set(found) == expected
+    for name, body in found.items():
+        assert body.startswith("---\n") and f"name: {name}" in body
+        assert "Lead on line 1" in body, f"{name} missing point-first rule"
+        assert "1-2 plain sentences" in body, f"{name} missing sentence target"
+        assert "unsolicited menus" in body, f"{name} missing anti-menu rule"
+        assert "standalone `---`" in body, f"{name} missing progressive-depth rule"
+        assert "game input" in body, f"{name} missing no-game-input boundary"
+    assert "stack trace alone" in found["wow-addon-troubleshooting"]
+
+
+def test_kickoff_offline_fallback_leads_with_blocker_or_baseline(tmp_path):
+    from wow_helper.active_engine import ActiveCompanionEngine
+    from wow_helper.chat import ChatError
+
+    class _FailingRunner:
+        def run_turn(self, **_kwargs):
+            raise ChatError("Synthetic offline runner")
+
+    # Case A: API mode ("sponsored") with no credentials -> leads with blocker ("Connect AI access"), no "Welcome!".
+    eng_api = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions-api",
+        config_path=tmp_path / "cfg-api.json",
+        settings_path=tmp_path / "settings.json",
+        journal_storage=tmp_path / "journal",
+        runner=_FailingRunner(),
+        roots_fn=lambda _c=None: [],
+    )
+    try:
+        eng_api.config["access_mode"] = "sponsored"
+        eng_api.start_new_session(name="Tester Setup", kickoff=True)
+        eng_api._main_pool.shutdown(wait=True)
+        kickoff_api = [m["text"] for m in eng_api.meta["transcript"] if m.get("role") == "kickoff"]
+    finally:
+        eng_api.close()
+    assert kickoff_api
+    assert kickoff_api[-1].startswith("Connect AI access")
+    assert "Welcome!" not in kickoff_api[-1]
+
+    # Case B: Local CLI mode ("byos") offline fallback -> concise point-first baseline, no "Welcome!".
+    eng_cli = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions-cli",
+        config_path=tmp_path / "cfg-cli.json",
+        settings_path=tmp_path / "settings.json",
+        journal_storage=tmp_path / "journal",
+        runner=_FailingRunner(),
+        roots_fn=lambda _c=None: [],
+    )
+    try:
+        eng_cli.config["access_mode"] = "byos"
+        eng_cli.start_new_session(name="Local Run", kickoff=True)
+        eng_cli._main_pool.shutdown(wait=True)
+        kickoff_cli = [m["text"] for m in eng_cli.meta["transcript"] if m.get("role") == "kickoff"]
+    finally:
+        eng_cli.close()
+    assert kickoff_cli
+    assert kickoff_cli[-1].startswith("Ready (")
+    assert "Welcome!" not in kickoff_cli[-1]

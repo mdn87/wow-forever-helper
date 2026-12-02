@@ -9,7 +9,7 @@ The register borrows two concepts without importing Masq or Lugos Voice:
 
 ## 1. Two-Tier WoW Communication Qualifications (`wow_helper/reply_register.py`)
 
-The offline lint (`assess_reply_qualification`, `assess_scout_card`) evaluates synthetic corpora only. It does not gate live replies and does not claim regex verifies game facts (`valid_http_url` verifies a URL is safe to open, not that a source is authoritative).
+The offline lint (`assess_reply_qualification`, `assess_scout_card`, `assess_structured_guide`) evaluates synthetic corpora only. It does not gate live replies and does not claim regex verifies game facts (`valid_http_url` verifies a URL is safe to open, not that a source is authoritative).
 
 | Qualification | Contract | Tier A (blocks a change) | Tier B (warns) |
 | --- | --- | --- | --- |
@@ -32,6 +32,8 @@ The offline lint (`assess_reply_qualification`, `assess_scout_card`) evaluates s
 - **Vision observer:** `activity_summary` is observation-first; `needs_clarification` may lead with a question (`VISION_DELTA_SCHEMA` unchanged).
 - **Kickoff:** concise 1–2 plain sentences without unsolicited command menus.
 - **`tell_me_more`:** new model turn using the same register (distinct from zero-model-call `More`).
+- **Structured guides (`guidance.py`, `live_gear.py`):** 1–2 plain point-first sentences in `summary`, action-first `steps`, explicit `caveats`, no `---` inside JSON strings.
+- **Secondary interactive workflows & built-in skills (`wow_helper/skills/*/SKILL.md`):** same point-first lead, verbatim essentials, and standalone `---` progressive depth while preserving every workflow's existing evidence and safety boundaries.
 
 ## 2. Explicit-Only Fold Grammar (`split_reply_fold`)
 
@@ -47,18 +49,24 @@ The offline lint (`assess_reply_qualification`, `assess_scout_card`) evaluates s
 ### Implemented now (Phase 1 — Active Companion)
 
 - `wow_helper/markdown_text.py`: recognizes `/wpin` in `_SLASH_CMD_RE` (preserving `/wpinx` and URL-path boundaries) without granting input authority.
-- `wow_helper/reply_register.py`: channel fragments, `ACTIVE_MAIN_SYSTEM_PROMPT`, `active_simple_system_prompt`, bounded `main_followup_reminder` (<= 340 chars), explicit-only pure offset `split_reply_fold`, and two-tier qualification lint.
-- `wow_helper/active_engine.py`: CLI turn-1 full register + compact `--resume` reminder; Direct API forwards a byte-stable `system_prompt` from `ActiveCompanionEngine._run_turn` -> `ActiveTurnRunner` (for both main chat and Simple chat) while leaving `api_client.py` global defaults completely unchanged; scout/kickoff/vision/`tell_me_more` prompts aligned.
+- `wow_helper/reply_register.py`: channel fragments, `ACTIVE_MAIN_SYSTEM_PROMPT`, `active_simple_system_prompt`, bounded `main_followup_reminder` (<= 340 chars), Phase 2 secondary workflow/structured-guide fragments (`COMPANION_REPLY_REGISTER`, `DEFAULT_STANDING_INSTRUCTIONS`, `STRUCTURED_GUIDE_REGISTER`, `STRUCTURED_CHAIN_REGISTER`, `COMMAND_RESEARCH_REGISTER`), explicit-only pure offset `split_reply_fold`, and two-tier qualification lint (`assess_reply_qualification`, `assess_scout_card`, `assess_structured_guide`).
+- `wow_helper/active_engine.py`: CLI turn-1 full register + compact `--resume` reminder; Direct API forwards a byte-stable `system_prompt` from `ActiveCompanionEngine._run_turn` -> `ActiveTurnRunner` (for both main chat and Simple chat) while leaving `api_client.py` global defaults completely unchanged; scout/kickoff/vision/`tell_me_more` prompts and offline kickoff fallback aligned.
 - `wow_helper/appearance.py` & `wow_helper/active_window.py`: opt-in inline `▸ More` / `▾ Less` controls with link/command hints, keyboard-operable `reply_bar` `More`/`Less` button (`Alt+M`) and in-transcript `<Return>`/`<space>` activation, no focus steal or scroll jump, `Ctrl+F` auto-expand on hidden detail matches (staying open on query clear), safe-link preservation in expanded detail, `Copy: /cmd` scanning full text, full-text `Copy reply` / `Save note`, and full lifecycle cleanup.
+
+### Implemented now (Phase 2 — Secondary Workflows & Built-In Skills)
+
+- Structured JSON research & explanation prompts: `wow_helper/guidance.py` (`quest`, `gear`, `chain`) and `wow_helper/live_gear.py` (gear delta explanation) carry `STRUCTURED_GUIDE_REGISTER` / `STRUCTURED_CHAIN_REGISTER` without emitting `---` inside JSON fields and without altering schemas or delta boundaries.
+- Interactive secondary workflows: `wow_helper/activities.py` (default standing instructions), `wow_helper/quest_chat.py`, `wow_helper/play_window.py` (with duplicate-register stripping when combined), `wow_helper/combat_coach.py`, `wow_helper/fight_question.py`, `wow_helper/build_tutor.py`, `wow_helper/economy.py`, `wow_helper/route_notebook.py`, `wow_helper/addon_troubleshoot.py`, `wow_helper/goals.py`, `wow_helper/chain_ui.py`, `wow_helper/journal_ui.py`, and `wow_helper/model_settings.py` (`research_prompt`, keeping `[WoW search <uuid>]` strictly last).
+- Built-in agent skills (`wow_helper/skills/*/SKILL.md`): `wow-quest-guide`, `wow-screen-adviser`, `wow-character-status`, `wow-journal`, and `wow-addon-troubleshooting` aligned with point-first leads, verbatim essentials, and standalone `---` progressive depth while preserving all existing safety/evidence rules.
 
 ### Explicitly unchanged
 
 - `wow_addon/`, `session.json` schema (`{at, role, text}`) and verbatim text, `wow_helper/active_tools.py`, `CLAUDE_TOOLS`, `wow_helper/api_client.py`, `wow_helper/windows_input.py`, `wow_helper/assist.py`, `tests/test_no_input.py` denylist, and hands-free `read_reply`.
 
-### Proposed follow-on work (Phase 2 — not yet implemented)
+### Deferred pending operator review & live-smoke data
 
-- Extend the shared register to secondary workflows (`quest_chat.py`, `live_gear.py`, `combat_coach.py`, `build_tutor.py`, `wow_helper/skills/*/SKILL.md`).
-- Revisit heuristic fallback or lead-only voice readback only after operator review and live-smoke data.
+- Heuristic auto-fold fallback for unmarked replies (Phase 1+2 stay explicit-`---`-only unless live-smoke omission rates justify revisiting).
+- Lead-only hands-free voice readback or spoken `More`/`Less`/`read more` commands (requires separate operator review under `AGENTS.md`).
 
 ## 4. Verification Status & Manual Live-Model Smoke Rubric
 
