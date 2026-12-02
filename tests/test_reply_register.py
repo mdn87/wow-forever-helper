@@ -439,3 +439,192 @@ def test_tier_a_vs_tier_b_separation_unsafe_links_and_channels():
     )
     assert any(f.code == "missing_required_literal" for f in a_bad)
     assert len(b_bad) >= 3
+
+
+# -- Prompt wiring & recording-runner snapshot tests (Commit 3) ----------------------------------
+
+def test_prompt_wiring_cli_new_resume_simple_and_schemas(tmp_path):
+    import time
+    from wow_helper.active_engine import (
+        ActiveCompanionEngine,
+        DISCOVERY_BATCH_SCHEMA,
+        VISION_DELTA_SCHEMA,
+        build_kickoff_prompt,
+        build_main_companion_prompt,
+        build_scout_prompt,
+        build_simple_chat_prompt,
+        build_vision_prompt,
+    )
+
+    # Schemas stay unchanged (no extra fields added for register).
+    assert set(DISCOVERY_BATCH_SCHEMA["properties"]["discoveries"]["items"]["required"]) == {
+        "category", "zone", "subject", "title", "why_for_you",
+        "location_hint", "coord_x", "coord_y", "confidence", "sources",
+    }
+    assert set(VISION_DELTA_SCHEMA["required"]) == {
+        "screen_type", "zone_hint", "subzone_hint", "player_coord_x", "player_coord_y",
+        "character_hints", "activity_summary", "visible_quests_or_targets", "confidence", "needs_clarification",
+    }
+
+    summary = {"edition": "Classic Forever", "character": {"level": 12, "player_class": "Warrior", "zone": "Testvale"}}
+    p_scout = build_scout_prompt("rares", summary, already_known=["Old Rare"])
+    assert "research scout" in p_scout and "ALREADY KNOWN IN THIS SESSION" in p_scout
+    assert "identification-first" in p_scout
+
+    p_kick = build_kickoff_prompt("Run 1", "_forever_", summary, "balanced", [], advanced_mode=False)
+    assert "Kickoff router" in p_kick and "1-2 plain, point-first" in p_kick
+    p_vis = build_vision_prompt(tmp_path / "f.jpg", summary, inline_image=True)
+    assert "Visual Narrative Observer" in p_vis and "observation-first" in p_vis
+
+    # CLI recording runner (both legacy signature without system_prompt and extended signature).
+    class LegacyFakeRunner:
+        def __init__(self):
+            self.calls = []
+
+        def run_turn(self, *, provider="claude", model="sonnet", effort="medium", prompt="",
+                     web_research=True, schema=None, native_id=None, mcp_spec=None, timeout=180):
+            self.calls.append({"prompt": prompt, "native_id": native_id})
+            return {"native_id": "00000000-0000-0000-0000-000000000000", "text": "Turn in Synthetic Delivery.", "structured": None}
+
+    runner = LegacyFakeRunner()
+    engine = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        runner=runner,
+        roots_fn=lambda _c=None: [],
+    )
+    try:
+        # Turn 1 (new CLI session): full register block present.
+        assert engine.send_user_message("What next?") is True
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and engine._main_inflight:
+            time.sleep(0.02)
+        t1_prompt = runner.calls[0]["prompt"]
+        assert "Reply style (glanceable while playing):" in t1_prompt
+        assert "`/wpin`" in t1_prompt
+
+        # Turn 2 (resumed CLI session): compact reminder only, within REMINDER_MAX_CHARS.
+        assert engine.send_user_message("What about bracers?") is True
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and engine._main_inflight:
+            time.sleep(0.02)
+        t2_prompt = runner.calls[1]["prompt"]
+        assert "Reply style (glanceable while playing):" not in t2_prompt
+        reminder_line = t2_prompt.split("\n\n", 1)[0]
+        assert reminder_line.startswith("Reply register:")
+        assert len(reminder_line) <= REMINDER_MAX_CHARS
+
+        # Simple chat mode: new session gets full simple register; turn 2 gets compact reminder.
+        engine.set_simple_mode(True)
+        assert engine.send_user_message("Quick quest question") is True
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and engine._main_inflight:
+            time.sleep(0.02)
+        s1_prompt = runner.calls[2]["prompt"]
+        assert "Reply style (glanceable while playing):" in s1_prompt
+        assert "Medium mode:" in s1_prompt
+
+        assert engine.send_user_message("Follow up") is True
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and engine._main_inflight:
+            time.sleep(0.02)
+        s2_prompt = runner.calls[3]["prompt"]
+        assert "Reply style (glanceable while playing):" not in s2_prompt
+        assert len(s2_prompt.split("\n\n", 1)[0]) <= REMINDER_MAX_CHARS
+    finally:
+        engine.close()
+
+    # Direct build helpers respect waypoint_mode.
+    assert "`/way`" in build_main_companion_prompt("hi", summary, [], first_turn=True, waypoint_mode="tomtom")
+    assert "`/way`" in build_simple_chat_prompt("hi", "_forever_", "quick", first_turn=True, waypoint_mode="tomtom")
+
+
+def test_direct_api_system_prompt_stability_no_history_bloat_and_global_defaults_unchanged(tmp_path):
+    import json
+    import time
+    from wow_helper.active_engine import ActiveCompanionEngine
+    from wow_helper.api_client import DirectAPIRunner, default_api_config
+    from wow_helper.api_keys import CredentialStore
+
+    captured = []
+
+    def transport(method, url, headers, body, timeout):
+        parsed = json.loads(body.decode("utf-8"))
+        captured.append({"url": url, "body": parsed})
+        payload = {
+            "id": f"msg_{len(captured)}",
+            "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "Turn in Synthetic Delivery at Testvale (42.1, 65.9).\n\n---\n\nExtra note."}],
+            "usage": {"input_tokens": 100, "output_tokens": 30},
+        }
+        return 200, {}, json.dumps(payload).encode("utf-8")
+
+    cred_path = tmp_path / "creds.json"
+    store = CredentialStore(cred_path)
+    store.save("sk-ant-synthetic0000111122223333")
+
+    # 1. api_client global default system prompt stays untouched for standalone callers!
+    standalone = DirectAPIRunner(credential_store=store, transport=transport)
+    ant_cfg = default_api_config("anthropic")
+    standalone.run_api_turn(api_config=ant_cfg, access_mode="byok", tier="main", prompt="Standalone check", web_research=False)
+    assert "Reply style (glanceable while playing):" not in captured[0]["body"]["system"][0]["text"]
+    assert "WoW Forever Helper, a concise, read-only World of Warcraft companion." in captured[0]["body"]["system"][0]["text"]
+
+    # 2. ActiveCompanionEngine forwards byte-identical ACTIVE_MAIN_SYSTEM_PROMPT across turns without bloating api_messages.json!
+    captured.clear()
+    engine = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        credential_path=cred_path,
+        api_transport=transport,
+        roots_fn=lambda _c=None: [],
+    )
+    try:
+        ant_cfg["privacy_acknowledged"] = True
+        engine.set_access_settings(access_mode="byok", api_config=ant_cfg)
+
+        for msg in ("What next for Synthetic Delivery?", "What about my bracers?"):
+            assert engine.send_user_message(msg) is True
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and engine._main_inflight:
+                time.sleep(0.02)
+
+        assert len(captured) == 2
+        sys_turn1 = captured[0]["body"]["system"][0]["text"]
+        sys_turn2 = captured[1]["body"]["system"][0]["text"]
+        assert sys_turn1 == ACTIVE_MAIN_SYSTEM_PROMPT
+        assert sys_turn1 == sys_turn2  # Byte-identical system prefix across turns.
+
+        # api_messages.json stores compact reminders, NEVER repeating the full register header.
+        hist_path = engine.store.session_dir(engine.meta["id"]) / "api_messages.json"
+        hist = json.loads(hist_path.read_text(encoding="utf-8"))
+        user_turns = [m["text"] for m in hist["messages"] if m["role"] == "user"]
+        assert len(user_turns) == 2
+        for ut in user_turns:
+            assert "Reply style (glanceable while playing):" not in ut
+            assert ut.startswith("Reply register:")
+
+        # session.json keeps exact {at, role, text} schema and verbatim assistant reply.
+        sess = json.loads((engine.store.session_dir(engine.meta["id"]) / "session.json").read_text(encoding="utf-8"))
+        assistant_entries = [e for e in sess["transcript"] if e["role"] == "assistant"]
+        assert len(assistant_entries) == 2
+        assert set(assistant_entries[0].keys()) == {"at", "role", "text"}
+        assert assistant_entries[0]["text"] == "Turn in Synthetic Delivery at Testvale (42.1, 65.9).\n\n---\n\nExtra note."
+
+        # Simple chat mode via Direct API also sends stable simple system prompt.
+        captured.clear()
+        engine.set_simple_mode(True)
+        engine.set_simple_thinking("quick")
+        assert engine.send_user_message("Quick vendor question") is True
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and engine._main_inflight:
+            time.sleep(0.02)
+        assert len(captured) == 1
+        assert "Quick mode:" in captured[0]["body"]["system"][0]["text"]
+        assert "Reply style (glanceable while playing):" in captured[0]["body"]["system"][0]["text"]
+    finally:
+        engine.close()
