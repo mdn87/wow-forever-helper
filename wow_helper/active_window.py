@@ -36,6 +36,7 @@ from .appearance import (
     append_turn,
     appearance_font,
     appearance_settings,
+    insert_markdown,
     resolved_appearance,
     style_text,
 )
@@ -45,6 +46,7 @@ from .interface import InterfaceDialog, WindowOpacity, interface_settings
 from .journal import JournalService
 from .journal_ui import JournalDialog, style_journal_tree
 from .markdown_text import extract_commands, valid_http_url
+from .reply_register import fold_toggle_label, split_reply_fold
 from .theme import (
     BusyBar,
     apply_text_size,
@@ -632,6 +634,10 @@ class ActiveCompanionWindow:
         self._clarify_widget = None
         self._clarify_question = None
         self._reply_messages = []
+        self._reply_folds = []
+        self._reply_fold_map = {}
+        self._reply_fold_counter = 0
+        self._latest_reply_fold_id = None
         self._cmd_buttons = []
         self._ribbon_expanded = False
         self._held_enter = False
@@ -667,6 +673,7 @@ class ActiveCompanionWindow:
         self.root.protocol("WM_DELETE_WINDOW", lambda: manager.close_window(self))
         self.root.bind("<Configure>", self._configure, add="+")
         self.root.bind("<Control-f>", lambda _e: self.show_find(), add="+")
+        self.root.bind("<Alt-m>", lambda _e: (self.toggle_last_reply_detail(), "break")[1], add="+")
         self._place()
 
         self.chrome = WindowFrame(
@@ -926,7 +933,7 @@ class ActiveCompanionWindow:
 
         self.busy_bar = BusyBar(self.chat_host, side="bottom", fill="x", pady=(2, 0))
 
-        # Quick reply actions bar (Copy / Save note / 1-click /cmd copy)
+        # Quick reply actions bar (Copy / Save note / More / 1-click /cmd copy)
         self.reply_bar = tk.Frame(self.chat_host, bg=colors.PANEL)
         self.copy_reply_btn = ttk.Button(self.reply_bar, text="Copy reply", style="Agent.TButton", command=self.copy_last_reply)
         self.copy_reply_btn.pack(side="left", padx=(0, 4))
@@ -934,6 +941,8 @@ class ActiveCompanionWindow:
         self.save_note_btn = ttk.Button(self.reply_bar, text="Save note", style="Agent.TButton", command=self.save_last_reply_note)
         self.save_note_btn.pack(side="left", padx=(0, 4))
         attach_tooltip(self.save_note_btn, "Save the latest reply to your local session journal")
+        self.more_reply_btn = ttk.Button(self.reply_bar, text="More", style="Agent.TButton", command=self.toggle_last_reply_detail)
+        attach_tooltip(self.more_reply_btn, "Show or hide extra detail from the latest reply without another AI call (Alt+M)")
 
         # Transcript Text widget (height=1, width=1 so it yields smoothly to bottom controls at min height)
         tframe = self._transcript_frame = tk.Frame(self.chat_host, bg=colors.PANEL)
@@ -941,8 +950,12 @@ class ActiveCompanionWindow:
         self.transcript = tk.Text(
             tframe, height=1, width=1, wrap="word", state="disabled", bd=0, highlightthickness=1,
             highlightbackground=colors.EDGE, padx=8, pady=6, exportselection=True, cursor="xterm",
+            takefocus=True,
         )
+        self.transcript._default_cursor = "xterm"
         self._wire_selectable_text(self.transcript)
+        self.transcript.bind("<Return>", self._on_transcript_activate_fold, add="+")
+        self.transcript.bind("<space>", self._on_transcript_activate_fold, add="+")
         tscroll = ttk.Scrollbar(tframe, command=self.transcript.yview)
         self.transcript.configure(yscrollcommand=tscroll.set)
         tscroll.pack(side="right", fill="y")
@@ -1626,14 +1639,190 @@ class ActiveCompanionWindow:
         except Exception:
             pass
 
+    def _clear_reply_folds(self):
+        """Release all fold marks, tag bindings, detail links, and state without touching saved transcripts."""
+        if not self.closed and self.transcript.winfo_exists():
+            link_map = getattr(self.transcript, "_md_links", None)
+            for rec in self._reply_folds:
+                if isinstance(link_map, dict):
+                    for ltag in rec["detail_link_tags"]:
+                        link_map.pop(ltag, None)
+                        try:
+                            self.transcript.tag_delete(ltag)
+                        except Exception:
+                            pass
+                try:
+                    self.transcript.tag_delete(rec["toggle_tag"])
+                except Exception:
+                    pass
+            try:
+                stale_marks = [m for m in self.transcript.mark_names() if m.startswith("reply-fold-")]
+                if stale_marks:
+                    self.transcript.mark_unset(*stale_marks)
+            except Exception:
+                pass
+        self._reply_folds.clear()
+        self._reply_fold_map.clear()
+        self._latest_reply_fold_id = None
+
+    def _bind_fold_toggle(self, tag, fold_id):
+        default_cursor = getattr(self.transcript, "_default_cursor", "xterm")
+        self.transcript.tag_bind(tag, "<Button-1>", lambda _e, fid=fold_id: (self.toggle_reply_detail(fid), "break")[1])
+        self.transcript.tag_bind(tag, "<Enter>", lambda _e: self.transcript.configure(cursor="hand2"))
+        self.transcript.tag_bind(tag, "<Leave>", lambda _e: self.transcript.configure(cursor=default_cursor))
+
+    def _attach_reply_fold(self, fold, *, reply_index, turn_start):
+        self._reply_fold_counter += 1
+        fold_id = f"fold-{self._reply_fold_counter}"
+        turn_mark = f"reply-fold-turn-{fold_id}"
+        start_mark = f"reply-fold-start-{fold_id}"
+        end_mark = f"reply-fold-end-{fold_id}"
+        toggle_tag = f"reply-fold-toggle-{fold_id}"
+        label = fold_toggle_label(fold, expanded=False)
+
+        self.transcript.mark_set(turn_mark, turn_start)
+        self.transcript.mark_gravity(turn_mark, "left")
+        self.transcript.mark_set(start_mark, "end-1c")
+        self.transcript.mark_gravity(start_mark, "left")
+        self.transcript.insert("end", "\n", ("body", "assistant"))
+        self.transcript.insert("end", label, ("body", "assistant", "md_more", toggle_tag))
+        self.transcript.mark_set(end_mark, "end-1c")
+        self.transcript.mark_gravity(end_mark, "left")
+        self._bind_fold_toggle(toggle_tag, fold_id)
+
+        rec = {
+            "id": fold_id,
+            "reply_index": reply_index,
+            "fold": fold,
+            "expanded": False,
+            "turn_mark": turn_mark,
+            "start_mark": start_mark,
+            "end_mark": end_mark,
+            "toggle_tag": toggle_tag,
+            "detail_link_tags": [],
+        }
+        self._reply_folds.append(rec)
+        self._reply_fold_map[fold_id] = rec
+        return rec
+
+    def _fold_id_at_index(self, index="insert"):
+        if self.closed or not self.transcript.winfo_exists():
+            return None
+        try:
+            tags = self.transcript.tag_names(index)
+        except Exception:
+            tags = ()
+        for tag in tags:
+            if tag.startswith("reply-fold-toggle-"):
+                fid = tag[len("reply-fold-toggle-"):]
+                if fid in self._reply_fold_map:
+                    return fid
+        names = set(self.transcript.mark_names())
+        for rec in self._reply_folds:
+            tmark, emark = rec["turn_mark"], rec["end_mark"]
+            if tmark in names and emark in names:
+                try:
+                    if self.transcript.compare(index, ">=", tmark) and self.transcript.compare(index, "<=", emark):
+                        return rec["id"]
+                except Exception:
+                    continue
+        return None
+
+    def _on_transcript_activate_fold(self, _event=None):
+        fid = self._fold_id_at_index("insert")
+        if fid is not None:
+            self.toggle_reply_detail(fid)
+            return "break"
+        return None
+
+    def toggle_reply_detail(self, fold_id, *, refresh_find=True):
+        """Expand or collapse an assistant reply's extra detail in-place with zero model calls.
+
+        Never steals focus and never jumps the transcript scroll to the end.
+        """
+        rec = self._reply_fold_map.get(fold_id)
+        if rec is None or self.closed or not self.transcript.winfo_exists():
+            return None
+        start_mark = rec["start_mark"]
+        end_mark = rec["end_mark"]
+        marks = set(self.transcript.mark_names())
+        if start_mark not in marks or end_mark not in marks:
+            return None
+
+        y_top = self.transcript.yview()[0]
+        new_expanded = not rec["expanded"]
+
+        link_map = getattr(self.transcript, "_md_links", None)
+        if isinstance(link_map, dict):
+            for ltag in rec["detail_link_tags"]:
+                link_map.pop(ltag, None)
+                try:
+                    self.transcript.tag_delete(ltag)
+                except Exception:
+                    pass
+        rec["detail_link_tags"] = []
+
+        self.transcript.configure(state="normal")
+        self.transcript.delete(start_mark, end_mark)
+        self.transcript.mark_gravity(end_mark, "right")
+        if new_expanded:
+            self.transcript.insert(end_mark, "\n", ("body", "assistant"))
+            rec["detail_link_tags"] = insert_markdown(
+                self.transcript,
+                rec["fold"].detail,
+                "assistant",
+                index=end_mark,
+                on_link=self._open_link,
+            )
+            self.transcript.insert(end_mark, "\n", ("body", "assistant"))
+            self.transcript.insert(
+                end_mark,
+                fold_toggle_label(rec["fold"], expanded=True),
+                ("body", "assistant", "md_more", rec["toggle_tag"]),
+            )
+        else:
+            self.transcript.insert(end_mark, "\n", ("body", "assistant"))
+            self.transcript.insert(
+                end_mark,
+                fold_toggle_label(rec["fold"], expanded=False),
+                ("body", "assistant", "md_more", rec["toggle_tag"]),
+            )
+        self.transcript.mark_gravity(end_mark, "left")
+        self.transcript.configure(state="disabled")
+        rec["expanded"] = new_expanded
+
+        if fold_id == self._latest_reply_fold_id:
+            self.more_reply_btn.configure(text="Less" if new_expanded else "More")
+        if refresh_find and self._find_bar.winfo_manager():
+            self._update_find()
+        self.transcript.yview_moveto(y_top)
+        return new_expanded
+
+    def toggle_last_reply_detail(self):
+        if self._latest_reply_fold_id:
+            return self.toggle_reply_detail(self._latest_reply_fold_id)
+        return None
+
     def _append_chat_line(self, role, text):
         self.transcript.configure(state="normal")
         if role in ("user", "assistant"):
-            append_turn(
-                self.transcript, text, role,
-                on_link=self._open_link,
-                on_copy=self._copy_text if role == "assistant" else None,
-            )
+            fold = split_reply_fold(text) if role == "assistant" else None
+            if role == "assistant" and fold is not None and fold.has_detail:
+                body_start, _ = append_turn(
+                    self.transcript, fold.lead, role,
+                    on_link=self._open_link,
+                    on_copy=self._copy_text,
+                )
+                rec = self._attach_reply_fold(fold, reply_index=len(self._reply_messages), turn_start=body_start)
+                self._latest_reply_fold_id = rec["id"]
+            else:
+                append_turn(
+                    self.transcript, text, role,
+                    on_link=self._open_link,
+                    on_copy=self._copy_text if role == "assistant" else None,
+                )
+                if role == "assistant":
+                    self._latest_reply_fold_id = None
             if role == "assistant":
                 self._reply_messages.append(text)
                 self.view.history_cache[self.view.selection_key] = [
@@ -1655,6 +1844,7 @@ class ActiveCompanionWindow:
         self.transcript.see("end")
 
     def _render_session_history(self):
+        self._clear_reply_folds()
         self.transcript.configure(state="normal")
         self.transcript.delete("1.0", "end")
         self.transcript._md_links = {}
@@ -1662,6 +1852,14 @@ class ActiveCompanionWindow:
         self._reply_messages.clear()
         for entry in self.engine.meta.get("transcript", []):
             self._append_chat_line(entry.get("role", "system"), entry.get("text", ""))
+        if not self._reply_messages:
+            for btn in self._cmd_buttons:
+                btn.destroy()
+            self._cmd_buttons = []
+            if self.more_reply_btn.winfo_manager():
+                self.more_reply_btn.pack_forget()
+            if self.reply_bar.winfo_manager():
+                self.reply_bar.pack_forget()
         self.caption = f"WoW Companion · {self.engine.meta['name']}"
         self.root.title(self.caption)
         self.chrome.caption.set(self.caption)
@@ -1673,6 +1871,13 @@ class ActiveCompanionWindow:
         for btn in self._cmd_buttons:
             btn.destroy()
         self._cmd_buttons = []
+        latest_rec = self._reply_fold_map.get(self._latest_reply_fold_id) if self._latest_reply_fold_id else None
+        if latest_rec is not None:
+            self.more_reply_btn.configure(text="Less" if latest_rec["expanded"] else "More")
+            if not self.more_reply_btn.winfo_manager():
+                self.more_reply_btn.pack(side="left", padx=(0, 4))
+        elif self.more_reply_btn.winfo_manager():
+            self.more_reply_btn.pack_forget()
         for cmd in extract_commands(reply_text)[:2]:
             label = cmd.splitlines()[0][:24]
             btn = ttk.Button(
@@ -2408,6 +2613,12 @@ class ActiveCompanionWindow:
         needle = self.find_query.get()
         if not needle:
             return
+        needle_cf = needle.casefold()
+        # Expand any collapsed reply whose hidden detail matches so hits are never invisible;
+        # expanded replies stay open after the query is cleared.
+        for rec in self._reply_folds:
+            if not rec["expanded"] and needle_cf in rec["fold"].detail.casefold():
+                self.toggle_reply_detail(rec["id"], refresh_find=False)
         pos = "1.0"
         while True:
             found = self.transcript.search(needle, pos, stopindex="end", nocase=True)
@@ -2555,6 +2766,7 @@ class ActiveCompanionWindow:
     def dispose(self):
         if self.closed:
             return
+        self._clear_reply_folds()
         self.closed = True
         if self._after_id is not None:
             try:

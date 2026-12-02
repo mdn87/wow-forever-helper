@@ -8,6 +8,7 @@ from .build_tutor import bounded, discussion_packet
 from .chat import ChatError
 from .imports import import_record, replace_identity
 from .notebook_ui import DiscussionNotebook
+from .reply_register import COMPANION_REPLY_REGISTER
 from .screen_capture import import_image, paste_image, saved_image
 
 
@@ -54,7 +55,7 @@ def prepare_manual_coaching(form, storage):
         "from aggregate totals. For a later attempt, compare only the explicitly supplied earlier and later notes. "
         "Describe missing coverage and timestamps as unknown. Do not claim this is a Details! export or structured "
         "combat-log analysis. Ask for edition-specific sources when explaining unfamiliar mechanics, and link sources "
-        "actually read. Never send game input or start another capture.")
+        "actually read. Never send game input or start another capture. " + COMPANION_REPLY_REGISTER)
     packet["reports"]["combat"] = packet["reports"].pop("build")
     if path:
         packet["image"] = str(path.resolve())

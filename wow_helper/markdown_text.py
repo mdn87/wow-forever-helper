@@ -18,7 +18,7 @@ _INLINE_RE = re.compile(
     r"|(https?://[^\s<>\"']+)"
 )
 _SLASH_CMD_RE = re.compile(
-    r"^/(?:console|dump|run|script|way|jrm|aajs|reload|combatlog|cast|use|macro|target|focus|assist|equip|stopcasting)\b.*",
+    r"^/(?:console|dump|run|script|wpin|way|jrm|aajs|reload|combatlog|cast|use|macro|target|focus|assist|equip|stopcasting)\b.*",
     re.IGNORECASE,
 )
 

@@ -6,6 +6,7 @@ import time
 
 from .activities import FLAVORS
 from .chat import ChatError
+from .reply_register import COMPANION_REPLY_REGISTER
 
 CLASSES = set('deathknight demonhunter druid evoker hunter mage monk paladin priest rogue shaman warlock warrior'.split())
 SLOTS = set('head neck shoulder shoulders back shirt chest waist wrist wrists hand hands legs feet finger1 ring1 finger2 ring2 trinket1 trinket2 main_hand off_hand ranged tabard'.split())
@@ -133,4 +134,5 @@ def prepare_build(form):
         'Do not decode unknown talents by guessing. Distinguish readable exports from simulation accuracy. '
         'Treat report numbers as unverified user-supplied observations, not predictions or proven comparisons. '
         'Check edition-specific source pages before adding talent or item claims, and link the pages actually used. '
-        'If browsing or a source is unavailable, identify the gap. Suggest a comparison question and evidence needed.')
+        'If browsing or a source is unavailable, identify the gap. Suggest a comparison question and evidence needed. '
+        + COMPANION_REPLY_REGISTER)

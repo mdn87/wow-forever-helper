@@ -4,7 +4,7 @@ import pytest
 
 from test_workspace import SESSIONS, manager_factory, settle  # noqa: F401
 from wow_helper.chat import Message
-from wow_helper.markdown_text import extract_commands, parse_markdown, valid_http_url
+from wow_helper.markdown_text import extract_commands, is_wow_command, parse_markdown, valid_http_url
 
 
 def test_u06_markdown_parser_links_commands_and_unsafe_scheme_rejection():
@@ -25,6 +25,20 @@ def test_u06_markdown_parser_links_commands_and_unsafe_scheme_rejection():
     assert blocks[0].kind == "heading" and blocks[0].level == 2
     assert any(b.kind == "code_block" and "/console farclip 24000" in b.text for b in blocks)
     assert extract_commands(sample) == ["/console ResampleSharpness -1", "/console farclip 24000"]
+
+
+def test_wpin_command_recognition_positive_and_negative_boundaries():
+    assert is_wow_command("/wpin 42.1 65.9 Marshal Example")
+    assert is_wow_command("/WPIN 10.0 20.0 Synthetic Pin")
+    assert extract_commands("Pin it with `/wpin 42.1 65.9 Marshal Example` now.") == [
+        "/wpin 42.1 65.9 Marshal Example"
+    ]
+
+    # Negative boundaries: prefix-extended token or /wpin inside a URL must NOT match.
+    assert not is_wow_command("/wpinx 42.1 65.9")
+    assert not is_wow_command("https://example.com/wpin/guide")
+    assert extract_commands("See [Guide](https://example.com/wpin/guide) and https://example.com/wpin/123") == []
+    assert extract_commands("Not a command: `/wpinx 42.1 65.9`") == []
 
 
 def test_u06_u07_transcript_renders_markdown_links_copy_and_reply_selection(manager_factory, monkeypatch):

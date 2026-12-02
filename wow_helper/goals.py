@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from .chat import ChatError
+from .reply_register import COMPANION_REPLY_REGISTER
 
 KINDS = ('Free text', 'Item', 'Mount', 'Recipe', 'Quest')
 STATES = ('Planned', 'In progress', 'Done')
@@ -19,7 +20,8 @@ RESEARCH_INSTRUCTIONS = (
     'agent suggestions from the player’s decisions and manually reported progress. Missing evidence never '
     'proves ownership or completion. Ask only for missing facts that materially change the plan. '
     'Do not claim to update saved goals. The player reviews and saves suggestions explicitly. '
-    'Never send game input or run gameplay automation.'
+    'Never send game input or run gameplay automation. '
+    + COMPANION_REPLY_REGISTER
 )
 
 

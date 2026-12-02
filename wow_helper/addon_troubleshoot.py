@@ -7,6 +7,7 @@ from .build_tutor import bounded, discussion_packet
 from .chat import ChatError
 from .imports import CONTEXT_FILE_LIMIT, import_record, replace_identity
 from .notebook_ui import DiscussionNotebook
+from .reply_register import COMPANION_REPLY_REGISTER
 
 PHASES = ('Diagnose', 'Review retry')
 LOCALS = ('Omit locals', 'Include locals')
@@ -95,7 +96,7 @@ def prepare_troubleshoot(form):
         'the original and retry attempts, describe what changed without claiming a fix from a stack trace alone. '
         'Check the addon’s own pages or issue tracker for known errors and link the pages actually read; if sources '
         'are unavailable, state the uncertainty. Do not ask the player to run scripts, edit SavedVariables by hand, '
-        'install unknown files, or send game input.')
+        'install unknown files, or send game input. ' + COMPANION_REPLY_REGISTER)
     packet['reports']['addon_error'] = packet['reports'].pop('build')
     from .runtime_paths import skills_dir
     packet['skills'] = [{'name': 'Addon troubleshooting', 'instructions': read_note(skills_dir() / SKILL / 'SKILL.md')}]
