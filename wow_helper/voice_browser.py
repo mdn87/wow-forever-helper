@@ -23,7 +23,9 @@ from urllib.request import urlopen
 from .chat import ROOT
 
 PORT = 9231
-PROFILE = ROOT / ".runtime" / "voice-browser" / "profile"
+from .runtime_paths import runtime_root
+
+PROFILE = runtime_root() / "voice-browser" / "profile"
 START_URL = "about:blank"
 TIMEOUT = 6.0
 READ_CHARS = 900

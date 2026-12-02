@@ -630,6 +630,8 @@ class ActiveCompanionWindow:
         self._ribbon_expanded = False
         self._held_enter = False
         self._main_busy = False
+        self._ai_setup_dismissed = False
+        self._coach_step_id = None
 
         self.bounds = window_bounds(
             engine.config.get("bounds") or ACTIVE_DEFAULT_BOUNDS, manager.areas, ACTIVE_MINIMUM,
@@ -1235,6 +1237,16 @@ class ActiveCompanionWindow:
     # -- Inline Smart Focus Coach (4 auto-completing Beginner milestones) --------------------------
 
     def _current_coach_step(self):
+        if not self._ai_setup_dismissed and self.engine.needs_ai_setup():
+            return {
+                "id": "connect_ai",
+                "title": "Connect AI access to get started",
+                "body": (
+                    "Paste your tester invite token (wfh1:…) or BYOK API key — no AI subscription needed. "
+                    "You can also switch to a local Claude, Codex, or Agy CLI."
+                ),
+                "action_label": "Connect AI access…",
+            }
         if self.engine.simple_mode or self.engine.advanced_mode or not self.engine.show_tooltips:
             return None
         done = set(self.engine.config.get("coach_completed") or ())
@@ -1285,11 +1297,13 @@ class ActiveCompanionWindow:
         return None
 
     def coach_tip_text(self):
+        step = self._current_coach_step()
+        if step is not None and step["id"] == "connect_ai":
+            return f"{step['title']}. {step['body']}"
         if not self.engine.show_tooltips:
             return "Tooltips and guided tips are currently off. Say 'turn on tooltips' or enable them in Settings."
         if self.engine.advanced_mode:
             return "Smart Focus onboarding tips are shown in Beginner mode. Say 'switch to beginner mode' to view them."
-        step = self._current_coach_step()
         if step is None:
             return "All Smart Focus onboarding steps are complete."
         return f"{step['title']}. {step['body']}"
@@ -1308,6 +1322,14 @@ class ActiveCompanionWindow:
         self._coach_title_var.set(step["title"])
         self._coach_body_var.set(step["body"])
         self._coach_action_btn.configure(text=step["action_label"])
+        if step["id"] == "connect_ai":
+            self._coach_skip_btn.configure(text="Later")
+            if self._coach_hide_btn.winfo_manager():
+                self._coach_hide_btn.pack_forget()
+        else:
+            self._coach_skip_btn.configure(text="Skip")
+            if not self._coach_hide_btn.winfo_manager():
+                self._coach_hide_btn.pack(side="right")
         colors = palette(self.root)
         self._coach_frame.configure(bg=colors.TITLE, highlightbackground=colors.ACCENT)
         self._coach_title_label.configure(bg=colors.TITLE, fg=colors.ACCENT)
@@ -1320,7 +1342,9 @@ class ActiveCompanionWindow:
 
     def _run_coach_action(self):
         step_id = self._coach_step_id
-        if step_id == "connect_wow":
+        if step_id == "connect_ai":
+            self.show_api_access()
+        elif step_id == "connect_wow":
             self.manager.show_setup_health(self)
         elif step_id == "start_observing":
             self.set_observing(True)
@@ -1339,6 +1363,10 @@ class ActiveCompanionWindow:
                 self._render_coach()
 
     def _skip_coach_step(self):
+        if self._coach_step_id == "connect_ai":
+            self._ai_setup_dismissed = True
+            self._render_coach()
+            return
         if self._coach_step_id:
             self.engine.mark_coach_milestone(self._coach_step_id)
             self._render_coach()
@@ -2459,7 +2487,10 @@ class ActiveCompanionWindow:
             self._sync_observer_chrome()
             self._render_coach()
         elif kind in ("access_changed", "api_usage_updated"):
+            if kind == "access_changed" and not self.engine.needs_ai_setup():
+                self._ai_setup_dismissed = False
             self._sync_observer_chrome()
+            self._render_coach()
             if not self._main_busy:
                 self.status.set(self._ready_status_text())
             if self._api_access_dialog is not None and not self._api_access_dialog.closed:

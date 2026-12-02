@@ -126,30 +126,24 @@ def restart_existing(layout_path, *, api=None, timeout=10):
 
 def start_restart(hotkey):
     """Start only our own fixed restart command, keeping the current UI on failure."""
-    executable = Path(sys.executable)
-    if os.name == "nt" and executable.with_name("pythonw.exe").is_file():
-        executable = executable.with_name("pythonw.exe")
+    from .runtime_paths import process_cwd, self_command
+    cmd = self_command("chat", "--restart", "--hotkey", hotkey)
     return subprocess.Popen(
-        [str(executable), "-m", "wow_helper", "chat", "--restart", "--hotkey", hotkey],
-        cwd=Path(__file__).resolve().parents[1], shell=False,
+        cmd,
+        cwd=process_cwd(), shell=False,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
 
 
 def start_legacy(hotkey="H"):
     """Launch the developer-only legacy workspace (`chat --legacy`) without a console window."""
+    from .runtime_paths import process_cwd, self_command
     if hotkey not in HOTKEYS:
         hotkey = "H"
-    executable = Path(sys.executable)
-    if getattr(sys, "frozen", False):
-        cmd = [str(executable), "chat", "--legacy", "--hotkey", hotkey]
-    else:
-        if os.name == "nt" and executable.with_name("pythonw.exe").is_file():
-            executable = executable.with_name("pythonw.exe")
-        cmd = [str(executable), "-m", "wow_helper", "chat", "--legacy", "--hotkey", hotkey]
+    cmd = self_command("chat", "--legacy", "--hotkey", hotkey)
     return subprocess.Popen(
         cmd,
-        cwd=Path(__file__).resolve().parents[1], shell=False,
+        cwd=process_cwd(), shell=False,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
 

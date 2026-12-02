@@ -7,8 +7,9 @@ import sqlite3
 import time
 
 from .assist import ACTION, Assistant, AssistError
+from .runtime_paths import runtime_root
 
-SETTINGS = Path(__file__).resolve().parents[1] / ".runtime" / "companion.json"
+SETTINGS = runtime_root() / "companion.json"
 # live_test_guide.MOMENTS keys, listed here so building the parser imports nothing more.
 LIVE_TEST_MOMENTS = ("login", "play", "fight", "town", "logout", "anytime")
 
@@ -386,8 +387,8 @@ def main(argv=None):
         print(context_probe.as_text(report) if args.text else json.dumps(report))
         return code
     try:
-        # Anchor to the checkout, not caller CWD: retries share one deduplication store.
-        store = Path(__file__).resolve().parents[1] / ".runtime" / "assist.sqlite"
+        # Anchor to runtime root, not caller CWD: retries share one deduplication store.
+        store = runtime_root() / "assist.sqlite"
         assistant = Assistant(store, None)
         if args.command == "request" and args.execute:
             if assistant.stubbed():

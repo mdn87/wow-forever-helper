@@ -100,7 +100,8 @@ class SetupHealthDialog(JournalDialog):
         self.parent = window.root
         activity = manager.activity_factory()
         self.settings_path = Path(settings_path) if settings_path else activity.settings
-        self.assist_path = Path(assist_path) if assist_path else ROOT / ".runtime" / "assist.sqlite"
+        from .runtime_paths import runtime_root
+        self.assist_path = Path(assist_path) if assist_path else runtime_root() / "assist.sqlite"
         self.roots_fn = roots_fn or wtf.roots
         self.install_fn = install_fn or wtf.install_addon
         self.closed = False

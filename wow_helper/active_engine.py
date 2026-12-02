@@ -61,6 +61,7 @@ from .api_keys import CredentialStore
 from .chat import CHAT_STATE, ChatError, ROOT, write_json
 from .codex_chat import codex_executable, process_options
 from .model_settings import validate as validate_model
+from .runtime_paths import process_cwd
 from .savedvars import SavedVariablesError, read_stable
 from .screen_capture import capture_game, saved_image
 
@@ -396,7 +397,7 @@ class ProviderCLIRunner:
         try:
             with events.open("wb") as out_f, stderr_path.open("wb") as err_f:
                 proc = subprocess.Popen(
-                    args, cwd=ROOT, stdin=subprocess.PIPE, stdout=out_f, stderr=err_f,
+                    args, cwd=process_cwd(), stdin=subprocess.PIPE, stdout=out_f, stderr=err_f,
                     env=env, **process_options(),
                 )
                 try:
@@ -681,6 +682,15 @@ class ActiveCompanionEngine:
             pass
         return out
 
+    def needs_ai_setup(self):
+        """Return True when the real turn runner has no usable API key or local CLI yet."""
+        if not isinstance(self.runner, ActiveTurnRunner):
+            return False
+        if self.is_api_mode:
+            return (not self.credentials.status()["present"]) or (not self.api_config.get("base_url"))
+        avail = self.check_cli_availability()
+        return not any(avail.values())
+
     def set_access_settings(self, *, access_mode, provider=None, api_config=None, api_key=None, clear_key=False):
         if access_mode not in ACCESS_MODES:
             raise ChatError("Choose Tester/Sponsored Key, BYOK, or Local Subscription CLI.")
@@ -827,23 +837,19 @@ class ActiveCompanionEngine:
     def _mcp_spec(self):
         if not self.meta:
             return None
-        py = sys.executable
-        if os.name == "nt":
-            pyw = Path(py).with_name("pythonw.exe")
-            if pyw.is_file():
-                py = str(pyw)
-        return {
-            "command": py,
-            "args": [
-                "-m", "wow_helper", "active-tools",
-                "--session-root", str(self.session_root.resolve()),
-                "--session-id", self.meta["id"],
-                "--settings-path", str(self.settings_path.resolve()),
-                "--config-path", str(self.config_path.resolve()),
-                "--journal-storage", str(self.journal_storage.resolve()),
-            ],
-            "env": {"PYTHONPATH": str(ROOT), COMPANION_TOOL_TOKEN: self._mcp_token},
-        }
+        from .runtime_paths import is_frozen, self_command
+        cmd = self_command(
+            "active-tools",
+            "--session-root", str(self.session_root.resolve()),
+            "--session-id", self.meta["id"],
+            "--settings-path", str(self.settings_path.resolve()),
+            "--config-path", str(self.config_path.resolve()),
+            "--journal-storage", str(self.journal_storage.resolve()),
+        )
+        env = {COMPANION_TOOL_TOKEN: self._mcp_token}
+        if not is_frozen():
+            env["PYTHONPATH"] = str(ROOT)
+        return {"command": cmd[0], "args": cmd[1:], "env": env}
 
     # -- Snapshot watcher (read-only local SavedVariables) ----------------------------------------
 

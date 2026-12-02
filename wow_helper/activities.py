@@ -123,7 +123,8 @@ def _maybe_enrich_forever(step, data, flavor):
 class ActivityService:
     def __init__(self, storage=CHAT_STATE, *, settings=None):
         self.storage = Path(storage)
-        self.settings = Path(settings) if settings else ROOT.parent / ".runtime" / "companion.json"
+        from .runtime_paths import runtime_root
+        self.settings = Path(settings) if settings else runtime_root() / "companion.json"
 
     def reports(self, steps, flavor):
         if not steps:
@@ -165,7 +166,9 @@ class ActivityService:
 
     def prepare(self, kind, profile, *, journal_id=None, image=None, task=None):
         reports = self.reports(profile["steps"], profile["flavor"])
-        skills = [{"name": SKILLS[key], "instructions": read_note(ROOT / "skills" / key / "SKILL.md")}
+        from .runtime_paths import skills_dir
+        skills_root = skills_dir()
+        skills = [{"name": SKILLS[key], "instructions": read_note(skills_root / key / "SKILL.md")}
                   for key in profile["skills"]]
         skills += [{"name": Path(path).name, "instructions": read_note(path)} for path in profile["skill_files"]]
         files = [{"name": Path(path).name, "text": read_note(path)} for path in profile["context_files"]]

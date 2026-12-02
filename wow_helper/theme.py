@@ -14,7 +14,9 @@ ACCENT = "#ffda55"
 EDGE = "#8f7545"
 EDITOR = "#131210"
 TITLE = "#211910"
-ASSETS = Path(__file__).with_name("assets")
+from .runtime_paths import assets_dir
+
+ASSETS = assets_dir()
 _private_font_loaded = False
 
 

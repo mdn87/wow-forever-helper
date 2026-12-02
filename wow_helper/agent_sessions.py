@@ -325,8 +325,16 @@ class AgentSessions:
             meta["active"] = request_id
             write_json(folder / "session.json", meta)
             try:
-                subprocess.Popen([sys.executable, "-m", "wow_helper.agent_sessions", str(self.storage.resolve()),
-                                  session.id, request_id], cwd=ROOT, stdin=subprocess.DEVNULL,
+                from .runtime_paths import process_cwd, self_module_command
+                turn_cmd = self_module_command(
+                    "wow_helper.agent_sessions",
+                    str(self.storage.resolve()),
+                    session.id,
+                    request_id,
+                    internal_flag="--internal-agent-turn",
+                    prefer_windowless=False,
+                )
+                subprocess.Popen(turn_cmd, cwd=process_cwd(), stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **process_options())
             except OSError:
                 request.update(status="failed", error="The agent process could not start. Your message was not delivered.")

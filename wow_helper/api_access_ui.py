@@ -378,6 +378,7 @@ class AIAccessDialog(JournalDialog):
                 return
             self.window._sync_observer_chrome()
             self.window._sync_mode_ui(rebuild_menu=False)
+            self.window._render_coach()
             self.notice.set(f"Switched to Local Subscription CLI ({self.byos_provider_var.get().title()}).")
             self._refresh_views()
             return
@@ -406,6 +407,7 @@ class AIAccessDialog(JournalDialog):
         self.key_input_var.set("")
         self.window._sync_observer_chrome()
         self.window._sync_mode_ui(rebuild_menu=False)
+        self.window._render_coach()
         self._refresh_views()
         self.notice.set("Saved encrypted API key and activated API mode. Checking connection…")
         self.test_connection(auto=True)

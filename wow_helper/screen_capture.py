@@ -149,9 +149,13 @@ def crop_region(image, region, expected_size):
 def capture_game(storage, flavor, *, region=None, expected_size=None):
     if os.name != "nt":
         raise ChatError("Live capture requires Windows. Open an image instead.")
+    from .runtime_paths import self_module_command
     path = Path(storage) / "captures" / (str(uuid.uuid4()) + ".png")
     path.parent.mkdir(parents=True, exist_ok=True)
-    args = [sys.executable, "-m", "wow_helper.screen_capture", str(path), flavor]
+    args = self_module_command(
+        "wow_helper.screen_capture", str(path), flavor,
+        internal_flag="--internal-capture", prefer_windowless=False,
+    )
     if region is not None:
         args.append(json.dumps({'region': region, 'size': expected_size}))
     try:

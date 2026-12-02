@@ -86,7 +86,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if os.name != "nt":
         return 2
-    root = Path(__file__).resolve().parents[1] / ".runtime" / "live-gear-proof"
+    from .runtime_paths import runtime_root
+    root = runtime_root() / "live-gear-proof"
     folder = root / str(uuid.uuid4())
     folder.mkdir(parents=True)
 

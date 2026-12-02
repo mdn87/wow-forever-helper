@@ -16,6 +16,7 @@ import uuid
 from .chat import CHAT_STATE, ROOT, ChatError
 from .journal import JournalService, bounded_text, identifier, metadata
 from .imports import replace_identity
+from .runtime_paths import ENV_DATA_DIR, is_frozen, runtime_root
 from .window_state import LayoutLock
 
 MAX_STATE_BYTES = 4_000_000
@@ -81,8 +82,13 @@ class PublicationService:
 
     def _safe(self, path):
         try:
-            runtime = (ROOT / ".runtime").resolve()
-            allowed = (runtime.is_relative_to(ROOT.resolve()) and self.storage.is_relative_to(runtime)
+            if is_frozen() or os.environ.get(ENV_DATA_DIR, "").strip():
+                runtime = runtime_root().resolve()
+                root_ok = True
+            else:
+                runtime = (ROOT / ".runtime").resolve()
+                root_ok = runtime.is_relative_to(ROOT.resolve())
+            allowed = (root_ok and self.storage.is_relative_to(runtime)
                        and self.storage.resolve() == self.storage and path.resolve().is_relative_to(self.storage)
                        and not path.is_symlink())
         except (OSError, RuntimeError):
@@ -196,14 +202,14 @@ class PublicationService:
         return grant
 
     def _launch_descriptor(self, grant_id, token):
-        executable = Path(sys.executable)
-        if os.name == "nt":
-            executable = executable.with_name("pythonw.exe")
-            if not executable.is_file():
-                raise ChatError("A windowless Python executable is required for the local tool server.")
-        return {"command": str(executable),
-                "args": ["-m", "wow_helper", "published-tools", "serve", "--grant-id", grant_id],
-                "env": {"PYTHONPATH": str(ROOT), "WOW_HELPER_TOOL_TOKEN": token}}
+        from .runtime_paths import is_frozen, self_command
+        cmd = self_command("published-tools", "serve", "--grant-id", grant_id, require_windowless=True)
+        if not cmd:
+            raise ChatError("A windowless Python executable is required for the local tool server.")
+        env = {"WOW_HELPER_TOOL_TOKEN": token}
+        if not is_frozen():
+            env["PYTHONPATH"] = str(ROOT)
+        return {"command": cmd[0], "args": cmd[1:], "env": env}
 
     def create(self, provider, session_id, *, hours=24):
         if provider not in {"codex", "claude"} or type(hours) is not int or not 1 <= hours <= 168:

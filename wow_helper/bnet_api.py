@@ -22,8 +22,10 @@ import urllib.parse
 import urllib.request
 import uuid
 
-ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CACHE_DIR = ROOT / ".runtime" / "bnet-cache"
+from .runtime_paths import REPO_ROOT, runtime_root
+
+ROOT = REPO_ROOT
+DEFAULT_CACHE_DIR = runtime_root() / "bnet-cache"
 
 ENV_CLIENT_ID = "WFH_BNET_CLIENT_ID"
 ENV_CLIENT_SECRET = "WFH_BNET_CLIENT_SECRET"

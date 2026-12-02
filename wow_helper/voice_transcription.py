@@ -15,7 +15,9 @@ from .chat import ChatError, MAX_MESSAGE
 
 RATE = 16000
 MAX_AUDIO = RATE * 2 * 30 + 1024
-MODEL_DIR = Path(__file__).resolve().parents[1] / '.runtime' / 'voice-models' / 'small.en'
+from .runtime_paths import runtime_root
+
+MODEL_DIR = runtime_root() / 'voice-models' / 'small.en'
 MODEL_REPO = 'Systran/faster-whisper-small.en'
 MODEL_REVISION = 'd1d751a5f8271d482d14ca55d9e2deeebbae577f'
 MODEL_FILES = ('config.json', 'model.bin', 'tokenizer.json', 'vocabulary.txt')
