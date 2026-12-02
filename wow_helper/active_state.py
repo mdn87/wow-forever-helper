@@ -32,6 +32,13 @@ ACTIVE_DEFAULT_BOUNDS = {"x": 48, "y": 40, "width": 600, "height": 840}
 BEGINNER_SCOUT_SOFT_CAP = 10
 COACH_MILESTONES = ("connect_wow", "start_observing", "ask_first_question", "use_smart_focus")
 ADVANCED_MODE_REFUSAL = "That requires Advanced mode. Say 'turn on advanced mode' or enable it in Settings."
+SIMPLE_THINKING_LEVELS = ("quick", "medium", "thinking")
+SIMPLE_THINKING_LABELS = {
+    "quick": "Quick",
+    "medium": "Medium",
+    "thinking": "Thinking",
+}
+SIMPLE_MODE_REFUSAL = "Simple chat mode is chat-only. Turn off Simple chat mode in Settings to use observing or scouts."
 
 MAX_CONFIG_BYTES = 256_000
 MAX_SESSION_BYTES = 4_000_000
@@ -106,6 +113,8 @@ def default_active_config():
         "subagent_model": "sonnet",
         "subagent_effort": "low",
         "api": default_api_config("gateway"),
+        "simple_mode": False,
+        "simple_thinking": "medium",
         "advanced_mode": False,
         "show_tooltips": True,
         "coach_completed": [],
@@ -151,6 +160,10 @@ def normalize_active_config(raw):
         cfg["preset"] = "go_crazy"
     elif type(raw.get("advanced_mode")) is bool:
         cfg["advanced_mode"] = raw["advanced_mode"]
+    if type(raw.get("simple_mode")) is bool:
+        cfg["simple_mode"] = raw["simple_mode"]
+    if raw.get("simple_thinking") in SIMPLE_THINKING_LEVELS:
+        cfg["simple_thinking"] = raw["simple_thinking"]
     if type(raw.get("show_tooltips")) is bool:
         cfg["show_tooltips"] = raw["show_tooltips"]
     completed = raw.get("coach_completed")

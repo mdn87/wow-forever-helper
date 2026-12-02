@@ -14,7 +14,7 @@ import difflib
 import re
 import unicodedata
 
-from .active_state import ADVANCED_MODE_REFUSAL, BEGINNER_SCOUT_SOFT_CAP
+from .active_state import ADVANCED_MODE_REFUSAL, BEGINNER_SCOUT_SOFT_CAP, SIMPLE_MODE_REFUSAL, SIMPLE_THINKING_LABELS
 
 MAX_SPOKEN = 1200
 HELP = ("Say a menu item, like open Journal or turn on keep above other windows. In Play mode, say what's next, "
@@ -309,6 +309,12 @@ class Interpreter:
          "browser_more"),
         (r"(?:what's|what is) (?:on )?(?:the |my )?(?:browser|page)(?: showing| on)?|browser status|where is the browser",
          "browser_where"),
+        (r"(?:turn on|enable|switch on|switch to|enter|use) simple(?: chat)? mode|simple(?: chat)? mode(?: on)?",
+         "active_simple_on"),
+        (r"(?:turn off|disable|switch off|exit|leave) simple(?: chat)? mode|simple(?: chat)? mode off",
+         "active_simple_off"),
+        (r"(?:set |use |switch to )?(quick|medium|thinking)(?: mode)?", "active_simple_thinking"),
+        (r"(?:new|clear|reset) chat", "active_simple_new_chat"),
         (r"(?:turn on|enable|switch on|switch to|enter|use) advanced mode|advanced mode on|"
          r"(?:turn off|disable|switch off|exit|leave) beginner mode", "active_advanced_on"),
         (r"(?:turn off|disable|switch off|exit|leave) advanced mode|advanced mode off|"
@@ -401,6 +407,34 @@ class Interpreter:
         return Outcome("browser", "where")
 
     # -- Active Agentic Companion spoken commands
+    def active_simple_on(self):
+        if not self._is_active():
+            return None
+        if self.window.engine.simple_mode:
+            return Outcome("done", "Simple chat mode is already on.")
+        self.window.set_simple_mode(True)
+        return Outcome("done", "Simple chat mode on. Choose Quick, Medium, or Thinking.")
+
+    def active_simple_off(self):
+        if not self._is_active():
+            return None
+        if not self.window.engine.simple_mode:
+            return Outcome("done", "Simple chat mode is already off.")
+        self.window.set_simple_mode(False)
+        return Outcome("done", "Exited Simple chat mode.")
+
+    def active_simple_thinking(self, level):
+        if not self._is_active() or not self.window.engine.simple_mode:
+            return None
+        lvl = self.window.set_simple_thinking(level)
+        return Outcome("done", f"Switched Simple chat to {SIMPLE_THINKING_LABELS[lvl]}.")
+
+    def active_simple_new_chat(self):
+        if not self._is_active() or not self.window.engine.simple_mode:
+            return None
+        self.window.start_fresh_simple_chat()
+        return Outcome("done", "Started a fresh chat.")
+
     def active_advanced_on(self):
         if not self._is_active():
             return None
@@ -412,8 +446,10 @@ class Interpreter:
     def active_advanced_off(self):
         if not self._is_active():
             return None
-        if not self.window.engine.advanced_mode:
+        if not self.window.engine.advanced_mode and not self.window.engine.simple_mode:
             return Outcome("done", "Already in Beginner mode.")
+        if self.window.engine.simple_mode:
+            self.window.engine.config["simple_mode"] = False
         self.window.set_advanced_mode(False)
         return Outcome("done", f"Switched to Beginner mode. Research uses Balanced with a {BEGINNER_SCOUT_SOFT_CAP}-card soft cap.")
 
@@ -473,12 +509,16 @@ class Interpreter:
     def active_pause(self):
         if not self._is_active():
             return None
+        if self.window.engine.simple_mode:
+            return Outcome("refused", SIMPLE_MODE_REFUSAL)
         self.later(lambda: self.window.set_observing(False))
         return Outcome("done", "Paused the 30-second visual observer and nearby scouts.")
 
     def active_resume(self):
         if not self._is_active():
             return None
+        if self.window.engine.simple_mode:
+            return Outcome("refused", SIMPLE_MODE_REFUSAL)
         self.later(lambda: self.window.set_observing(True))
         return Outcome("done", "Observing armed.")
 

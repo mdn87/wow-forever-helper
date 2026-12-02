@@ -25,6 +25,8 @@ def main(argv=None):
                       help="Windows reopen shortcut: Ctrl+Alt+H (default) or Ctrl+Alt+F10")
     chat.add_argument("--legacy", action="store_true",
                       help="Launch the legacy Play/Dev multi-window workspace instead of the Active Companion UI")
+    chat.add_argument("--simple", action="store_true",
+                      help="Launch in Simple chat mode (chat-only with Quick/Medium/Thinking and fresh session on relog)")
     review = commands.add_parser("session-review", help="Print a path-free calibration summary from Active Companion session traces")
     review.add_argument("--session", help="Specific session UUID (omit to aggregate across all sessions)")
     active_tools = commands.add_parser("active-tools", help="Serve local read-only Active Companion tools over MCP stdio")
@@ -258,7 +260,7 @@ def main(argv=None):
                     launch(hotkey=args.hotkey, restart=args.restart)
                 else:
                     from .active_window import launch_active
-                    launch_active(hotkey=args.hotkey, restart=args.restart)
+                    launch_active(hotkey=args.hotkey, restart=args.restart, simple=getattr(args, "simple", False))
             elif args.command == "chat-poll":
                 print(json.dumps(poll_claude(args.session, wait=args.wait, provider=args.provider)))
             else:
