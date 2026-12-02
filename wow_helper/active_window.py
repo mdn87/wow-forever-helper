@@ -20,6 +20,9 @@ from .active_state import (
     BEGINNER_SCOUT_SOFT_CAP,
     COACH_MILESTONES,
     PRESETS,
+    SIMPLE_MODE_REFUSAL,
+    SIMPLE_THINKING_LABELS,
+    SIMPLE_THINKING_LEVELS,
     WAYPOINT_MODE_LABELS,
     _zone_matches,
     discovery_proximity,
@@ -56,12 +59,13 @@ from .theme import (
     ui_font,
     scaled_px,
 )
-from .window_access import WindowAccess, restart_existing, signal_existing, start_restart
+from .window_access import WindowAccess, restart_existing, signal_existing, start_legacy, start_restart
 from .window_frame import WindowFrame
 from .window_state import LayoutLock, declare_dpi_awareness, display_workareas, scale_bounds, window_bounds
 
 ACTIVE_LAYOUT_LOCK = ACTIVE_ROOT / "active.lock"
 RESTART_LABEL = "Restart companion (load updates)"
+LEGACY_GATE_PHRASE = "DEV ONLY"
 
 CATEGORY_LABELS = {
     "rares": "Nearby Rare",
@@ -326,6 +330,20 @@ class SessionReviewDialog(JournalDialog):
                 )
         else:
             lines.append("  No scout subagent runs recorded yet.")
+        api_u = review.get("api_usage") or {}
+        if api_u.get("turns"):
+            lines += [
+                "",
+                "API USAGE & ESTIMATED COST",
+                f"  Turns: {api_u['turns']} · Input tokens: {api_u['input_tokens']:,} "
+                f"(cached: {api_u['cached_tokens']:,}) · Output: {api_u['output_tokens']:,} · "
+                f"Est. cost: ${api_u['est_usd']:.4f}",
+            ]
+            for tier_name, tstats in sorted((api_u.get("by_tier") or {}).items()):
+                lines.append(
+                    f"  • {tier_name}: {tstats['turns']} turn(s), "
+                    f"in {tstats['input_tokens']:,}, out {tstats['output_tokens']:,}, ~${tstats['est_usd']:.4f}"
+                )
         self.box = self.text(self.surface, "\n".join(lines))
         self.show(allow_activate=False)
 
@@ -375,6 +393,111 @@ class ThemedConfirmDialog(JournalDialog):
         self.closed = True
         if self.window._confirm_dialog is self:
             self.window._confirm_dialog = None
+        if self.root.winfo_exists():
+            self.root.destroy()
+
+
+class LegacyWorkspaceGateDialog(JournalDialog):
+    """Hard developer-only gate guarding the legacy multi-window workspace (`chat --legacy`)."""
+
+    def __init__(self, window):
+        self.window = window
+        self.closed = False
+        super().__init__(window.view, "Developer Only — Legacy Workspace", size=(520, 390), minimum=(420, 340))
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.root.bind("<Escape>", lambda _e: self.close())
+
+        colors = palette(self.root)
+        self.notice.set(
+            "STOP — READ BEFORE CONTINUING: This pathway is strictly for the developer, not testers."
+        )
+
+        # Distinct high-contrast warning banner.
+        banner = self.tk.Frame(
+            self.surface, bg=colors.TITLE, padx=12, pady=10,
+            highlightthickness=2, highlightbackground=colors.ACCENT,
+        )
+        banner.pack(fill="x", padx=8, pady=(0, 8))
+        self.warning_title = self.tk.Label(
+            banner,
+            text="⚠ DEVELOPER ONLY — NOT FOR TESTERS",
+            bg=colors.TITLE, fg=colors.ACCENT,
+            font=ui_font(11, "bold", root=self.root), anchor="w", justify="left",
+        )
+        self.warning_title.pack(fill="x")
+        self.warning_body = self.tk.Label(
+            banner,
+            text=(
+                "The legacy multi-window workspace (chat --legacy) is an internal developer "
+                "environment for debugging and older workflows.\n\n"
+                "• Testers: DO NOT USE THIS. Click Cancel and stay in the Active Companion.\n"
+                "• Legacy mode does not use Beginner Mode guardrails, the 30-second observer, "
+                "or the Sponsored Tester API key pathway.\n"
+                "• Launching it closes this Active Companion window and starts chat --legacy."
+            ),
+            bg=colors.TITLE, fg=colors.TEXT,
+            font=ui_font(9, root=self.root), anchor="w", justify="left", wraplength=scaled_px(460, self.root),
+        )
+        self.warning_body.pack(fill="x", pady=(6, 0))
+        banner.bind("<Configure>", lambda e: self.warning_body.configure(
+            wraplength=max(scaled_px(240, self.root), e.width - 28)), add="+")
+
+        # Hard two-step developer unlock controls.
+        gate_box = self.frame(self.surface, padding=8)
+        gate_box.pack(fill="x", padx=4)
+        self.ack_var = self.tk.BooleanVar(master=self.root, value=False)
+        self.phrase_var = self.tk.StringVar(master=self.root, value="")
+        self.ack_check = self.ttk.Checkbutton(
+            gate_box,
+            text="I am the developer (not a tester) and understand this leaves the tester build.",
+            variable=self.ack_var,
+            command=self._sync_unlock,
+        )
+        self.ack_check.pack(anchor="w", pady=(0, 8))
+
+        phrase_row = self.frame(gate_box)
+        phrase_row.pack(fill="x")
+        self.label(phrase_row, f"Type {LEGACY_GATE_PHRASE} to unlock:").pack(side="left")
+        self.phrase_entry = self.ttk.Entry(phrase_row, textvariable=self.phrase_var, width=18)
+        self.phrase_entry.pack(side="left", padx=(8, 0))
+        self.phrase_var.trace_add("write", lambda *_a: self._sync_unlock())
+
+        self.launch_button = self.ttk.Button(
+            self.actions,
+            text="Launch Legacy Workspace (Developer Only)",
+            style="Primary.TButton",
+            command=self.confirm,
+            state="disabled",
+        )
+        self.launch_button.pack(side="left")
+        for child in self.actions.winfo_children():
+            if child is not self.launch_button and getattr(child, "cget", None):
+                try:
+                    if child.cget("text") == "Close":
+                        child.configure(text="Cancel")
+                except Exception:
+                    pass
+        self.show(allow_activate=False)
+
+    def is_unlocked(self):
+        return bool(self.ack_var.get()) and self.phrase_var.get().strip().upper() == LEGACY_GATE_PHRASE
+
+    def _sync_unlock(self):
+        self.launch_button.configure(state="normal" if self.is_unlocked() else "disabled")
+
+    def confirm(self):
+        if not self.is_unlocked():
+            self._sync_unlock()
+            return
+        self.close()
+        self.window.manager.launch_legacy_workspace()
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.window._legacy_gate_dialog is self:
+            self.window._legacy_gate_dialog = None
         if self.root.winfo_exists():
             self.root.destroy()
 
@@ -491,6 +614,8 @@ class ActiveCompanionWindow:
         self._sessions_dialog = None
         self._review_dialog = None
         self._confirm_dialog = None
+        self._api_access_dialog = None
+        self._legacy_gate_dialog = None
         self._after_id = None
         self._last_visual_tick_at = 0.0
         self._last_snapshot_poll_at = 0.0
@@ -511,6 +636,8 @@ class ActiveCompanionWindow:
         self._ribbon_expanded = False
         self._held_enter = False
         self._main_busy = False
+        self._ai_setup_dismissed = False
+        self._coach_step_id = None
 
         # Saved bounds are in 100%-display pixels; a scaled display places them at its own scale.
         self.bounds = window_bounds(
@@ -527,6 +654,8 @@ class ActiveCompanionWindow:
         self.root.configure(bg=colors.BACKGROUND)
         self.root.minsize(*ACTIVE_MINIMUM)
         self.topmost = tk.BooleanVar(master=self.root, value=engine.config.get("topmost", True))
+        self.simple_mode_var = tk.BooleanVar(master=self.root, value=engine.simple_mode)
+        self.simple_thinking_var = tk.StringVar(master=self.root, value=engine.simple_thinking)
         self.advanced_mode_var = tk.BooleanVar(master=self.root, value=engine.advanced_mode)
         self.show_tooltips_var = tk.BooleanVar(master=self.root, value=engine.show_tooltips)
         self.preset_var = tk.StringVar(master=self.root, value=engine.config.get("preset", "balanced"))
@@ -568,7 +697,32 @@ class ActiveCompanionWindow:
             bar, text="Settings", image=settings_icon(self.root), style="Settings.TMenubutton",
         )
         self.options_button.pack(side="right", padx=(4, 0))
-        attach_tooltip(self.options_button, "Open Settings (WoW setup, voice, tooltips, Advanced mode)")
+        attach_tooltip(self.options_button, "Open Settings (WoW setup, AI access, mode, appearance)")
+
+        # Simple Chat top bar (shown ONLY in Simple chat mode: Quick / Medium / Thinking + New chat)
+        self.simple_bar = tk.Frame(bar, bg=colors.BACKGROUND)
+        self._thinking_buttons = {}
+        _thinking_tips = {
+            "quick": "Fast, short answers (lightweight model, no web search)",
+            "medium": "Balanced everyday WoW answers with web search",
+            "thinking": "Deeper reasoning for builds, mechanics, and tradeoffs",
+        }
+        for level in SIMPLE_THINKING_LEVELS:
+            btn = ttk.Button(
+                self.simple_bar,
+                text=SIMPLE_THINKING_LABELS[level],
+                style="Primary.TButton" if level == engine.simple_thinking else "Agent.TButton",
+                command=lambda lvl=level: self.set_simple_thinking(lvl),
+            )
+            btn.pack(side="left", padx=(0, 4))
+            attach_tooltip(btn, _thinking_tips[level])
+            self._thinking_buttons[level] = btn
+        self.simple_new_chat_button = ttk.Button(
+            self.simple_bar, text="New chat", style="Agent.TButton", command=self.start_fresh_simple_chat,
+        )
+        self.simple_new_chat_button.pack(side="left", padx=(6, 0))
+        attach_tooltip(self.simple_new_chat_button, "Start a brand new clean chat session")
+
         self.mask_button = ttk.Button(bar, text="Mask", style="Agent.TButton", command=self.show_privacy_masks)
         attach_tooltip(self.mask_button, "Draw dark privacy masks over chat or whispers before saving frames")
         self.observe_button = ttk.Button(
@@ -808,7 +962,7 @@ class ActiveCompanionWindow:
         self.opacity = WindowOpacity(self.root, lambda: manager.display_settings)
         self.refresh_menu()
 
-        if run_kickoff and not self.engine.meta.get("transcript"):
+        if run_kickoff and not self.engine.simple_mode and not self.engine.meta.get("transcript"):
             self.engine.run_kickoff()
         self._schedule_tick()
 
@@ -831,8 +985,16 @@ class ActiveCompanionWindow:
         return self.options_menu.index(RESTART_LABEL)
 
     def _ready_status_text(self):
+        summary = self.engine.api_status_summary()
+        if self.engine.simple_mode:
+            lvl = SIMPLE_THINKING_LABELS.get(self.engine.simple_thinking, "Medium")
+            if self.engine.is_api_mode:
+                return f"Ready · Simple chat · {lvl} · {summary}"
+            return f"Ready · Simple chat · {lvl} · Enter sends"
         if self.engine.advanced_mode:
-            return "Ready · Claude Sonnet · Enter sends · Shift+Enter newline"
+            return f"Ready · {summary} · Enter sends · Shift+Enter newline"
+        if self.engine.is_api_mode:
+            return f"Ready · {summary} · Ask anything"
         return "Ready · Ask anything (Enter sends, Shift+Enter new line)"
 
     def _settings_catalog(self):
@@ -841,7 +1003,13 @@ class ActiveCompanionWindow:
             # Section 1: Game & Setup
             {"kind": "command", "label": "WoW setup & addon health…",
              "command": lambda: self.manager.show_setup_health(self), "advanced_only": False},
-            {"kind": "cascade", "label": "Game edition", "menu": self.edition_menu, "advanced_only": False},
+            {"kind": "command", "label": "AI access & API key…",
+             "command": self.show_api_access, "advanced_only": False, "simple_visible": True},
+            {"kind": "cascade", "label": "Game edition", "menu": self.edition_menu,
+             "advanced_only": False, "simple_visible": True},
+            {"kind": "command", "label": "New chat",
+             "command": self.start_fresh_simple_chat, "advanced_only": False,
+             "simple_visible": True, "simple_only": True},
             {"kind": "command", "label": "Refresh WoW snapshot now",
              "command": self.refresh_snapshot_now, "advanced_only": False},
             {"kind": "separator"},
@@ -883,21 +1051,31 @@ class ActiveCompanionWindow:
             {"kind": "checkbutton", "label": "Show tooltips & tips",
              "variable": self.show_tooltips_var, "command": self.toggle_tooltips, "advanced_only": False},
             {"kind": "command", "label": "Interface & text size…",
-             "command": lambda: self.manager.show_interface(self), "advanced_only": False},
+             "command": lambda: self.manager.show_interface(self), "advanced_only": False, "simple_visible": True},
             {"kind": "command", "label": "Chat appearance…",
-             "command": lambda: self.view.show_appearance(), "advanced_only": False},
+             "command": lambda: self.view.show_appearance(), "advanced_only": False, "simple_visible": True},
             {"kind": "checkbutton", "label": "Keep above other windows",
-             "variable": self.topmost, "command": self.set_topmost, "advanced_only": False},
+             "variable": self.topmost, "command": self.set_topmost, "advanced_only": False, "simple_visible": True},
             {"kind": "separator"},
             # Section 5: Mode & App
+            {"kind": "checkbutton", "label": "Simple chat mode",
+             "variable": self.simple_mode_var, "command": self.toggle_simple_mode,
+             "advanced_only": False, "simple_visible": True},
             {"kind": "checkbutton", "label": "Advanced mode",
-             "variable": self.advanced_mode_var, "command": self.toggle_advanced_mode, "advanced_only": False},
+             "variable": self.advanced_mode_var, "command": self.toggle_advanced_mode,
+             "advanced_only": False, "simple_visible": True},
+            {"kind": "command", "label": "Legacy workspace (Developer only)…",
+             "command": self.show_legacy_gate, "advanced_only": True,
+             "voice_aliases": (
+                 "legacy workspace", "legacy mode", "legacy dev mode",
+                 "developer legacy workspace", "open legacy workspace",
+             )},
             {"kind": "command", "label": "Hide helper",
-             "command": self.manager.hide_all, "state": "disabled", "advanced_only": False},
+             "command": self.manager.hide_all, "state": "disabled", "advanced_only": False, "simple_visible": True},
             {"kind": "command", "label": RESTART_LABEL,
-             "command": self.manager.restart, "state": "disabled", "advanced_only": False},
+             "command": self.manager.restart, "state": "disabled", "advanced_only": False, "simple_visible": True},
             {"kind": "command", "label": "Quit companion (stops shortcut)",
-             "command": self.manager.close, "advanced_only": False},
+             "command": self.manager.close, "advanced_only": False, "simple_visible": True},
         ]
 
     def advanced_only_voice_targets(self):
@@ -917,6 +1095,7 @@ class ActiveCompanionWindow:
         return [("Mask", "button"), ("Snap", "button")]
 
     def _rebuild_options_menu(self, *, refresh=True):
+        simple = self.engine.simple_mode
         adv = self.engine.advanced_mode
         self.options_menu.delete(0, "end")
         prev_sep = True
@@ -926,8 +1105,14 @@ class ActiveCompanionWindow:
                     self.options_menu.add_separator()
                     prev_sep = True
                 continue
-            if entry.get("advanced_only") and not adv:
-                continue
+            if simple:
+                if not entry.get("simple_visible"):
+                    continue
+            else:
+                if entry.get("simple_only"):
+                    continue
+                if entry.get("advanced_only") and not adv:
+                    continue
             prev_sep = False
             kind = entry["kind"]
             if kind == "command":
@@ -944,21 +1129,57 @@ class ActiveCompanionWindow:
         if refresh:
             self.refresh_menu()
 
+    def _sync_thinking_buttons(self):
+        current = self.engine.simple_thinking
+        self.simple_thinking_var.set(current)
+        for level, btn in self._thinking_buttons.items():
+            btn.configure(style="Primary.TButton" if level == current else "Agent.TButton")
+
     def _sync_mode_ui(self, *, rebuild_menu=True):
+        simple = self.engine.simple_mode
         adv = self.engine.advanced_mode
+        self.simple_mode_var.set(simple)
         self.advanced_mode_var.set(adv)
         self.show_tooltips_var.set(self.engine.show_tooltips)
         set_tooltips_enabled(self.root, self.engine.show_tooltips)
-        if adv:
-            if not self.mask_button.winfo_manager():
-                self.mask_button.pack(side="right", padx=(4, 0), before=self.observe_button)
-            if not self.snap_button.winfo_manager():
-                self.snap_button.pack(side="top", fill="x", pady=(3, 0))
+
+        if simple:
+            for widget in (
+                self.observer_status_label, self.observe_button,
+                self.mask_button, self.snap_button,
+                self.ribbon_frame, self._coach_frame, self.cards_frame,
+            ):
+                if widget.winfo_manager():
+                    widget.pack_forget()
+            if not self.simple_bar.winfo_manager():
+                self.simple_bar.pack(side="left", fill="x", expand=True, before=self.options_button)
+            self._sync_thinking_buttons()
+            self.caption = "WoW Companion · Simple Chat"
+            self.root.title(self.caption)
+            self.chrome.caption.set(self.caption)
         else:
-            if self.mask_button.winfo_manager():
-                self.mask_button.pack_forget()
-            if self.snap_button.winfo_manager():
-                self.snap_button.pack_forget()
+            if self.simple_bar.winfo_manager():
+                self.simple_bar.pack_forget()
+            if not self.observer_status_label.winfo_manager():
+                self.observer_status_label.pack(side="left", fill="x", expand=True, before=self.options_button)
+            if not self.observe_button.winfo_manager():
+                self.observe_button.pack(side="right", padx=(4, 0))
+            if not self.ribbon_frame.winfo_manager():
+                self.ribbon_frame.pack(fill="x", padx=6, pady=(4, 2), before=self.chat_host)
+            if adv:
+                if not self.mask_button.winfo_manager():
+                    self.mask_button.pack(side="right", padx=(4, 0), before=self.observe_button)
+                if not self.snap_button.winfo_manager():
+                    self.snap_button.pack(side="top", fill="x", pady=(3, 0))
+            else:
+                if self.mask_button.winfo_manager():
+                    self.mask_button.pack_forget()
+                if self.snap_button.winfo_manager():
+                    self.snap_button.pack_forget()
+            self.caption = f"WoW Companion · {self.engine.meta['name']}"
+            self.root.title(self.caption)
+            self.chrome.caption.set(self.caption)
+
         if rebuild_menu:
             self._rebuild_options_menu(refresh=True)
         if not self._main_busy:
@@ -966,6 +1187,31 @@ class ActiveCompanionWindow:
         hf_dialog = getattr(self.manager, "_handsfree_dialog", None)
         if hf_dialog is not None and not getattr(hf_dialog, "closed", True) and hasattr(hf_dialog, "refresh_help"):
             hf_dialog.refresh_help()
+
+    def set_simple_mode(self, enabled):
+        enabled = self.engine.set_simple_mode(enabled)
+        self._sync_mode_ui(rebuild_menu=True)
+        self._sync_observer_chrome()
+        self._render_session_history()
+        self._render_discoveries(preserve_scroll=True)
+        self._render_coach()
+        return enabled
+
+    def toggle_simple_mode(self):
+        return self.set_simple_mode(self.simple_mode_var.get())
+
+    def set_simple_thinking(self, level):
+        lvl = self.engine.set_simple_thinking(level)
+        self._sync_thinking_buttons()
+        if not self._main_busy:
+            self.status.set(self._ready_status_text())
+        return lvl
+
+    def start_fresh_simple_chat(self):
+        self.engine.start_fresh_simple_session()
+        self._render_session_history()
+        self.status.set(f"Started a fresh chat · {SIMPLE_THINKING_LABELS.get(self.engine.simple_thinking, 'Medium')}")
+        self.editor.focus_set()
 
     def set_advanced_mode(self, enabled):
         enabled = self.engine.set_advanced_mode(enabled)
@@ -999,7 +1245,17 @@ class ActiveCompanionWindow:
     # -- Inline Smart Focus Coach (4 auto-completing Beginner milestones) --------------------------
 
     def _current_coach_step(self):
-        if self.engine.advanced_mode or not self.engine.show_tooltips:
+        if not self._ai_setup_dismissed and self.engine.needs_ai_setup():
+            return {
+                "id": "connect_ai",
+                "title": "Connect AI access to get started",
+                "body": (
+                    "Paste your tester invite token (wfh1:…) or BYOK API key — no AI subscription needed. "
+                    "You can also switch to a local Claude, Codex, or Agy CLI."
+                ),
+                "action_label": "Connect AI access…",
+            }
+        if self.engine.simple_mode or self.engine.advanced_mode or not self.engine.show_tooltips:
             return None
         done = set(self.engine.config.get("coach_completed") or ())
         snap_ok = bool(self.engine.narrative.data["snapshot"].get("available"))
@@ -1049,11 +1305,13 @@ class ActiveCompanionWindow:
         return None
 
     def coach_tip_text(self):
+        step = self._current_coach_step()
+        if step is not None and step["id"] == "connect_ai":
+            return f"{step['title']}. {step['body']}"
         if not self.engine.show_tooltips:
             return "Tooltips and guided tips are currently off. Say 'turn on tooltips' or enable them in Settings."
         if self.engine.advanced_mode:
             return "Smart Focus onboarding tips are shown in Beginner mode. Say 'switch to beginner mode' to view them."
-        step = self._current_coach_step()
         if step is None:
             return "All Smart Focus onboarding steps are complete."
         return f"{step['title']}. {step['body']}"
@@ -1072,6 +1330,14 @@ class ActiveCompanionWindow:
         self._coach_title_var.set(step["title"])
         self._coach_body_var.set(step["body"])
         self._coach_action_btn.configure(text=step["action_label"])
+        if step["id"] == "connect_ai":
+            self._coach_skip_btn.configure(text="Later")
+            if self._coach_hide_btn.winfo_manager():
+                self._coach_hide_btn.pack_forget()
+        else:
+            self._coach_skip_btn.configure(text="Skip")
+            if not self._coach_hide_btn.winfo_manager():
+                self._coach_hide_btn.pack(side="right")
         colors = palette(self.root)
         self._coach_frame.configure(bg=colors.TITLE, highlightbackground=colors.ACCENT)
         self._coach_title_label.configure(bg=colors.TITLE, fg=colors.ACCENT)
@@ -1084,7 +1350,9 @@ class ActiveCompanionWindow:
 
     def _run_coach_action(self):
         step_id = self._coach_step_id
-        if step_id == "connect_wow":
+        if step_id == "connect_ai":
+            self.show_api_access()
+        elif step_id == "connect_wow":
             self.manager.show_setup_health(self)
         elif step_id == "start_observing":
             self.set_observing(True)
@@ -1103,6 +1371,10 @@ class ActiveCompanionWindow:
                 self._render_coach()
 
     def _skip_coach_step(self):
+        if self._coach_step_id == "connect_ai":
+            self._ai_setup_dismissed = True
+            self._render_coach()
+            return
         if self._coach_step_id:
             self.engine.mark_coach_milestone(self._coach_step_id)
             self._render_coach()
@@ -1134,6 +1406,7 @@ class ActiveCompanionWindow:
         if self.closed or not self.root.winfo_exists():
             return
         colors = palette(self.root)
+        self.simple_bar.configure(bg=colors.BACKGROUND)
         self.ribbon_frame.configure(highlightbackground=colors.EDGE)
         self._coach_frame.configure(bg=colors.TITLE, highlightbackground=colors.ACCENT)
         self._coach_title_label.configure(bg=colors.TITLE, fg=colors.ACCENT)
@@ -1243,7 +1516,7 @@ class ActiveCompanionWindow:
         if adv:
             self.ribbon_detail_var.set(
                 f"{sub_txt}Activity ({act.get('confidence', 'low')}): {act.get('summary', '')} · "
-                f"Model: {self.engine.config['provider'].title()} {self.engine.config['model']} · "
+                f"Route: {self.engine.api_status_summary()} · "
                 f"Frames saved: {self.engine.meta.get('frame_count', 0)}"
             )
         else:
@@ -1321,6 +1594,19 @@ class ActiveCompanionWindow:
             self._review_dialog.root.lift()
             return
         self._review_dialog = SessionReviewDialog(self)
+
+    def show_api_access(self):
+        from .api_access_ui import AIAccessDialog
+        if self._api_access_dialog is not None and not self._api_access_dialog.closed:
+            self._api_access_dialog.root.lift()
+            return
+        self._api_access_dialog = AIAccessDialog(self)
+
+    def show_legacy_gate(self):
+        if self._legacy_gate_dialog is not None and not self._legacy_gate_dialog.closed:
+            self._legacy_gate_dialog.root.lift()
+            return
+        self._legacy_gate_dialog = LegacyWorkspaceGateDialog(self)
 
     # -- Transcript & Discovery cards rendering ---------------------------------------------------
 
@@ -2041,6 +2327,10 @@ class ActiveCompanionWindow:
         self._sync_cards_visibility()
 
     def _sync_cards_visibility(self):
+        if self.engine.simple_mode:
+            if self.cards_frame.winfo_manager():
+                self.cards_frame.pack_forget()
+            return
         has_clarify = self._clarify_widget is not None
         has_scouts = bool(self._discovery_widgets)
         if has_clarify:
@@ -2181,6 +2471,10 @@ class ActiveCompanionWindow:
             self._sync_observer_chrome()
             self._render_discoveries(preserve_scroll=True)
             self._render_coach()
+        elif kind == "simple_thinking_changed":
+            self._sync_thinking_buttons()
+            if not self._main_busy:
+                self.status.set(self._ready_status_text())
         elif kind == "tooltips_changed":
             self.show_tooltips_var.set(self.engine.show_tooltips)
             set_tooltips_enabled(self.root, self.engine.show_tooltips)
@@ -2200,13 +2494,25 @@ class ActiveCompanionWindow:
             self._render_discoveries(preserve_scroll=False)
             self._sync_observer_chrome()
             self._render_coach()
+        elif kind in ("access_changed", "api_usage_updated"):
+            if kind == "access_changed" and not self.engine.needs_ai_setup():
+                self._ai_setup_dismissed = False
+            self._sync_observer_chrome()
+            self._render_coach()
+            if not self._main_busy:
+                self.status.set(self._ready_status_text())
+            if self._api_access_dialog is not None and not self._api_access_dialog.closed:
+                self._api_access_dialog._refresh_views()
         elif kind == "main_busy":
             busy = bool(evt.get("busy"))
             self._main_busy = busy
             self.busy_bar.set(busy)
             self.send_button.configure(state="disabled" if busy else "normal")
             if busy:
-                self.status.set("Claude Sonnet is replying…" if self.engine.advanced_mode else "Companion is replying…")
+                self.status.set(
+                    f"{self.engine.api_status_summary()} is replying…"
+                    if self.engine.advanced_mode else "Companion is replying…"
+                )
             else:
                 self.status.set(self._ready_status_text())
         elif kind == "notice":
@@ -2256,7 +2562,10 @@ class ActiveCompanionWindow:
             except Exception:
                 pass
             self._after_id = None
-        for dlg in (self._mask_dialog, self._sessions_dialog, self._review_dialog, self._confirm_dialog):
+        for dlg in (
+            self._mask_dialog, self._sessions_dialog, self._review_dialog,
+            self._confirm_dialog, self._api_access_dialog, self._legacy_gate_dialog,
+        ):
             if dlg is not None and not dlg.closed:
                 dlg.close()
         self.manager.handsfree.window_closed(self)
@@ -2271,8 +2580,10 @@ class ActiveCompanionManager:
 
     def __init__(self, root, *, session_root=ACTIVE_ROOT, config_path=ACTIVE_CONFIG_PATH,
                  settings_path=None, journal_storage=CHAT_STATE,
+                 credential_path=None, api_transport=None,
                  runner=None, capture_fn=None, roots_fn=None, clock=time.time,
-                 handsfree_factory=None, run_kickoff=True, lock_path=None):
+                 handsfree_factory=None, legacy_launcher=None, force_simple=False,
+                 run_kickoff=True, lock_path=None):
         import tkinter as tk
         self.tk = tk
         self.root = root
@@ -2284,6 +2595,7 @@ class ActiveCompanionManager:
         self.closed = False
         self.access = None
         self._restart_process = None
+        self._legacy_launcher = legacy_launcher or start_legacy
         self._access_after = None
         self._save_after = None
         self._voice_dialog = None
@@ -2304,11 +2616,15 @@ class ActiveCompanionManager:
             config_path=self.config_path,
             settings_path=self.settings_path,
             journal_storage=self.journal_storage,
+            credential_path=credential_path,
+            api_transport=api_transport,
             runner=runner,
             capture_fn=capture_fn,
             roots_fn=roots_fn,
             clock=clock,
         )
+        if force_simple and not self.engine.simple_mode:
+            self.engine.set_simple_mode(True, fresh_session=True)
         self.handsfree = handsfree_factory(self) if handsfree_factory else HandsFree(self)
         self.window = ActiveCompanionWindow(self, self.engine, run_kickoff=run_kickoff)
         self.windows = [self.window]
@@ -2419,6 +2735,22 @@ class ActiveCompanionManager:
             return
         self.window.refresh_menu()
 
+    def launch_legacy_workspace(self):
+        """Developer-only handoff: save Active Companion state, release hotkey, spawn `chat --legacy`, and close."""
+        if self.closed or not self.save_layout():
+            return False
+        hotkey = self.access.hotkey if self.access is not None else "H"
+        if self.access is not None:
+            self.access.close()
+            self.access = None
+        try:
+            self._legacy_launcher(hotkey)
+        except OSError:
+            self.window.set_notice("Could not launch the legacy workspace (chat --legacy).", system=True)
+            return False
+        self.close()
+        return True
+
     def close_window(self, window):
         if self.closed:
             return
@@ -2479,7 +2811,7 @@ class ActiveCompanionManager:
             self.root.destroy()
 
 
-def launch_active(*, hotkey="H", restart=False):
+def launch_active(*, hotkey="H", restart=False, simple=False):
     """Default entrypoint for `python -m wow_helper chat`: opens the single-window Active Companion."""
     if restart:
         restart_existing(ACTIVE_LAYOUT_LOCK)
@@ -2498,7 +2830,7 @@ def launch_active(*, hotkey="H", restart=False):
         raise ChatError("The companion window could not open on this desktop.") from None
     manager = access = None
     try:
-        manager = ActiveCompanionManager(root)
+        manager = ActiveCompanionManager(root, force_simple=simple)
         access = WindowAccess(ACTIVE_LAYOUT_LOCK, hotkey=hotkey)
         manager.enable_reopening(access)
         root.mainloop()

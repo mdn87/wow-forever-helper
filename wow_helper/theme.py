@@ -23,7 +23,9 @@ ACCENT = "#ffd100"
 EDGE = "#a2813d"
 EDITOR = "#0a0806"
 TITLE = "#1f170f"
-ASSETS = Path(__file__).with_name("assets")
+from .runtime_paths import assets_dir
+
+ASSETS = assets_dir()
 _private_font_loaded = False
 
 # Classic hover tooltips use the game's dark navy and silver edge instead of the panel color.

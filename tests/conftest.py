@@ -13,6 +13,14 @@ def pytest_addoption(parser):
 
 
 @pytest.fixture(autouse=True)
+def isolate_host_agy_env(monkeypatch, tmp_path):
+    """Ensure synthetic unit/UI tests never read real local Antigravity sessions or servers."""
+    monkeypatch.setenv("AGY_HOME", str(tmp_path / "_no_agy_home"))
+    monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def collect_closed_tk_views():
     # Tests pump update() instead of running Tk's mainloop. Collect previous
     # tests' widget cycles on this thread before a new provider worker starts;

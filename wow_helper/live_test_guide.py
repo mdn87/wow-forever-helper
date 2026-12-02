@@ -17,7 +17,9 @@ import time
 
 from .chat import ROOT, read_json, write_json
 
-DEFAULT_STORE = ROOT / ".runtime" / "live-test-results.json"
+from .runtime_paths import runtime_root
+
+DEFAULT_STORE = runtime_root() / "live-test-results.json"
 VALID_STATUSES = ("pass", "fail", "skipped")
 CUE = "Say pass test, fail test with a reason, or skip test."
 NOTE_CUE = "Say pass test or fail test followed by what you saw, or skip test."

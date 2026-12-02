@@ -29,7 +29,9 @@ SOURCES = ("clipboard", "window", "image")
 CORNERS = ("topleft", "topright", "bottomleft", "bottomright", "full")
 SEARCH_WIDTH, SEARCH_HEIGHT = 1280, 720
 MAX_PIXELS = 40_000_000
-DEFAULT_STATE = Path(__file__).resolve().parents[2] / ".runtime" / "context-probe.json"
+from ..runtime_paths import runtime_root
+
+DEFAULT_STATE = runtime_root() / "context-probe.json"
 
 
 class CaptureFailed(Exception):

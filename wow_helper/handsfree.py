@@ -24,7 +24,8 @@ HISTORY = 6
 
 def default_assistant():
     from .assist import Assistant
-    assistant = Assistant(ROOT / ".runtime" / "assist.sqlite", None)
+    from .runtime_paths import runtime_root
+    assistant = Assistant(runtime_root() / "assist.sqlite", None)
     if assistant.stubbed():
         from .stub_input import StubInput
         assistant.desktop = StubInput(assistant.path.parent / "stub-presses.jsonl")

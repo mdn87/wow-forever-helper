@@ -97,7 +97,8 @@ def prepare_troubleshoot(form):
         'are unavailable, state the uncertainty. Do not ask the player to run scripts, edit SavedVariables by hand, '
         'install unknown files, or send game input.')
     packet['reports']['addon_error'] = packet['reports'].pop('build')
-    packet['skills'] = [{'name': 'Addon troubleshooting', 'instructions': read_note(ROOT / 'skills' / SKILL / 'SKILL.md')}]
+    from .runtime_paths import skills_dir
+    packet['skills'] = [{'name': 'Addon troubleshooting', 'instructions': read_note(skills_dir() / SKILL / 'SKILL.md')}]
     return packet
 
 

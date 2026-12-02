@@ -12,10 +12,12 @@ import subprocess
 import time
 import uuid
 
+from .agy_chat import agy_connection_text, agy_messages, agy_sessions
 from .codex_chat import ChatError, CodexClient, process_options
+from .runtime_paths import REPO_ROOT, runtime_root
 
-ROOT = Path(__file__).resolve().parents[1]
-CHAT_STATE = ROOT / ".runtime" / "chat"
+ROOT = REPO_ROOT
+CHAT_STATE = runtime_root() / "chat"
 MAX_MESSAGE = 6000
 
 
@@ -203,10 +205,11 @@ def claude_sessions(home=None):
 
 
 class ChatService:
-    def __init__(self, state=CHAT_STATE, codex=None, claude_home=None):
+    def __init__(self, state=CHAT_STATE, codex=None, claude_home=None, agy_home=None):
         self.state = Path(state)
         self.codex = codex or CodexClient()
         self.claude_home = claude_home
+        self.agy_home = agy_home
         from .provider_usage import UsageScope
         self.usage_scope = UsageScope.shared(self.state)
         self._usage = {}
@@ -227,6 +230,7 @@ class ChatService:
         except ChatError as error:
             notices.append(str(error))
         found.extend(claude_sessions(self.claude_home))
+        found.extend(agy_sessions(self.agy_home))
         owned = self.agents.discover()
         # Companion conversations keep stable local identities even while their
         # native CLI turn is finishing. Do not attach through the external bridge.
@@ -265,10 +269,14 @@ class ChatService:
             return self.agents.history(session)
         if session.provider == "codex":
             return codex_messages(self.codex.messages(session.id))
-        messages = claude_messages(session.transcript)
-        # Polling presents the request as a tool read in Claude's own transcript.
-        # Merge the explicit human messages back into their chronological position.
-        inbox = self.state / "claude" / identifier(session.id) / "inbox"
+        if session.provider == "agy":
+            messages = agy_messages(session.transcript)
+            inbox = self.state / "agy" / identifier(session.id) / "inbox"
+        else:
+            messages = claude_messages(session.transcript)
+            # Polling presents the request as a tool read in Claude's own transcript.
+            # Merge the explicit human messages back into their chronological position.
+            inbox = self.state / "claude" / identifier(session.id) / "inbox"
         for path in inbox.glob("*.json"):
             item = read_json(path)
             if isinstance(item.get("text"), str) and isinstance(item.get("created_at"), (int, float)):
@@ -278,10 +286,10 @@ class ChatService:
     def response_status(self, session, request_id):
         """Read completion without mistaking an owned CLI's progress for its reply."""
         if not session.managed:
-            if session.provider == "claude":
-                # Inbox entries appear in history before Claude polls them. Only its
+            if session.provider in {"claude", "agy"}:
+                # Inbox entries appear in history before the agent polls them. Only its
                 # explicit acknowledgement confirms that this request was handled.
-                path = self.state / "claude" / identifier(session.id) / "claimed" / (identifier(request_id) + ".json")
+                path = self.state / session.provider / identifier(session.id) / "claimed" / (identifier(request_id) + ".json")
                 return read_json(path).get("status", "queued")
             return None
         request = self.agents.result(session.id, request_id)
@@ -310,6 +318,8 @@ class ChatService:
     def model_options(self, session):
         if session.provider == 'claude':
             return [], 'Check your account usage with /usage in Claude.'
+        if session.provider == 'agy':
+            return [], 'Choose your Agy model in Antigravity (flash_lite, flash, pro).'
         from .model_settings import Preferences
         try:
             models = self.codex.models()
@@ -402,10 +412,10 @@ class ChatService:
                 else:
                     self.codex.send(session_id, body)
                     status = 'queued'
-            elif session.provider == "claude":
-                target = self.state / "claude" / session_id / "inbox" / (request_id + ".json")
+            elif session.provider in {"claude", "agy"}:
+                target = self.state / session.provider / session_id / "inbox" / (request_id + ".json")
                 write_json(target, {"id": request_id, "text": body, "created_at": time.time()})
-                status = "waiting for Claude to poll"
+                status = "waiting for Claude to poll" if session.provider == "claude" else "waiting for Agy to poll"
             else:
                 raise ChatError("Unsupported agent provider.")
         except (ChatError, OSError):
@@ -419,8 +429,8 @@ class ChatService:
         session_id, request_id = identifier(session.id), identifier(request_id)
         if session.managed:
             path = self.agents.folder(session_id) / "requests" / (request_id + ".json")
-        elif session.provider == "claude":
-            path = self.state / "claude" / session_id / "inbox" / (request_id + ".json")
+        elif session.provider in {"claude", "agy"}:
+            path = self.state / session.provider / session_id / "inbox" / (request_id + ".json")
         else:
             path = self.state / "outbox" / (request_id + ".json")
         try:
@@ -466,29 +476,34 @@ def inbox_lock(folder):
                 fcntl.flock(stream, fcntl.LOCK_UN)
 
 
-def acknowledge_claude(session_id, request_id, *, state=CHAT_STATE):
-    folder = Path(state) / "claude" / identifier(session_id)
+def acknowledge_claude(session_id, request_id, *, state=CHAT_STATE, provider="claude"):
+    if provider not in {"claude", "agy"}:
+        raise ChatError("Unsupported inbox provider.")
+    folder = Path(state) / provider / identifier(session_id)
     request_id = identifier(request_id)
     Path(state).mkdir(mode=0o700, parents=True, exist_ok=True)
     with inbox_lock(folder):
         incoming = read_json(folder / "incoming.json")
         if incoming.get("id") != request_id:
-            raise ChatError("That message is not the current Claude request.")
+            label = "Claude" if provider == "claude" else "Agy"
+            raise ChatError(f"That message is not the current {label} request.")
         write_json(folder / "claimed" / (request_id + ".json"), {"status": "acknowledged"})
     return {"status": "acknowledged"}
 
 
-def poll_claude(session_id, *, state=CHAT_STATE, wait=25, clock=time.monotonic, sleep=time.sleep):
+def poll_claude(session_id, *, state=CHAT_STATE, wait=25, clock=time.monotonic, sleep=time.sleep, provider="claude"):
     """Claim one request, keeping its contents out of terminal/CI output.
 
     Acknowledgment is explicit: a second poll never overwrites an unread request.
     Claim markers survive crashes and prevent automatic redelivery.
     """
+    if provider not in {"claude", "agy"}:
+        raise ChatError("Unsupported inbox provider.")
     session_id = identifier(session_id)
     if not 0 <= wait <= 50:
         raise ChatError("Poll wait must be between 0 and 50 seconds.")
     Path(state).mkdir(mode=0o700, parents=True, exist_ok=True)
-    folder = Path(state) / "claude" / session_id
+    folder = Path(state) / provider / session_id
     with inbox_lock(folder):
         inbox, claims = folder / "inbox", folder / "claimed"
         inbox.mkdir(parents=True, exist_ok=True)

@@ -15,7 +15,9 @@ import uuid
 from .chat import ROOT, ChatError
 from .window_state import LayoutLock
 
-DEFAULT_ROOT = ROOT / ".runtime" / "recording-logs"
+from .runtime_paths import ENV_DATA_DIR, is_frozen, runtime_root
+
+DEFAULT_ROOT = runtime_root() / "recording-logs"
 MAX_INDEX_BYTES = 4_000_000
 MAX_SAMPLE_BYTES = 8_000_000
 MAX_EVENTS = 10_000
@@ -134,8 +136,13 @@ class LogStore:
             identifier(log_id)
             self.root = Path(root).resolve()
             # External bulk destinations require a later explicit destination flow.
-            runtime = (ROOT / ".runtime").resolve()
-            if not runtime.is_relative_to(ROOT.resolve()) or not self.root.is_relative_to(runtime):
+            if is_frozen() or os.environ.get(ENV_DATA_DIR, "").strip():
+                runtime = runtime_root().resolve()
+                root_ok = True
+            else:
+                runtime = (ROOT / ".runtime").resolve()
+                root_ok = runtime.is_relative_to(ROOT.resolve())
+            if not root_ok or not self.root.is_relative_to(runtime):
                 raise ChatError("Choose a recording-log directory inside this project's ignored runtime directory.")
             self.path = self.root / log_id
             self._safe(self.path)

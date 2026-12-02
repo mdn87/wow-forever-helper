@@ -5,7 +5,7 @@ import queue
 import threading
 import uuid
 
-from .chat import CHAT_STATE, ChatError, ChatService, MAX_MESSAGE, claude_connection_text
+from .chat import CHAT_STATE, ChatError, ChatService, MAX_MESSAGE, agy_connection_text, claude_connection_text
 from .appearance import AppearanceDialog, append_turn, appearance_settings, style_text
 from .window_state import history_state, restored_history, saved_selection
 from .provider_usage import UsageDecision
@@ -53,7 +53,7 @@ class ChatWindow:
         self.on_change = on_change or (lambda: None)
         self.open_session_keys = open_session_keys or (lambda: set())
         state = state if isinstance(state, dict) else {}
-        self.default_provider = state.get("provider") if state.get("provider") in {"codex", "claude"} else "codex"
+        self.default_provider = state.get("provider") if state.get("provider") in {"codex", "claude", "agy"} else "codex"
         self.pending_creation = state.get("launch") if isinstance(state.get("launch"), dict) else None
         self.selection_revision = 0
         self.appearance = appearance_settings(state.get("appearance"))
@@ -328,7 +328,7 @@ class ChatWindow:
         else:
             self.saved_button.pack_forget()
         self.menus.conversation.entryconfigure(self.setup_menu_index,
-                                         state="normal" if self.selected and self.selected.provider == "claude" and not self.selected.managed else "disabled")
+                                         state="normal" if self.selected and self.selected.provider in {"claude", "agy"} and not self.selected.managed else "disabled")
 
     @property
     def setup_menu_index(self):
@@ -382,7 +382,7 @@ class ChatWindow:
         if self.saved_drafts.get(self.selection_key):
             self._draft_dialog = SavedDraftDialog(self)
 
-    empty_active_sessions = 'No active sessions found. Open Codex or Claude and refresh.'
+    empty_active_sessions = 'No active sessions found. Open Codex, Claude, or Agy and refresh.'
 
     def attachable_sessions(self, discovered=None):
         return self.sessions if discovered is None else discovered
@@ -573,14 +573,14 @@ class ChatWindow:
                 self.session_started(preparation)
                 if picker and not picker.closed:
                     picker.close()
-                self.status.set("New " + ("Codex" if provider == "codex" else "Claude") + " conversation. The first request starts its CLI.")
+                self.status.set("New " + {"codex": "Codex", "claude": "Claude", "agy": "Agy"}.get(provider, provider.title()) + " conversation. The first request starts its CLI.")
                 if on_ready:
                     on_ready()
             self.on_change()
         if self._submit("start", lambda: self.create_session(provider, key), on_result=done):
             self.default_provider = provider
             self.pending_creation = {"provider": provider, "id": key}
-            self.status.set("Preparing a new " + ("Codex" if provider == "codex" else "Claude") + " conversation…")
+            self.status.set("Preparing a new " + {"codex": "Codex", "claude": "Claude", "agy": "Agy"}.get(provider, provider.title()) + " conversation…")
             self.on_change()
             return True
         return False
@@ -595,7 +595,7 @@ class ChatWindow:
 
     @staticmethod
     def _description(session):
-        provider = "Codex" if session.provider == "codex" else "Claude Code"
+        provider = {"codex": "Codex", "claude": "Claude Code", "agy": "Agy"}.get(session.provider, session.provider.title())
         return f"{provider} · {session.project} · {session.status} · {session.id[:8]}"
 
     def refresh_capabilities(self):
@@ -1315,17 +1315,19 @@ class ChatWindow:
         return False
 
     def claude_setup(self):
-        if not self.selected or self.selected.provider != "claude":
+        if not self.selected or self.selected.provider not in {"claude", "agy"}:
             return
         from tkinter import ttk
         from .window_frame import setup_dialog
+        is_agy = self.selected.provider == "agy"
+        who = "Agy" if is_agy else "Claude"
         dialog = self.tk.Toplevel(self.root)
-        dialog._companion_frame = setup_dialog(dialog, self.root, title="Connect this Claude session",
+        dialog._companion_frame = setup_dialog(dialog, self.root, title=f"Connect this {who} session",
                                                 close=dialog.destroy, minimum=(500, 400), size=(700, 460))
         surface = dialog._companion_frame.content
-        self.tk.Label(surface, text="Paste these instructions into the selected, already-open Claude session.",
+        self.tk.Label(surface, text=f"Paste these instructions into the selected, already-open {who} session.",
                       bg=palette(self.root).BACKGROUND, fg=palette(self.root).TEXT, padx=16, pady=16, wraplength=scaled_px(650)).pack(anchor="w")
-        content = claude_connection_text(self.selected)
+        content = agy_connection_text(self.selected) if is_agy else claude_connection_text(self.selected)
         frame = self.tk.Frame(surface, bg=palette(self.root).BACKGROUND)
         frame.pack(fill="both", expand=True, padx=16)
         text = self.tk.Text(frame, wrap="word", height=1, width=1,
@@ -1340,7 +1342,7 @@ class ChatWindow:
         def copy():
             self.root.clipboard_clear()
             self.root.clipboard_append(content)
-            self.status.set("Connection instructions copied. Paste them into the selected Claude session.")
+            self.status.set(f"Connection instructions copied. Paste them into the selected {who} session.")
         ttk.Button(surface, text="Copy connection instructions", command=copy).pack(pady=16)
         dialog._companion_frame.apply_native()
 

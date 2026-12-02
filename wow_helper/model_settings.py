@@ -36,7 +36,7 @@ class Preferences:
         self.folder = Path(storage) / 'model-preferences'
 
     def path(self, session):
-        if session.provider not in ('codex', 'claude'):
+        if session.provider not in ('codex', 'claude', 'agy'):
             raise ChatError('Unsupported agent provider.')
         return self.folder / session.provider / (identifier(session.id) + '.json')
 
@@ -68,6 +68,8 @@ class Preferences:
         value = validate(model, effort, timeout)
         if session.provider == 'claude' and not session.managed:
             raise ChatError('Change the model in the attached Claude session with /model.')
+        if session.provider == 'agy' and not session.managed:
+            raise ChatError('Change the model inside the attached Antigravity (Agy) session.')
         if session.provider == 'claude' and effort not in ('', 'low', 'medium', 'high'):
             raise ChatError('Choose low, medium, or high for Claude.')
         if not session.managed and not model and effort:
@@ -161,9 +163,13 @@ def research_prompt(query, client, *, request_id=None):
 def choice_summary(session, settings):
     if session.provider == 'claude' and not session.managed:
         return 'Next message via Claude · model and effort set in Claude'
+    if session.provider == 'agy' and not session.managed:
+        return 'Next message via Agy · model set in Antigravity'
     provider = session.provider.title()
     model = settings['model'] or f'model set in {provider} (unknown)'
     if session.provider == 'claude' and model in ('haiku', 'sonnet', 'opus'):
+        model += ' (alias)'
+    if session.provider == 'agy' and model in ('flash_lite', 'flash', 'pro'):
         model += ' (alias)'
     effort = (settings['effort'].capitalize() + ' effort') if settings['effort'] else f'effort set in {provider}'
     return f'Next message via {provider} · {model} · {effort}'

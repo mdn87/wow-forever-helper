@@ -12,7 +12,9 @@ import uuid
 
 from .chat import MAX_MESSAGE, ROOT, write_json
 
-BRIDGE = ROOT / ".runtime" / "voice-bridge"
+from .runtime_paths import runtime_root
+
+BRIDGE = runtime_root() / "voice-bridge"
 VERSION = 1
 FRESH_SECONDS = 60
 FUTURE_SKEW = 5

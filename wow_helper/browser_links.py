@@ -284,15 +284,20 @@ def _helper_executable():
 
 def launch_url(url, *, timeout=HELPER_TIMEOUT, popen=None):
     """Launch a validated URL via a short-lived bounded helper subprocess (`shell=False`)."""
+    from .runtime_paths import is_frozen, process_cwd
     link = validate_browser_url(url)
-    executable = _helper_executable()
-    if not executable:
-        return "failed"
+    if is_frozen():
+        cmd = [str(Path(sys.executable)), "--internal-open-url"]
+    else:
+        executable = _helper_executable()
+        if not executable:
+            return "failed"
+        cmd = [executable, "-m", "wow_helper.browser_links"]
     spawn = popen or subprocess.Popen
     try:
         proc = spawn(
-            [executable, "-m", "wow_helper.browser_links"],
-            cwd=ROOT,
+            cmd,
+            cwd=process_cwd(),
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

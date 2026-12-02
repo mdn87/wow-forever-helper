@@ -1,0 +1,597 @@
+"""Synthetic offline tests for DPAPI key storage, invite tokens, dual-protocol API client, engine, CLI, and UI."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import time
+from types import SimpleNamespace
+
+from PIL import Image
+import pytest
+
+from wow_helper import __main__ as cli
+from wow_helper.active_engine import ActiveCompanionEngine, DISCOVERY_BATCH_SCHEMA, VISION_DELTA_SCHEMA
+from wow_helper.active_state import load_active_config, session_review
+from wow_helper.active_tools import ActiveToolRuntime
+from wow_helper.active_window import ActiveCompanionManager
+from wow_helper.api_client import (
+    APIAuthError,
+    APIBudgetError,
+    APIRateLimitError,
+    DirectAPIRunner,
+    check_api_access,
+    default_api_config,
+    encode_vision_image,
+)
+from wow_helper.api_keys import (
+    CredentialStore,
+    ENV_API_KEY,
+    detect_key_input,
+    encode_invite_token,
+    parse_invite_token,
+    redact_secrets,
+    validate_base_url,
+)
+from wow_helper.chat import ChatError
+
+SYNTH_GW_KEY = "wfh_live_" + "synthetic0000111122223333"
+SYNTH_ANT_KEY = "sk-ant-" + "synthetic0000111122223333"
+SYNTH_OR_KEY = "sk-or-v1-" + "synthetic0000111122223333"
+SYNTH_OAI_KEY = "sk-" + "synthetic0000111122223333"
+SYNTH_GEM_KEY = "AIza" + "SySynthetic0000111122223333"
+SYNTH_GW_URL = "https://gateway.example.workers.dev"
+
+
+def _drain(engine, *, timeout=3.0, expect_kinds=None):
+    seen = []
+    deadline = time.monotonic() + timeout
+    need = set(expect_kinds or ())
+    while time.monotonic() < deadline:
+        try:
+            evt = engine.events.get(timeout=0.05)
+            seen.append(evt)
+            need.discard(evt["kind"])
+            if expect_kinds and not need:
+                break
+        except Exception:
+            if not expect_kinds and seen:
+                break
+    return seen
+
+
+def _pump(win, *, steps=20, delay=0.02):
+    for _ in range(steps):
+        if win.closed:
+            return
+        win._tick()
+        win.root.update()
+        time.sleep(delay)
+
+
+def test_credential_store_dpapi_and_env_override(tmp_path, monkeypatch):
+    monkeypatch.delenv(ENV_API_KEY, raising=False)
+    cred_file = tmp_path / "api-credentials.json"
+    store = CredentialStore(cred_file)
+
+    assert store.status()["present"] is False
+    assert store.load() is None
+
+    meta = store.save(SYNTH_GW_KEY)
+    assert meta["present"] is True
+    assert meta["source"] == "stored"
+    assert meta["key_hint"].startswith("wfh_")
+    assert meta["key_hint"].endswith("3333")
+    if os.name == "nt":
+        assert meta["scheme"] == "win_dpapi"
+        raw_disk = cred_file.read_text(encoding="utf-8")
+        assert SYNTH_GW_KEY not in raw_disk  # Never plaintext on disk!
+
+    assert store.load() == SYNTH_GW_KEY
+    assert store.status()["present"] is True
+
+    # Environment variable overrides disk without writing it.
+    monkeypatch.setenv(ENV_API_KEY, SYNTH_ANT_KEY)
+    assert store.load() == SYNTH_ANT_KEY
+    assert store.status()["source"] == "env"
+    monkeypatch.delenv(ENV_API_KEY, raising=False)
+
+    assert store.clear() is True
+    assert store.load() is None
+    assert store.status()["present"] is False
+
+
+def test_invite_tokens_detection_url_validation_and_redaction():
+    invite = encode_invite_token(SYNTH_GW_URL, SYNTH_GW_KEY, protocol="anthropic", label="tester-01")
+    assert invite.startswith("wfh1:")
+    parsed = parse_invite_token(invite)
+    assert parsed["base_url"] == SYNTH_GW_URL
+    assert parsed["api_key"] == SYNTH_GW_KEY
+    assert parsed["protocol"] == "anthropic"
+    assert parsed["label"] == "tester-01"
+
+    assert detect_key_input(invite)["kind"] == "invite"
+    assert detect_key_input(SYNTH_GW_KEY)["preset"] == "gateway"
+    assert detect_key_input(SYNTH_ANT_KEY)["preset"] == "anthropic"
+    assert detect_key_input(SYNTH_OR_KEY)["preset"] == "openrouter"
+    assert detect_key_input(SYNTH_OAI_KEY)["preset"] == "openai"
+    assert detect_key_input(SYNTH_GEM_KEY)["preset"] == "gemini"
+
+    # URL validation blocks plain HTTP on remote hosts and embedded credentials, allows loopback.
+    assert validate_base_url("http://127.0.0.1:8787/") == "http://127.0.0.1:8787"
+    with pytest.raises(ChatError):
+        validate_base_url("http://gateway.example.workers.dev")
+    with pytest.raises(ChatError):
+        validate_base_url("https://user:synthetic@example.com")
+
+    leaked = f"Failed using {invite} and Bearer {SYNTH_GW_KEY} plus {SYNTH_ANT_KEY}"
+    clean = redact_secrets(leaked, extra_secrets=(SYNTH_GW_KEY,))
+    assert SYNTH_GW_KEY not in clean
+    assert SYNTH_ANT_KEY not in clean
+    assert invite not in clean
+
+
+def test_anthropic_runner_tools_vision_downscale_history_and_errors(tmp_path):
+    calls = []
+    responses = [
+        # Round 1 of main chat: asks for local search_command_library tool
+        (
+            200,
+            {"x-wfh-budget-usd": "5.00", "x-wfh-spent-usd": "0.10", "x-wfh-remaining-usd": "4.90", "x-wfh-label": "tester-01"},
+            json.dumps({
+                "id": "msg_1",
+                "stop_reason": "tool_use",
+                "content": [
+                    {"type": "tool_use", "id": "tu_1", "name": "search_command_library", "input": {"query": "flicker"}},
+                ],
+                "usage": {"input_tokens": 500, "cache_read_input_tokens": 200, "output_tokens": 40},
+            }).encode("utf-8"),
+        ),
+        # Round 2 of main chat: final answer
+        (
+            200,
+            {"x-wfh-budget-usd": "5.00", "x-wfh-spent-usd": "0.12", "x-wfh-remaining-usd": "4.88", "x-wfh-turn-cost-usd": "0.02"},
+            json.dumps({
+                "id": "msg_2",
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "Try disabling fidelity sharpening to fix flicker."}],
+                "usage": {"input_tokens": 600, "cache_read_input_tokens": 400, "output_tokens": 60, "server_tool_use": {"web_search_requests": 1}},
+            }).encode("utf-8"),
+        ),
+        # Turn 2: vision structured tool output
+        (
+            200,
+            {"x-wfh-remaining-usd": "4.87"},
+            json.dumps({
+                "id": "msg_3",
+                "stop_reason": "tool_use",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "tu_v",
+                    "name": "submit_structured_output",
+                    "input": {
+                        "screen_type": "gameplay",
+                        "zone_hint": "Testvale",
+                        "subzone_hint": "North Camp",
+                        "player_coord_x": 42.5,
+                        "player_coord_y": 61.0,
+                        "character_hints": {"level": 24, "player_class": "Mage", "role": "dps"},
+                        "activity_summary": "Questing near north camp.",
+                        "visible_quests_or_targets": ["Synthetic Delivery"],
+                        "confidence": "high",
+                        "needs_clarification": None,
+                    },
+                }],
+                "usage": {"input_tokens": 900, "output_tokens": 95},
+            }).encode("utf-8"),
+        ),
+    ]
+
+    def transport(method, url, headers, body, timeout):
+        calls.append({"method": method, "url": url, "headers": dict(headers), "body": json.loads(body.decode("utf-8")) if body else None})
+        return responses.pop(0)
+
+    store = CredentialStore(tmp_path / "creds.json")
+    store.save(SYNTH_GW_KEY)
+    runner = DirectAPIRunner(credential_store=store, transport=transport)
+    cfg = default_api_config("gateway")
+    cfg["base_url"] = SYNTH_GW_URL
+
+    # Build a synthetic ActiveToolRuntime
+    engine = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        credential_path=tmp_path / "creds.json",
+        roots_fn=lambda _c=None: [],
+    )
+    tool_rt = ActiveToolRuntime(engine.store, engine.meta["id"], settings_path=engine.settings_path, config_path=engine.config_path, journal_storage=engine.journal_storage, roots_fn=lambda _c=None: [])
+    history_path = tmp_path / "api_messages.json"
+
+    # Large synthetic screenshot to test downscaling & non-persistence in chat history.
+    big_img = tmp_path / "big.png"
+    Image.new("RGB", (2560, 1440), (30, 50, 90)).save(big_img)
+    encoded_b64 = encode_vision_image(big_img, max_width=1280)
+    assert len(encoded_b64) > 100
+
+    res = runner.run_api_turn(
+        api_config=cfg,
+        access_mode="sponsored",
+        tier="main",
+        prompt="Why is my screen flickering?",
+        image_path=big_img,
+        web_research=True,
+        tool_runtime=tool_rt,
+        history_path=history_path,
+    )
+    assert "flicker" in res["text"].lower()
+    assert res["usage"]["input_tokens"] == 1100
+    assert res["usage"]["cached_tokens"] == 600
+    assert res["usage"]["web_searches"] == 1
+    assert res["gateway"]["remaining_usd"] == 4.88
+    assert calls[0]["headers"]["X-WFH-Tier"] == "main"
+    assert calls[0]["url"] == f"{SYNTH_GW_URL}/v1/messages"
+    # Verify native web_search tool + inline image block were included on round 1.
+    assert any(t.get("name") == "web_search" for t in calls[0]["body"]["tools"])
+    assert calls[0]["body"]["messages"][0]["content"][0]["type"] == "image"
+    # Verify history stripped raw base64 image data.
+    saved_hist = json.loads(history_path.read_text(encoding="utf-8"))
+    assert len(saved_hist["messages"]) == 2
+    assert "[screenshot inspected]" in saved_hist["messages"][0]["text"]
+    assert encoded_b64[:40] not in history_path.read_text(encoding="utf-8")
+
+    # Vision turn forces structured output tool and uses kickoff/vision fast model (haiku).
+    vres = runner.run_api_turn(
+        api_config=cfg,
+        access_mode="sponsored",
+        tier="vision",
+        prompt="Inspect the attached game screenshot.",
+        image_path=big_img,
+        web_research=False,
+        schema=VISION_DELTA_SCHEMA,
+    )
+    assert vres["structured"]["zone_hint"] == "Testvale"
+    assert calls[2]["body"]["model"] == "claude-haiku-4-5"
+    assert calls[2]["body"]["tool_choice"]["name"] == "submit_structured_output"
+
+    # Error handling: 402 budget_exceeded, 401 auth, 429 rate-limit (zero retries!).
+    for code, exc_cls, payload in (
+        (402, APIBudgetError, {"error": {"type": "budget_exceeded", "message": "Cap reached"}}),
+        (401, APIAuthError, {"error": {"type": "authentication_error", "message": f"Bad key {SYNTH_GW_KEY}"}}),
+        (429, APIRateLimitError, {"error": {"type": "rate_limit_exceeded", "message": "Slow down"}}),
+    ):
+        err_calls = []
+        err_runner = DirectAPIRunner(
+            credential_store=store,
+            transport=lambda m, u, h, b, t, c=code, p=payload: (err_calls.append(1) or (c, {"x-wfh-remaining-usd": "0.0"}, json.dumps(p).encode("utf-8"))),
+        )
+        with pytest.raises(exc_cls) as exc_info:
+            err_runner.run_api_turn(api_config=cfg, access_mode="sponsored", tier="kickoff", prompt="Hi")
+        assert len(err_calls) == 1  # Zero automatic retries!
+        assert SYNTH_GW_KEY not in str(exc_info.value)
+    engine.close()
+
+
+def test_openai_compatible_openrouter_tools_web_plugin_and_usage_check(tmp_path):
+    calls = []
+    responses = [
+        (
+            200,
+            {},
+            json.dumps({
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "search_command_library", "arguments": json.dumps({"query": "flicker"})},
+                        }],
+                    },
+                }],
+                "usage": {"prompt_tokens": 300, "completion_tokens": 25, "prompt_tokens_details": {"cached_tokens": 100}},
+            }).encode("utf-8"),
+        ),
+        (
+            200,
+            {},
+            json.dumps({
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "Use the sharpness CVar command to clear flicker."},
+                }],
+                "usage": {"prompt_tokens": 450, "completion_tokens": 40},
+            }).encode("utf-8"),
+        ),
+        # OpenRouter /key credit check
+        (
+            200,
+            {},
+            json.dumps({"data": {"label": "tester-or", "limit": 10.0, "usage": 1.25, "limit_remaining": 8.75}}).encode("utf-8"),
+        ),
+    ]
+
+    def transport(method, url, headers, body, timeout):
+        calls.append({"method": method, "url": url, "headers": dict(headers), "body": json.loads(body.decode("utf-8")) if body else None})
+        return responses.pop(0)
+
+    store = CredentialStore(tmp_path / "creds.json")
+    store.save(SYNTH_OR_KEY)
+    cfg = default_api_config("openrouter")
+    runner = DirectAPIRunner(credential_store=store, transport=transport)
+
+    engine = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        credential_path=tmp_path / "creds.json",
+        roots_fn=lambda _c=None: [],
+    )
+    tool_rt = ActiveToolRuntime(engine.store, engine.meta["id"], settings_path=engine.settings_path, config_path=engine.config_path, journal_storage=engine.journal_storage, roots_fn=lambda _c=None: [])
+    res = runner.run_api_turn(
+        api_config=cfg,
+        access_mode="byok",
+        tier="main",
+        prompt="How do I fix WoW flickering?",
+        web_research=True,
+        tool_runtime=tool_rt,
+    )
+    assert "flicker" in res["text"].lower()
+    assert calls[0]["url"] == "https://openrouter.ai/api/v1/chat/completions"
+    assert calls[0]["body"]["plugins"] == [{"id": "web", "max_results": 3}]
+    assert res["usage"]["cached_tokens"] == 100
+
+    info = check_api_access(cfg, SYNTH_OR_KEY, access_mode="byok", transport=transport)
+    assert info["ok"] is True
+    assert info["remaining_usd"] == 8.75
+    engine.close()
+
+
+def test_engine_sponsored_api_loop_usage_review_and_402_auto_pause(tmp_path):
+    calls = []
+
+    def transport(method, url, headers, body, timeout):
+        payload = json.loads(body.decode("utf-8")) if body else None
+        calls.append({"method": method, "url": url, "headers": dict(headers), "body": payload})
+        if method == "GET" and url.endswith("/v1/usage"):
+            return 200, {}, json.dumps({
+                "label": "tester-01", "budget_usd": 5.0, "spent_usd": 0.38, "remaining_usd": 4.62,
+            }).encode("utf-8")
+        tier = headers.get("X-WFH-Tier")
+        if tier == "kickoff":
+            return 200, {"x-wfh-remaining-usd": "4.61", "x-wfh-turn-cost-usd": "0.001"}, json.dumps({
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "Welcome tester! Ready to observe your WoW session."}],
+                "usage": {"input_tokens": 120, "output_tokens": 20},
+            }).encode("utf-8")
+        if tier == "vision" and len([c for c in calls if c["headers"].get("X-WFH-Tier") == "vision"]) == 1:
+            return 200, {"x-wfh-remaining-usd": "4.60", "x-wfh-turn-cost-usd": "0.003"}, json.dumps({
+                "stop_reason": "tool_use",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "v1",
+                    "name": "submit_structured_output",
+                    "input": {
+                        "screen_type": "gameplay", "zone_hint": "Testvale", "subzone_hint": None,
+                        "player_coord_x": 50.0, "player_coord_y": 50.0,
+                        "character_hints": {"level": 24, "player_class": "Mage", "role": "dps"},
+                        "activity_summary": "Running along road in Testvale.",
+                        "visible_quests_or_targets": [], "confidence": "high", "needs_clarification": None,
+                    },
+                }],
+                "usage": {"input_tokens": 800, "output_tokens": 70},
+            }).encode("utf-8")
+        if tier == "scout":
+            return 200, {"x-wfh-remaining-usd": "4.59", "x-wfh-turn-cost-usd": "0.01"}, json.dumps({
+                "stop_reason": "tool_use",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "s1",
+                    "name": "submit_structured_output",
+                    "input": {"discoveries": [{
+                        "category": "rares", "zone": "Testvale", "subject": "Frostfang",
+                        "title": "Synthetic Frostfang", "why_for_you": "Drops cloth belt.",
+                        "location_hint": "North ridge", "coord_x": 52.0, "coord_y": 48.0,
+                        "confidence": "high", "sources": ["https://www.wowhead.com/classic/npc=91234"],
+                    }]},
+                }],
+                "usage": {"input_tokens": 700, "output_tokens": 90, "server_tool_use": {"web_search_requests": 1}},
+            }).encode("utf-8")
+        # Second vision tick triggers hard budget cap -> HTTP 402!
+        return 402, {"x-wfh-budget-usd": "5.0", "x-wfh-spent-usd": "5.0", "x-wfh-remaining-usd": "0.0"}, json.dumps({
+            "error": {"type": "budget_exceeded", "message": "Tester credit exhausted."},
+        }).encode("utf-8")
+
+    frames = [
+        Image.new("RGB", (320, 180), (40, 80, 120)),
+        Image.new("RGB", (320, 180), (220, 160, 40)),
+    ]
+    engine = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        credential_path=tmp_path / "api-credentials.json",
+        api_transport=transport,
+        capture_fn=lambda _f: frames.pop(0),
+        roots_fn=lambda _c=None: [],
+    )
+    api_cfg = default_api_config("gateway")
+    api_cfg["base_url"] = SYNTH_GW_URL
+    api_cfg["label"] = "tester-01"
+    api_cfg["privacy_acknowledged"] = True
+    engine.set_access_settings(access_mode="sponsored", api_config=api_cfg, api_key=SYNTH_GW_KEY)
+
+    # Confirm active-companion.json NEVER contains the secret key.
+    disk_cfg = (tmp_path / "active-companion.json").read_text(encoding="utf-8")
+    assert SYNTH_GW_KEY not in disk_cfg
+    assert load_active_config(tmp_path / "active-companion.json")["access_mode"] == "sponsored"
+
+    check_info = engine.check_api_access_now()
+    assert check_info["remaining_usd"] == 4.62
+    assert "$4.62 left" in engine.api_status_summary()
+
+    # Kickoff runs via API
+    engine.run_kickoff()
+    evts = _drain(engine, expect_kinds={"message"})
+    assert any(e.get("role") == "kickoff" and "Welcome tester" in e.get("text", "") for e in evts)
+
+    # Visual tick 1 succeeds with inline image (no local Windows path leaked in prompt!)
+    engine.set_armed(True)
+    engine.trigger_visual_tick(force=True)
+    evts = _drain(engine, expect_kinds={"narrative_updated"})
+    time.sleep(0.25)  # allow triggered scout to finish
+    _drain(engine, timeout=0.4)
+    vision_call = next(c for c in calls if c["headers"].get("X-WFH-Tier") == "vision")
+    vision_prompt_text = vision_call["body"]["messages"][0]["content"][1]["text"]
+    assert "Inspect the attached game screenshot" in vision_prompt_text
+    assert str(tmp_path) not in vision_prompt_text
+
+    # session_review aggregates API usage cleanly with zero secrets/paths.
+    review = session_review(tmp_path / "sessions")
+    assert review["api_usage"]["turns"] >= 2
+    assert review["api_usage"]["est_usd"] > 0
+    assert "vision" in review["api_usage"]["by_tier"]
+
+    # Visual tick 2 hits HTTP 402 -> automatically disarms Observing and notifies player!
+    assert engine.armed is True
+    engine.trigger_visual_tick(force=True)
+    evts = _drain(engine, expect_kinds={"notice"})
+    assert engine.armed is False
+    assert any("credit limit reached" in e.get("text", "").lower() for e in evts if e.get("kind") == "notice")
+    engine.close()
+
+
+def test_api_cli_subcommands(tmp_path, capsys):
+    cfg_path = tmp_path / "active-companion.json"
+    cred_path = tmp_path / "api-credentials.json"
+
+    # 1. make-invite
+    rc = cli.api_cli(
+        SimpleNamespace(api_action="make-invite", url=SYNTH_GW_URL, protocol="anthropic", label="tester-02"),
+        config_path=cfg_path, credential_path=cred_path, stdin_text=SYNTH_GW_KEY,
+    )
+    assert rc == 0
+    invite_out = json.loads(capsys.readouterr().out)
+    invite_tok = invite_out["invite_token"]
+    assert invite_tok.startswith("wfh1:")
+
+    # 2. configure using the invite token over stdin
+    rc = cli.api_cli(
+        SimpleNamespace(api_action="configure", preset=None, base_url=None, protocol=None, label="", ack_privacy=True),
+        config_path=cfg_path, credential_path=cred_path, stdin_text=invite_tok,
+    )
+    assert rc == 0
+    cfg_out = json.loads(capsys.readouterr().out)
+    assert cfg_out["access_mode"] == "sponsored"
+    assert cfg_out["label"] == "tester-02"
+    assert SYNTH_GW_KEY not in json.dumps(cfg_out)
+
+    # 3. status --check with fake gateway transport
+    def fake_transport(method, url, headers, body, timeout):
+        return 200, {}, json.dumps({"label": "tester-02", "budget_usd": 5.0, "spent_usd": 0.5, "remaining_usd": 4.5}).encode("utf-8")
+
+    rc = cli.api_cli(
+        SimpleNamespace(api_action="status", check=True),
+        config_path=cfg_path, credential_path=cred_path, transport=fake_transport,
+    )
+    assert rc == 0
+    st_out = json.loads(capsys.readouterr().out)
+    assert st_out["check"]["remaining_usd"] == 4.5
+    assert SYNTH_GW_KEY not in json.dumps(st_out)
+
+    # 4. set-byos & clear-key
+    assert cli.api_cli(SimpleNamespace(api_action="set-byos", provider="codex"), config_path=cfg_path, credential_path=cred_path) == 0
+    assert json.loads(capsys.readouterr().out)["provider"] == "codex"
+    assert cli.api_cli(SimpleNamespace(api_action="clear-key"), config_path=cfg_path, credential_path=cred_path) == 0
+    assert json.loads(capsys.readouterr().out)["removed"] is True
+
+
+def test_ai_access_dialog_onboarding_byok_byos_and_review_ui(desktop, tmp_path):
+    tk, parent = desktop
+
+    def fake_transport(method, url, headers, body, timeout):
+        if method == "GET" and url.endswith("/v1/usage"):
+            return 200, {}, json.dumps({
+                "label": "tester-ui", "budget_usd": 5.0, "spent_usd": 0.38, "remaining_usd": 4.62,
+            }).encode("utf-8")
+        return 200, {"x-wfh-remaining-usd": "4.60", "x-wfh-turn-cost-usd": "0.02"}, json.dumps({
+            "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "API companion reply works!"}],
+            "usage": {"input_tokens": 200, "output_tokens": 30},
+        }).encode("utf-8")
+
+    root = tk.Toplevel(parent)
+    root.withdraw()
+    manager = ActiveCompanionManager(
+        root,
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        credential_path=tmp_path / "api-credentials.json",
+        api_transport=fake_transport,
+        roots_fn=lambda _c=None: [],
+        lock_path=tmp_path / "api-ui.lock",
+        run_kickoff=False,
+    )
+    win = manager.window
+    try:
+        _pump(win, steps=6)
+        # Beginner Settings menu keeps WoW setup first and AI access second!
+        end = win.options_menu.index("end")
+        labels = [
+            str(win.options_menu.entrycget(i, "label"))
+            for i in range((end or 0) + 1)
+            if win.options_menu.type(i) in ("command", "cascade", "checkbutton")
+        ]
+        assert labels[0] == "WoW setup & addon health…"
+        assert labels[1] == "AI access & API key…"
+
+        # Open AI Access dialog and paste a one-paste invite token.
+        win.show_api_access()
+        dlg = win._api_access_dialog
+        assert dlg is not None
+        invite = encode_invite_token(SYNTH_GW_URL, SYNTH_GW_KEY, protocol="anthropic", label="tester-ui")
+        detected = dlg.apply_pasted_text(invite)
+        assert detected is not None and detected["kind"] == "invite"
+        assert dlg.mode_var.get() == "sponsored"
+        assert dlg.base_url_var.get() == SYNTH_GW_URL
+        assert dlg.label_var.get() == "tester-ui"
+
+        # 1-click default WoW chat-box mask + privacy consent + Save & Activate.
+        dlg.apply_default_mask()
+        assert len(win.engine.config["privacy_masks"]) == 1
+        dlg.privacy_ack_var.set(True)
+        dlg.save_settings()
+        _pump(win, steps=15)
+        dlg.root.update()
+        assert win.engine.access_mode == "sponsored"
+        assert "$4.62" in dlg.usage_status_var.get() or "$4.62" in win.status.get()
+
+        # Send a real chat turn through the Sponsored API path and verify SessionReviewDialog shows API cost!
+        win.editor.insert("1.0", "Where is the mage trainer?")
+        assert win.send_composer() is True
+        _pump(win, steps=15)
+        assert "API companion reply works!" in win.transcript.get("1.0", "end-1c")
+
+        win.show_session_review()
+        assert "API USAGE & ESTIMATED COST" in win._review_dialog.box.get("1.0", "end-1c")
+        win._review_dialog.close()
+
+        # Switch live to BYOS (Codex) inside the dialog.
+        dlg.mode_var.set("byos")
+        dlg._on_mode_changed()
+        dlg.byos_provider_var.set("codex")
+        dlg.save_settings()
+        assert win.engine.access_mode == "byos"
+        assert win.engine.config["provider"] == "codex"
+        dlg.close()
+        assert win._api_access_dialog is None
+    finally:
+        manager.close()

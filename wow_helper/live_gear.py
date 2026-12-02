@@ -28,8 +28,8 @@ class LiveGear:
 
     def approve(self, session, revision, flavor, preview, region, build, goal):
         from PIL import Image
-        if not session or not session.managed or session.provider not in {'codex', 'claude'}:
-            raise ChatError('Choose a companion-created Codex or Claude conversation with image-reading support first.')
+        if not session or not session.managed or session.provider not in {'codex', 'claude', 'agy'}:
+            raise ChatError('Choose a companion-created Codex, Claude, or Agy conversation with image-reading support first.')
         try:
             build, goal = text(build, 200), text(goal, 200)
             if flavor not in FLAVORS.values():
