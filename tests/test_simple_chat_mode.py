@@ -136,7 +136,7 @@ def test_simple_mode_fresh_session_on_relaunch_character_relog_and_thinking_tier
     _drain(engine, expect_kinds={"message", "main_busy"})
     time.sleep(0.1)
     _drain(engine, timeout=0.3)
-    assert runner.calls[-1]["model_override"] == "claude-haiku-4-5"
+    assert runner.calls[-1]["model_override"] == "claude-haiku-5-5"
     assert runner.calls[-1]["web_research"] is False
 
     # Character relog / alt switch in SavedVariables (WARRIOR -> MAGE) automatically starts a brand new session!

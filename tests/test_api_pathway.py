@@ -24,6 +24,7 @@ from wow_helper.api_client import (
     check_api_access,
     default_api_config,
     encode_vision_image,
+    normalize_api_config,
 )
 from wow_helper.api_keys import (
     CredentialStore,
@@ -253,8 +254,21 @@ def test_anthropic_runner_tools_vision_downscale_history_and_errors(tmp_path):
         schema=VISION_DELTA_SCHEMA,
     )
     assert vres["structured"]["zone_hint"] == "Testvale"
-    assert calls[2]["body"]["model"] == "claude-haiku-4-5"
+    assert calls[2]["body"]["model"] == "claude-haiku-5-5"
     assert calls[2]["body"]["tool_choice"]["name"] == "submit_structured_output"
+
+    # Retired Anthropic aliases auto-migrate cleanly during config normalization.
+    migrated = normalize_api_config({
+        "preset": "gateway",
+        "main_model": "claude-sonnet-4-5",
+        "kickoff_model": "claude-haiku-4-5",
+        "vision_model": "claude-3-5-haiku-latest",
+        "scout_model": "claude-3-5-sonnet-latest",
+    })
+    assert migrated["main_model"] == "claude-sonnet-5-5"
+    assert migrated["kickoff_model"] == "claude-haiku-5-5"
+    assert migrated["vision_model"] == "claude-haiku-5-5"
+    assert migrated["scout_model"] == "claude-sonnet-5-5"
 
     # Error handling: 402 budget_exceeded, 401 auth, 429 rate-limit (zero retries!).
     for code, exc_cls, payload in (

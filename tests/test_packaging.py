@@ -183,7 +183,7 @@ def test_packaging_artifacts_and_checksum_writer(tmp_path):
     runbook = (REPO_ROOT / "docs" / "TESTER_HANDOFF_RUNBOOK.md").read_text(encoding="utf-8")
     assert "wfh1:" in runbook
     assert "parity_test_windows.py" in runbook
-    assert "WoWCompanion-Setup-v0.1.1.exe" in runbook
+    assert "WoWCompanion-Setup-v0.1.2.exe" in runbook
 
     workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "build_windows.py" in workflow
@@ -191,9 +191,9 @@ def test_packaging_artifacts_and_checksum_writer(tmp_path):
     assert "printenv" not in workflow
 
     builder = _load_module("wfh_build_windows", "scripts/build_windows.py")
-    assert builder.read_project_version() == "0.1.1"
+    assert builder.read_project_version() == "0.1.2"
 
-    sample = tmp_path / "WoWCompanion-win64-v0.1.1.zip"
+    sample = tmp_path / "WoWCompanion-win64-v0.1.2.zip"
     sample.write_bytes(b"synthetic-zip-payload")
     sums = tmp_path / "SHA256SUMS.txt"
     builder.write_checksums([sample], sums)
@@ -201,7 +201,7 @@ def test_packaging_artifacts_and_checksum_writer(tmp_path):
     assert len(lines) == 1
     digest, filename = lines[0].split("  ")
     assert len(digest) == 64
-    assert filename == "WoWCompanion-win64-v0.1.1.zip"
+    assert filename == "WoWCompanion-win64-v0.1.2.zip"
 
     parity = _load_module("wfh_parity_windows", "scripts/parity_test_windows.py")
     data_dir = tmp_path / "parity-data"
@@ -318,11 +318,12 @@ def test_first_run_ai_setup_banner_beginner_and_simple_ui(desktop, tmp_path, mon
         assert win._coach_step_id == "connect_ai"
         assert win._coach_frame.winfo_manager()
 
-        # Clicking the Coach action opens the AI Access dialog
+        # Clicking the Coach action opens the AI Access dialog defaulted to Tester/Sponsored Key
         win._run_coach_action()
         root.update()
         assert win._api_access_dialog is not None and not win._api_access_dialog.closed
         dlg = win._api_access_dialog
+        assert dlg.mode_var.get() == "sponsored"
 
         # Saving a sponsored key clears the setup banner immediately
         dlg.mode_var.set("sponsored")

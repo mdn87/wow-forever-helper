@@ -1,7 +1,7 @@
-# First Tester Handoff Runbook (Windows `v0.1.1`)
+# First Tester Handoff Runbook (Windows `v0.1.2`)
 
 > **Scope:** End-to-end operator checklist, copy-pasteable tester welcome message, structured 10-minute tester rubric, local parity-testing flow, and post-handoff key/budget operations for Windows builds of **WoW Companion**.
-> **Verification status:** Packaging (`WoWCompanion-Setup-v0.1.1.exe` and portable `.zip`), frozen path isolation, internal subprocess routing, Classic theme + high-DPI scaling, Simple chat mode, and reply-register More/Less folding are verified on Windows with synthetic isolated-desktop tests and local frozen smoke checks. Live deployment of the Cloudflare Worker gateway, real upstream provider billing, and clean-machine installation on a second tester PC remain **manual live checks** in this runbook.
+> **Verification status:** Packaging (`WoWCompanion-Setup-v0.1.2.exe` and portable `.zip`), frozen path isolation, internal subprocess routing, Classic theme + high-DPI scaling, Simple chat mode, and reply-register More/Less folding are verified on Windows with synthetic isolated-desktop tests and local frozen smoke checks. Live deployment of the Cloudflare Worker gateway, real upstream provider billing, and clean-machine installation on a second tester PC remain **manual live checks** in this runbook.
 
 ---
 
@@ -25,7 +25,7 @@ Save the returned:
 
 > **Security rule:** Never post a `wfh1:...` token, admin bearer token, or real gateway URL into this public repo, a GitHub issue/PR, or a public chat channel. Send `wfh1:...` only in a private 1:1 DM.
 
-### B. Build (or tag) the Windows `v0.1.1` release package
+### B. Build (or tag) the Windows `v0.1.2` release package
 Local build on Windows (requires `pyinstaller` and Inno Setup 6):
 
 ```powershell
@@ -35,19 +35,19 @@ Local build on Windows (requires `pyinstaller` and Inno Setup 6):
 Or trigger the automated GitHub Release workflow ([release.yml](../.github/workflows/release.yml)) by tagging and pushing:
 
 ```console
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.1.2
+git push origin v0.1.2
 ```
 
 Confirm all three artifacts exist and match `dist/SHA256SUMS.txt`:
-- `WoWCompanion-Setup-v0.1.1.exe` — per-user Windows installer (**recommended for testers**; installs to `%LOCALAPPDATA%\Programs\WoWCompanion`, no admin/UAC prompt).
-- `WoWCompanion-win64-v0.1.1.zip` — portable archive (extract anywhere and run `WoWCompanion.exe`).
+- `WoWCompanion-Setup-v0.1.2.exe` — per-user Windows installer (**recommended for testers**; installs to `%LOCALAPPDATA%\Programs\WoWCompanion`, no admin/UAC prompt).
+- `WoWCompanion-win64-v0.1.2.zip` — portable archive (extract anywhere and run `WoWCompanion.exe`).
 - `SHA256SUMS.txt` — SHA-256 checksums for verification.
 
 ### C. Run a 2-minute parity test on your own Windows PC first
 Your repo checkout uses `<repo>\.runtime\`, while the packaged app uses `%LOCALAPPDATA%\WoWForeverHelper\` (or `WFH_DATA_DIR`), so installing it on your dev PC will not disturb your repo state.
 
-1. **Install parity:** Run `dist\WoWCompanion-Setup-v0.1.1.exe` and verify both Start Menu shortcuts appear:
+1. **Install parity:** Run `dist\WoWCompanion-Setup-v0.1.2.exe` and verify both Start Menu shortcuts appear:
    - **WoW Companion** (Beginner mode with Classic theme, scouts, observer, and More/Less replies)
    - **WoW Companion (Simple Chat)** (minimal chat-only window with Quick / Medium / Thinking and a fresh session on every launch/relog)
 2. **Clean-room tester parity (hides Python and local `claude`/`codex`/`agy` CLIs):**
@@ -64,20 +64,20 @@ Your repo checkout uses `<repo>\.runtime\`, while the packaged app uses `%LOCALA
 
 ## 2. Copy-Paste Welcome Message for Your First Tester
 
-Send the installer link (or `WoWCompanion-Setup-v0.1.1.exe`) and send the `wfh1:...` invite token in a separate private DM:
+Send the installer link (or `WoWCompanion-Setup-v0.1.2.exe`) and send the `wfh1:...` invite token in a separate private DM:
 
-> Hey! Ready for you to try **WoW Companion v0.1.1** on Windows.
+> Hey! Ready for you to try **WoW Companion v0.1.2** on Windows.
 >
 > **1. Install (~30 seconds)**
-> - Download and run `WoWCompanion-Setup-v0.1.1.exe` (no admin rights needed — installs per-user into your LocalAppData folder).
+> - Download and run `WoWCompanion-Setup-v0.1.2.exe` (no admin rights needed — installs per-user into your LocalAppData folder).
 > - Because preview builds aren't code-signed yet, Windows SmartScreen will say *"Windows protected your PC"* — click **More info → Run anyway**.
 >
 > **2. Connect your tester key (~30 seconds)**
 > - Launch **WoW Companion** from the Start Menu (there's also **WoW Companion (Simple Chat)** if you just want a dead-simple chat window with Quick / Medium / Thinking and a fresh chat every relog).
-> - Click **Connect AI access…** on the welcome banner (or **Settings → AI access & API key…**).
-> - Paste the `wfh1:...` invite token I'm sending in the next message. It fills in the server automatically and encrypts your key locally with Windows DPAPI.
+> - Click **Connect AI access…** on the welcome banner (or click the **gear icon `⚙`** at the top-right of the window → **AI access & API key…**).
+> - Make sure **Tester / Sponsored Key** is selected at the top, then click **Paste** to paste the `wfh1:...` invite token I'm sending in the next message. It fills in the server automatically and encrypts your key locally with Windows DPAPI.
 > - Click **Apply default WoW chat-box mask** (blacks out your bottom-left WoW chat box locally before any screenshot is sent), tick the privacy confirmation, and click **Save & Activate**.
-> - You can see your remaining credit balance anytime in **Settings → AI access & API key…** (it's capped on my end so you can't accidentally run up a bill).
+> - You can see your remaining credit balance anytime under **`⚙` → AI access & API key…** (it's capped on my end so you can't accidentally run up a bill).
 >
 > **3. Optional read-only WoW addon (recommended)**
 > - Open **Settings → WoW setup & addon health…**, click **Install addon** for your WoW edition, then type `/reload` in WoW.

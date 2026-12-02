@@ -49,28 +49,28 @@ API_PRESETS = {
         "label": "Tester / Sponsored Gateway",
         "protocol": "anthropic",
         "base_url": "",
-        "main_model": "claude-sonnet-4-5",
-        "kickoff_model": "claude-haiku-4-5",
-        "vision_model": "claude-haiku-4-5",
-        "scout_model": "claude-haiku-4-5",
+        "main_model": "claude-sonnet-5-5",
+        "kickoff_model": "claude-haiku-5-5",
+        "vision_model": "claude-haiku-5-5",
+        "scout_model": "claude-haiku-5-5",
     },
     "anthropic": {
         "label": "Anthropic Direct (Claude)",
         "protocol": "anthropic",
         "base_url": "https://api.anthropic.com",
-        "main_model": "claude-sonnet-4-5",
-        "kickoff_model": "claude-haiku-4-5",
-        "vision_model": "claude-haiku-4-5",
-        "scout_model": "claude-haiku-4-5",
+        "main_model": "claude-sonnet-5-5",
+        "kickoff_model": "claude-haiku-5-5",
+        "vision_model": "claude-haiku-5-5",
+        "scout_model": "claude-haiku-5-5",
     },
     "openrouter": {
         "label": "OpenRouter (multi-model)",
         "protocol": "openai",
         "base_url": "https://openrouter.ai/api/v1",
-        "main_model": "anthropic/claude-sonnet-4.5",
-        "kickoff_model": "anthropic/claude-haiku-4.5",
-        "vision_model": "anthropic/claude-haiku-4.5",
-        "scout_model": "anthropic/claude-haiku-4.5",
+        "main_model": "anthropic/claude-sonnet-5.5",
+        "kickoff_model": "anthropic/claude-haiku-5.5",
+        "vision_model": "anthropic/claude-haiku-5.5",
+        "scout_model": "anthropic/claude-haiku-5.5",
     },
     "openai": {
         "label": "OpenAI Direct",
@@ -94,11 +94,18 @@ API_PRESETS = {
         "label": "Custom HTTPS Endpoint",
         "protocol": "openai",
         "base_url": "",
-        "main_model": "claude-sonnet-4-5",
-        "kickoff_model": "claude-haiku-4-5",
-        "vision_model": "claude-haiku-4-5",
-        "scout_model": "claude-haiku-4-5",
+        "main_model": "claude-sonnet-5-5",
+        "kickoff_model": "claude-haiku-5-5",
+        "vision_model": "claude-haiku-5-5",
+        "scout_model": "claude-haiku-5-5",
     },
+}
+
+RETIRED_MODEL_MIGRATIONS = {
+    "claude-sonnet-4-5": "claude-sonnet-5-5",
+    "claude-haiku-4-5": "claude-haiku-5-5",
+    "claude-3-5-sonnet-latest": "claude-sonnet-5-5",
+    "claude-3-5-haiku-latest": "claude-haiku-5-5",
 }
 
 # Approximate per-million-token USD pricing for local BYOK estimation.
@@ -182,7 +189,8 @@ def normalize_api_config(raw: dict | None) -> dict:
     for field in ("main_model", "kickoff_model", "vision_model", "scout_model"):
         val = raw.get(field)
         if isinstance(val, str) and _MODEL_NAME_RE.fullmatch(val.strip()):
-            cfg[field] = val.strip()
+            cleaned = val.strip()
+            cfg[field] = RETIRED_MODEL_MIGRATIONS.get(cleaned, cleaned)
     width = raw.get("vision_max_width")
     if type(width) is int and 640 <= width <= 2560:
         cfg["vision_max_width"] = width

@@ -33,14 +33,17 @@ class AIAccessDialog(JournalDialog):
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.notice.set(
             "Choose how the companion connects to AI: paste a Tester / Sponsored invite key, "
-            "bring your own API key (BYOK), or use a local Claude/Codex subscription CLI (BYOS)."
+            "bring your own API key (BYOK), or use a local Claude/Codex/Agy subscription CLI (BYOS)."
         )
 
         colors = palette(self.root)
         cfg = self.engine.config
         api_cfg = self.engine.api_config
 
-        self.mode_var = self.tk.StringVar(master=self.root, value=self.engine.access_mode)
+        initial_mode = self.engine.access_mode
+        if initial_mode == "byos" and self.engine.needs_ai_setup():
+            initial_mode = "sponsored"
+        self.mode_var = self.tk.StringVar(master=self.root, value=initial_mode)
         self.byos_provider_var = self.tk.StringVar(
             master=self.root,
             value=cfg.get("provider") if cfg.get("provider") in ("claude", "codex", "agy") else "claude",

@@ -14,6 +14,11 @@ const MICROS_PER_USD = 1_000_000;
 const ALLOWED_TIERS = new Set(["kickoff", "main", "vision", "scout"]);
 
 const DEFAULT_ALLOWED_MODELS = new Set([
+  "claude-haiku-5-5",
+  "claude-sonnet-5-5",
+  "claude-sonnet-5",
+  "claude-sonnet-4-6",
+  "claude-haiku-4-5-20251001",
   "claude-haiku-4-5",
   "claude-sonnet-4-5",
   "claude-3-5-haiku-latest",
@@ -25,9 +30,20 @@ const DEFAULT_ALLOWED_MODELS = new Set([
   "gpt-4o",
   "gemini-2.5-flash",
   "gemini-2.5-pro",
+  "anthropic/claude-haiku-5.5",
+  "anthropic/claude-sonnet-5.5",
+  "anthropic/claude-sonnet-4.6",
   "anthropic/claude-haiku-4.5",
   "anthropic/claude-sonnet-4.5",
 ]);
+
+// Map retired Anthropic aliases from older companion builds to active models transparently.
+const ANTHROPIC_MODEL_ALIASES = {
+  "claude-sonnet-4-5": "claude-sonnet-5-5",
+  "claude-haiku-4-5": "claude-haiku-5-5",
+  "claude-3-5-sonnet-latest": "claude-sonnet-5-5",
+  "claude-3-5-haiku-latest": "claude-haiku-5-5",
+};
 
 // Per-million-token pricing in USD: [input, output, cache_read, cache_write]
 const PRICING_BANDS = [
@@ -287,11 +303,13 @@ async function handleProxyTurn(request, env, protocol) {
   if (parsed.error) return parsed.error;
   const payload = parsed.body;
 
-  const model = String(payload.model || "").trim();
+  const requestedModel = String(payload.model || "").trim();
   const allowed = allowedModelsFor(env);
-  if (!model || !allowed.has(model)) {
+  if (!requestedModel || !allowed.has(requestedModel)) {
     return errorResponse(400, "model_not_allowed", "Requested model is not permitted on this tester gateway.");
   }
+  const model = (protocol === "anthropic" && ANTHROPIC_MODEL_ALIASES[requestedModel]) || requestedModel;
+  payload.model = model;
 
   // Reject streaming so response usage accounting stays exact and simple.
   if (payload.stream === true) {

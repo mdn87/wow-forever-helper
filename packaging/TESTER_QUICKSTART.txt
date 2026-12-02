@@ -1,9 +1,9 @@
-WoW Companion — Tester Quickstart (Windows v0.1.1)
+WoW Companion — Tester Quickstart (Windows v0.1.2)
 ==================================================
 
 1. Installing & SmartScreen
 ---------------------------
-- Installer build: run WoWCompanion-Setup-v0.1.1.exe (installs per-user under
+- Installer build: run WoWCompanion-Setup-v0.1.2.exe (installs per-user under
   %LOCALAPPDATA%\Programs\WoWCompanion — no administrator rights required).
 - Portable ZIP build: extract the entire folder and run WoWCompanion.exe.
 - Because preview builds are not Authenticode-signed yet, Windows SmartScreen
@@ -14,9 +14,11 @@ WoW Companion — Tester Quickstart (Windows v0.1.1)
 - Open "WoW Companion" (full Beginner mode) or "WoW Companion (Simple Chat)"
   for a minimal chat-only window with Quick / Medium / Thinking controls and
   a fresh session every launch/relog.
-- Click "Connect AI access..." on the welcome banner (or Settings -> AI Access).
-- Tester invite token: paste the `wfh1:...` token your host sent you. The app
-  auto-detects the gateway URL and encrypts your key locally using Windows DPAPI.
+- Click "Connect AI access..." on the welcome banner — or click the gear icon
+  (⚙) at the top-right of the window -> "AI access & API key...".
+- Tester invite token: make sure "Tester / Sponsored Key" is selected at the
+  top, then click "Paste" to paste the `wfh1:...` token your host sent you.
+  The app auto-fills the server URL and encrypts your key locally with DPAPI.
 - Bring Your Own Key (BYOK): choose Anthropic, OpenAI, OpenRouter, Gemini, or a
   custom compatible endpoint and paste your own API key.
 - Bring Your Own Subscription (BYOS): if you already use Claude Code, Codex CLI,
