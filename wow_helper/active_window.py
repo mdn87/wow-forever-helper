@@ -2664,7 +2664,10 @@ class ActiveCompanionWindow:
     def _handle_engine_event(self, evt):
         kind = evt.get("kind")
         if kind == "message":
-            self._append_chat_line(evt.get("role", "assistant"), evt.get("text", ""))
+            role = evt.get("role", "assistant")
+            self._append_chat_line(role, evt.get("text", ""))
+            if role == "assistant":
+                self.set_notice("")
             self._render_coach()
         elif kind == "clarifying_question":
             self._append_chat_line("question", evt.get("text", ""))

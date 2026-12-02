@@ -144,10 +144,10 @@ class AIAccessDialog(JournalDialog):
         self.label_entry = self.ttk.Entry(meta_row, textvariable=self.label_var, width=22)
         self.label_entry.pack(side="left", padx=(6, 0))
 
-        # Tiered models (keeps vision/scouts cheap on Haiku/Flash/mini while chat uses Sonnet/Pro)
+        # Tiered models (keeps vision/scouts/web lookups cheap on Haiku/Flash/mini while chat uses Sonnet/Pro)
         models_box = self.frame(self.api_frame)
         models_box.pack(fill="x", pady=(6, 4))
-        self.label(models_box, "Tiered models (fast/cheap defaults for Kickoff, 30s Vision, and Scouts):").pack(anchor="w")
+        self.label(models_box, "Tiered models (fast/cheap defaults for Kickoff, 30s Vision, Scouts & web lookups):").pack(anchor="w")
         grid = self.frame(models_box)
         grid.pack(fill="x", pady=(3, 0))
         grid.columnconfigure(1, weight=1)

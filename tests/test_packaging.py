@@ -183,7 +183,7 @@ def test_packaging_artifacts_and_checksum_writer(tmp_path):
     runbook = (REPO_ROOT / "docs" / "TESTER_HANDOFF_RUNBOOK.md").read_text(encoding="utf-8")
     assert "wfh1:" in runbook
     assert "parity_test_windows.py" in runbook
-    assert "WoWCompanion-Setup-v0.1.2.exe" in runbook
+    assert "WoWCompanion-Setup-v0.1.3.exe" in runbook
 
     workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "build_windows.py" in workflow
@@ -191,9 +191,9 @@ def test_packaging_artifacts_and_checksum_writer(tmp_path):
     assert "printenv" not in workflow
 
     builder = _load_module("wfh_build_windows", "scripts/build_windows.py")
-    assert builder.read_project_version() == "0.1.2"
+    assert builder.read_project_version() == "0.1.3"
 
-    sample = tmp_path / "WoWCompanion-win64-v0.1.2.zip"
+    sample = tmp_path / "WoWCompanion-win64-v0.1.3.zip"
     sample.write_bytes(b"synthetic-zip-payload")
     sums = tmp_path / "SHA256SUMS.txt"
     builder.write_checksums([sample], sums)
@@ -201,7 +201,7 @@ def test_packaging_artifacts_and_checksum_writer(tmp_path):
     assert len(lines) == 1
     digest, filename = lines[0].split("  ")
     assert len(digest) == 64
-    assert filename == "WoWCompanion-win64-v0.1.2.zip"
+    assert filename == "WoWCompanion-win64-v0.1.3.zip"
 
     parity = _load_module("wfh_parity_windows", "scripts/parity_test_windows.py")
     data_dir = tmp_path / "parity-data"

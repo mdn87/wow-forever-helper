@@ -95,9 +95,20 @@ function createMockD1() {
       const [keyId] = params;
       const groups = new Map();
       for (const e of events.filter((ev) => ev.key_id === keyId)) {
-        const g = groups.get(e.tier) || { tier: e.tier, turns: 0, input_tokens: 0, output_tokens: 0, web_searches: 0, spent_micros: 0 };
+        const g = groups.get(e.tier) || {
+          tier: e.tier,
+          turns: 0,
+          input_tokens: 0,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          output_tokens: 0,
+          web_searches: 0,
+          spent_micros: 0,
+        };
         g.turns += 1;
         g.input_tokens += e.input_tokens + e.cache_read_tokens;
+        g.cache_read_tokens += e.cache_read_tokens;
+        g.cache_write_tokens += e.cache_write_tokens;
         g.output_tokens += e.output_tokens;
         g.web_searches += e.web_searches;
         g.spent_micros += e.est_usd_micros;
@@ -109,9 +120,21 @@ function createMockD1() {
       const groups = new Map();
       for (const e of events) {
         const k = `${e.key_id}:${e.tier}`;
-        const g = groups.get(k) || { key_id: e.key_id, tier: e.tier, turns: 0, input_tokens: 0, output_tokens: 0, web_searches: 0, spent_micros: 0 };
+        const g = groups.get(k) || {
+          key_id: e.key_id,
+          tier: e.tier,
+          turns: 0,
+          input_tokens: 0,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          output_tokens: 0,
+          web_searches: 0,
+          spent_micros: 0,
+        };
         g.turns += 1;
         g.input_tokens += e.input_tokens + e.cache_read_tokens;
+        g.cache_read_tokens += e.cache_read_tokens;
+        g.cache_write_tokens += e.cache_write_tokens;
         g.output_tokens += e.output_tokens;
         g.web_searches += e.web_searches;
         g.spent_micros += e.est_usd_micros;
@@ -171,7 +194,7 @@ test("gateway lifecycle: mint key, proxy anthropic + openai, enforce budget 402,
         JSON.stringify({
           id: "msg_1",
           content: [{ type: "text", text: "Vision reply" }],
-          usage: { input_tokens: 1500, output_tokens: 200 },
+          usage: { input_tokens: 1500, cache_read_input_tokens: 400, cache_creation_input_tokens: 200, output_tokens: 200 },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       );
@@ -282,6 +305,8 @@ test("gateway lifecycle: mint key, proxy anthropic + openai, enforce budget 402,
     assert.equal(uResp.status, 200);
     const uJson = await uResp.json();
     assert.equal(uJson.by_tier.vision.turns, 1);
+    assert.equal(uJson.by_tier.vision.cache_read_tokens, 400);
+    assert.equal(uJson.by_tier.vision.cache_write_tokens, 200);
     assert.equal(uJson.by_tier.main.turns, 1);
 
     const aResp = await worker.fetch(
@@ -292,6 +317,8 @@ test("gateway lifecycle: mint key, proxy anthropic + openai, enforce budget 402,
     const aJson = await aResp.json();
     assert.equal(aJson.tester_count, 1);
     assert.equal(aJson.testers[0].by_tier.vision.turns, 1);
+    assert.equal(aJson.testers[0].by_tier.vision.cache_read_tokens, 400);
+    assert.equal(aJson.testers[0].by_tier.vision.cache_write_tokens, 200);
 
     // 8. Instant revoke blocks tester key immediately with 403
     const revResp = await worker.fetch(

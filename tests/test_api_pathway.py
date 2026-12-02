@@ -234,9 +234,14 @@ def test_anthropic_runner_tools_vision_downscale_history_and_errors(tmp_path):
     assert res["gateway"]["remaining_usd"] == 4.88
     assert calls[0]["headers"]["X-WFH-Tier"] == "main"
     assert calls[0]["url"] == f"{SYNTH_GW_URL}/v1/messages"
-    # Verify native web_search tool + inline image block were included on round 1.
-    assert any(t.get("name") == "web_search" for t in calls[0]["body"]["tools"])
+    # Verify Haiku-delegated web_lookup tool + prompt-cache breakpoints + inline image block on round 1.
+    assert any(t.get("name") == "web_lookup" for t in calls[0]["body"]["tools"])
+    assert not any(t.get("name") == "web_search" for t in calls[0]["body"]["tools"])
+    assert calls[0]["body"]["tools"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert calls[0]["body"]["system"][0]["cache_control"] == {"type": "ephemeral"}
     assert calls[0]["body"]["messages"][0]["content"][0]["type"] == "image"
+    # Round 2 puts a rolling ephemeral cache breakpoint on the latest tool_result block.
+    assert calls[1]["body"]["messages"][-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
     # Verify history stripped raw base64 image data.
     saved_hist = json.loads(history_path.read_text(encoding="utf-8"))
     assert len(saved_hist["messages"]) == 2
@@ -285,6 +290,174 @@ def test_anthropic_runner_tools_vision_downscale_history_and_errors(tmp_path):
             err_runner.run_api_turn(api_config=cfg, access_mode="sponsored", tier="kickoff", prompt="Hi")
         assert len(err_calls) == 1  # Zero automatic retries!
         assert SYNTH_GW_KEY not in str(exc_info.value)
+    engine.close()
+
+
+def _count_cache_breakpoints(body: dict) -> int:
+    total = 0
+    for tool in body.get("tools") or []:
+        if isinstance(tool, dict) and "cache_control" in tool:
+            total += 1
+    for blk in body.get("system") or []:
+        if isinstance(blk, dict) and "cache_control" in blk:
+            total += 1
+    for msg in body.get("messages") or []:
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if isinstance(content, list):
+            for blk in content:
+                if isinstance(blk, dict) and "cache_control" in blk:
+                    total += 1
+    return total
+
+
+def test_anthropic_haiku_web_lookup_delegation_and_prompt_cache_breakpoints(tmp_path):
+    calls = []
+    responses = [
+        # Sonnet Round 1: delegates web lookup to Haiku via web_lookup tool
+        (
+            200,
+            {"x-wfh-remaining-usd": "4.99", "x-wfh-turn-cost-usd": "0.010"},
+            json.dumps({
+                "id": "msg_s1",
+                "stop_reason": "tool_use",
+                "content": [
+                    {"type": "tool_use", "id": "tu_web", "name": "web_lookup", "input": {"query": "Classic Forever Defias Bandana drop"}},
+                ],
+                "usage": {"input_tokens": 120, "cache_read_input_tokens": 1400, "output_tokens": 35},
+            }).encode("utf-8"),
+        ),
+        # Delegated Haiku scout sub-call: runs native Anthropic web_search
+        (
+            200,
+            {"x-wfh-remaining-usd": "4.978", "x-wfh-turn-cost-usd": "0.012"},
+            json.dumps({
+                "id": "msg_h1",
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "Red Defias Bandana drops from Defias mobs in Westfall (https://www.wowhead.com/classic)."}],
+                "usage": {"input_tokens": 400, "output_tokens": 45, "server_tool_use": {"web_search_requests": 1}},
+            }).encode("utf-8"),
+        ),
+        # Sonnet Round 2: calls local command library tool (tests rolling breakpoint replacement!)
+        (
+            200,
+            {"x-wfh-remaining-usd": "4.973", "x-wfh-turn-cost-usd": "0.005"},
+            json.dumps({
+                "id": "msg_s2",
+                "stop_reason": "tool_use",
+                "content": [
+                    {"type": "tool_use", "id": "tu_cmd", "name": "search_command_library", "input": {"query": "flicker"}},
+                ],
+                "usage": {"input_tokens": 150, "cache_read_input_tokens": 1650, "output_tokens": 30},
+            }).encode("utf-8"),
+        ),
+        # Sonnet Round 3: final answer
+        (
+            200,
+            {"x-wfh-remaining-usd": "4.968", "x-wfh-turn-cost-usd": "0.005"},
+            json.dumps({
+                "id": "msg_s3",
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "Farm Defias mobs in Westfall for Red Defias Bandanas."}],
+                "usage": {"input_tokens": 90, "cache_read_input_tokens": 1900, "output_tokens": 40},
+            }).encode("utf-8"),
+        ),
+    ]
+
+    def transport(method, url, headers, body, timeout):
+        calls.append({"method": method, "url": url, "headers": dict(headers), "body": json.loads(body.decode("utf-8")) if body else None})
+        return responses.pop(0)
+
+    store = CredentialStore(tmp_path / "creds.json")
+    store.save(SYNTH_GW_KEY)
+    runner = DirectAPIRunner(credential_store=store, transport=transport)
+    cfg = default_api_config("gateway")
+    cfg["base_url"] = SYNTH_GW_URL
+
+    engine = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        credential_path=tmp_path / "creds.json",
+        roots_fn=lambda _c=None: [],
+    )
+    tool_rt = ActiveToolRuntime(
+        engine.store, engine.meta["id"],
+        settings_path=engine.settings_path, config_path=engine.config_path,
+        journal_storage=engine.journal_storage, roots_fn=lambda _c=None: [],
+    )
+
+    # Seed existing conversation history so Turn 2 exercises history[-1] caching too.
+    history_path = tmp_path / "api_messages.json"
+    history_path.write_text(json.dumps({
+        "version": 1,
+        "messages": [
+            {"role": "user", "text": "Where should I quest at level 12?"},
+            {"role": "assistant", "text": "Finish Elwynn Forest then head to Westfall."},
+        ],
+    }), encoding="utf-8")
+
+    res = runner.run_api_turn(
+        api_config=cfg,
+        access_mode="sponsored",
+        tier="main",
+        prompt="Where do Red Defias Bandanas drop?",
+        web_research=True,
+        tool_runtime=tool_rt,
+        history_path=history_path,
+    )
+    assert "Westfall" in res["text"]
+    assert res["model"] == "claude-sonnet-5-5"
+    assert len(calls) == 4
+
+    # Call 0: Sonnet main with history[-1] cached and web_lookup tool exposed.
+    assert calls[0]["body"]["model"] == "claude-sonnet-5-5"
+    assert calls[0]["body"]["messages"][1]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert _count_cache_breakpoints(calls[0]["body"]) == 3
+
+    # Call 1: Delegated Haiku scout sub-call using native Anthropic web_search!
+    assert calls[1]["headers"]["X-WFH-Tier"] == "scout"
+    assert calls[1]["body"]["model"] == "claude-haiku-5-5"
+    assert any(t.get("type") == "web_search_20250305" for t in calls[1]["body"]["tools"])
+    assert _count_cache_breakpoints(calls[1]["body"]) <= 4
+
+    # Call 2 & Call 3: Rolling tool_result cache breakpoint stays at <= 4 total breakpoints!
+    assert _count_cache_breakpoints(calls[2]["body"]) == 4
+    assert _count_cache_breakpoints(calls[3]["body"]) == 4
+    # Prior round's tool_result breakpoint was cleared when round 2's tool_result became the newest breakpoint.
+    assert "cache_control" not in calls[3]["body"]["messages"][4]["content"][-1]
+    assert calls[3]["body"]["messages"][6]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+
+    # Usage and gateway turn costs sum accurately across Sonnet rounds AND the Haiku web lookup sub-call.
+    assert res["usage"]["web_searches"] == 1
+    assert res["usage"]["cached_tokens"] == 4950
+    assert res["gateway"]["remaining_usd"] == 4.968
+    assert res["gateway"]["turn_cost_usd"] == pytest.approx(0.032)
+    assert res["usage"]["est_usd"] == pytest.approx(0.032)
+
+    # HTTP 402 during delegated Haiku web_lookup propagates as APIBudgetError (never silently swallowed).
+    cap_responses = [
+        (
+            200,
+            {},
+            json.dumps({
+                "stop_reason": "tool_use",
+                "content": [{"type": "tool_use", "id": "tu_w2", "name": "web_lookup", "input": {"query": "Stormwind"}}],
+                "usage": {"input_tokens": 100, "output_tokens": 20},
+            }).encode("utf-8"),
+        ),
+        (
+            402,
+            {"x-wfh-remaining-usd": "0.0"},
+            json.dumps({"error": {"type": "budget_exceeded", "message": "Cap reached"}}).encode("utf-8"),
+        ),
+    ]
+    cap_runner = DirectAPIRunner(
+        credential_store=store,
+        transport=lambda m, u, h, b, t: cap_responses.pop(0),
+    )
+    with pytest.raises(APIBudgetError):
+        cap_runner.run_api_turn(api_config=cfg, access_mode="sponsored", tier="main", prompt="Lookup", web_research=True)
     engine.close()
 
 
@@ -588,11 +761,15 @@ def test_ai_access_dialog_onboarding_byok_byos_and_review_ui(desktop, tmp_path):
         assert win.engine.access_mode == "sponsored"
         assert "$4.62" in dlg.usage_status_var.get() or "$4.62" in win.status.get()
 
-        # Send a real chat turn through the Sponsored API path and verify SessionReviewDialog shows API cost!
+        # Send a real chat turn through the Sponsored API path; verify stale error notices clear on reply
+        # and SessionReviewDialog shows API cost!
+        win.set_notice("AI API request failed (HTTP 404): stale error")
+        assert "stale error" in win.notice.get()
         win.editor.insert("1.0", "Where is the mage trainer?")
         assert win.send_composer() is True
         _pump(win, steps=15)
         assert "API companion reply works!" in win.transcript.get("1.0", "end-1c")
+        assert win.notice.get() == ""
 
         win.show_session_review()
         assert "API USAGE & ESTIMATED COST" in win._review_dialog.box.get("1.0", "end-1c")

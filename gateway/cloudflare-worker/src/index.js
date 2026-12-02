@@ -234,6 +234,8 @@ async function handleTesterUsage(request, env) {
     `SELECT tier,
             COUNT(*) AS turns,
             COALESCE(SUM(input_tokens + cache_read_tokens), 0) AS input_tokens,
+            COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
             COALESCE(SUM(web_searches), 0) AS web_searches,
             COALESCE(SUM(est_usd_micros), 0) AS spent_micros
@@ -249,6 +251,8 @@ async function handleTesterUsage(request, env) {
     byTier[item.tier] = {
       turns: Number(item.turns || 0),
       input_tokens: Number(item.input_tokens || 0),
+      cache_read_tokens: Number(item.cache_read_tokens || 0),
+      cache_write_tokens: Number(item.cache_write_tokens || 0),
       output_tokens: Number(item.output_tokens || 0),
       web_searches: Number(item.web_searches || 0),
       spent_usd: Number(((item.spent_micros || 0) / MICROS_PER_USD).toFixed(6)),
@@ -512,6 +516,8 @@ async function handleAdminUsage(request, env) {
     `SELECT key_id, tier,
             COUNT(*) AS turns,
             COALESCE(SUM(input_tokens + cache_read_tokens), 0) AS input_tokens,
+            COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
             COALESCE(SUM(web_searches), 0) AS web_searches,
             COALESCE(SUM(est_usd_micros), 0) AS spent_micros
@@ -525,6 +531,8 @@ async function handleAdminUsage(request, env) {
     tierMap[row.key_id][row.tier] = {
       turns: Number(row.turns || 0),
       input_tokens: Number(row.input_tokens || 0),
+      cache_read_tokens: Number(row.cache_read_tokens || 0),
+      cache_write_tokens: Number(row.cache_write_tokens || 0),
       output_tokens: Number(row.output_tokens || 0),
       web_searches: Number(row.web_searches || 0),
       spent_usd: Number(((row.spent_micros || 0) / MICROS_PER_USD).toFixed(6)),

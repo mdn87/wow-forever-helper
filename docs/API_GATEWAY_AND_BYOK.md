@@ -23,7 +23,7 @@ Open **Settings → AI access & API key…** inside the Active Companion (availa
 - **Zero-content gateway logging:** The Cloudflare Worker D1 schema ([schema.sql](../gateway/cloudflare-worker/schema.sql)) stores **only** SHA-256 key hashes, budget caps, and numeric usage metadata (`tier`, `model`, token counts, web-search count, microdollar estimate, HTTP status, latency). Prompts, screenshots, and replies are never logged or stored.
 - **Defense against runaway spend:**
   - Server-side hard USD cap (`HTTP 402 budget_exceeded`), per-minute RPM limit, model allowlist, and output-token clamp.
-  - Client-side cost-saving tiered defaults (`claude-haiku-5-5` / `gpt-4.1-mini` / `gemini-2.5-flash` for Kickoff, 30s Vision, and Scouts; flagship `claude-sonnet-5-5` / GPT-4.1 / Pro for Main Chat).
+  - Client-side cost-saving tiered defaults (`claude-haiku-5-5` / `gpt-4.1-mini` / `gemini-2.5-flash` for Kickoff, 30s Vision, Scouts, and delegated `web_lookup` searches; flagship `claude-sonnet-5-5` / GPT-4.1 / Pro for Main Chat, with Anthropic ephemeral prompt caching across tools, system prompt, conversation history, and multi-round tool results).
   - Automatic pause of the 30-second Visual Observer on `HTTP 402` / budget cap so capped keys never poll repeatedly.
   - One-click **Apply default WoW chat-box mask** inside the AI Access dialog to black out whispers/guild chat locally before capture upload.
 
@@ -108,7 +108,7 @@ All admin routes require `Authorization: Bearer <ADMIN_TOKEN>`.
 
 ## 5. Tester Setup Flow
 
-1. Launch the Active Companion (`WoWCompanion-Setup-v0.1.2.exe` per-user Windows installer, portable `WoWCompanion-win64-v0.1.2.zip`, or `python -m wow_helper chat` from source). See [docs/TESTER_HANDOFF_RUNBOOK.md](TESTER_HANDOFF_RUNBOOK.md) for the full operator and first-tester walkthrough.
+1. Launch the Active Companion (`WoWCompanion-Setup-v0.1.3.exe` per-user Windows installer, portable `WoWCompanion-win64-v0.1.3.zip`, or `python -m wow_helper chat` from source). See [docs/TESTER_HANDOFF_RUNBOOK.md](TESTER_HANDOFF_RUNBOOK.md) for the full operator and first-tester walkthrough.
 2. Open **Settings → AI access & API key…**
 3. Paste the `wfh1:...` invite token (or a BYOK key such as `sk-ant-...` / `sk-or-...` / `sk-...` / `AIza...`) into the single input box—mode, endpoint, and protocol fill automatically.
 4. Click **Apply default WoW chat-box mask**, check the API screenshot privacy confirmation, and click **Save & Activate**.
