@@ -177,6 +177,13 @@ def test_packaging_artifacts_and_checksum_writer(tmp_path):
     quickstart = (REPO_ROOT / "packaging" / "TESTER_QUICKSTART.txt").read_text(encoding="utf-8")
     assert "wfh1:" in quickstart
     assert "Simple Chat" in quickstart
+    assert "Match my game" in quickstart
+    assert "Alt+M" in quickstart
+
+    runbook = (REPO_ROOT / "docs" / "TESTER_HANDOFF_RUNBOOK.md").read_text(encoding="utf-8")
+    assert "wfh1:" in runbook
+    assert "parity_test_windows.py" in runbook
+    assert "WoWCompanion-Setup-v0.1.1.exe" in runbook
 
     workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "build_windows.py" in workflow
@@ -184,9 +191,9 @@ def test_packaging_artifacts_and_checksum_writer(tmp_path):
     assert "printenv" not in workflow
 
     builder = _load_module("wfh_build_windows", "scripts/build_windows.py")
-    assert builder.read_project_version() == "0.1.0"
+    assert builder.read_project_version() == "0.1.1"
 
-    sample = tmp_path / "WoWCompanion-win64-v0.1.0.zip"
+    sample = tmp_path / "WoWCompanion-win64-v0.1.1.zip"
     sample.write_bytes(b"synthetic-zip-payload")
     sums = tmp_path / "SHA256SUMS.txt"
     builder.write_checksums([sample], sums)
@@ -194,7 +201,25 @@ def test_packaging_artifacts_and_checksum_writer(tmp_path):
     assert len(lines) == 1
     digest, filename = lines[0].split("  ")
     assert len(digest) == 64
-    assert filename == "WoWCompanion-win64-v0.1.0.zip"
+    assert filename == "WoWCompanion-win64-v0.1.1.zip"
+
+    parity = _load_module("wfh_parity_windows", "scripts/parity_test_windows.py")
+    data_dir = tmp_path / "parity-data"
+    env = parity.build_parity_env(
+        data_dir,
+        base_env={
+            "PATH": r"C:\Python314;C:\DevTools\npm;C:\Windows\System32",
+            "SYSTEMROOT": r"C:\Windows",
+            "WFH_API_KEY": SYNTH_KEY,
+            "LOCALAPPDATA": str(tmp_path / "LocalAppData"),
+        },
+    )
+    assert env["PATH"] == r"C:\Windows\System32;C:\Windows"
+    assert env["WFH_DATA_DIR"] == str(data_dir)
+    assert env["WFH_API_KEY"] == ""
+    fake_exe = tmp_path / "WoWCompanion.exe"
+    assert parity.build_parity_command(fake_exe) == [str(fake_exe)]
+    assert parity.build_parity_command(fake_exe, simple=True) == [str(fake_exe), "chat", "--simple"]
 
 
 def test_needs_ai_setup_logic(tmp_path, monkeypatch):

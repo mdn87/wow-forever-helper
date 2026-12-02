@@ -11,7 +11,7 @@ Open **Settings → AI access & API key…** inside the Active Companion (availa
 
 1. **Tester / Sponsored Key (`sponsored`)** — Connects to the operator's thin Cloudflare Worker gateway. Your real provider API key stays strictly on the server; each tester gets one revocable, USD-capped key encoded into a single pasteable invite token (`wfh1:...`).
 2. **Bring Your Own Key (`byok`)** — Pay-per-token alternative to a monthly AI subscription. Built-in presets cover **Anthropic Direct**, **OpenRouter**, **OpenAI Direct**, **Google Gemini (OpenAI-compat)**, and **Custom HTTPS endpoints** in either `anthropic` or `openai` protocol.
-3. **Local Subscription CLI (`byos`)** — Uses an existing signed-in `claude` (Claude Code) or `codex` (Codex CLI) session on the machine with zero API billing.
+3. **Local Subscription CLI (`byos`)** — Uses an existing signed-in `claude` (Claude Code), `codex` (Codex CLI), or `agy` (Antigravity CLI) session on the machine with zero API billing.
 
 ---
 
@@ -108,7 +108,7 @@ All admin routes require `Authorization: Bearer <ADMIN_TOKEN>`.
 
 ## 5. Tester Setup Flow
 
-1. Launch the Active Companion (`python -m wow_helper chat`, or the standalone Windows `.zip` bundle in Milestone 2).
+1. Launch the Active Companion (`WoWCompanion-Setup-v0.1.1.exe` per-user Windows installer, portable `WoWCompanion-win64-v0.1.1.zip`, or `python -m wow_helper chat` from source). See [docs/TESTER_HANDOFF_RUNBOOK.md](TESTER_HANDOFF_RUNBOOK.md) for the full operator and first-tester walkthrough.
 2. Open **Settings → AI access & API key…**
 3. Paste the `wfh1:...` invite token (or a BYOK key such as `sk-ant-...` / `sk-or-...` / `sk-...` / `AIza...`) into the single input box—mode, endpoint, and protocol fill automatically.
 4. Click **Apply default WoW chat-box mask**, check the API screenshot privacy confirmation, and click **Save & Activate**.
