@@ -128,6 +128,7 @@ def default_active_config():
         "bounds": dict(ACTIVE_DEFAULT_BOUNDS),
         "privacy_masks": [],
         "active_session_id": None,
+        "last_kickoff_at": 0.0,
         "overrides": {},
     }
 
@@ -211,6 +212,9 @@ def normalize_active_config(raw):
             cfg["active_session_id"] = identifier(sid)
         except ChatError:
             pass
+    ko_at = raw.get("last_kickoff_at")
+    if isinstance(ko_at, (int, float)) and not isinstance(ko_at, bool) and 0.0 <= float(ko_at) <= 1e12:
+        cfg["last_kickoff_at"] = float(ko_at)
     if isinstance(raw.get("overrides"), dict):
         cfg["overrides"] = deepcopy(raw["overrides"])
     return cfg

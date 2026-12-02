@@ -3,7 +3,7 @@
 ; Runtime user data (%LOCALAPPDATA%\WoWForeverHelper) is preserved on upgrade and uninstall.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.3"
+  #define AppVersion "0.1.4"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\WoWCompanion"

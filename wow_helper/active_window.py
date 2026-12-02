@@ -291,7 +291,7 @@ class SessionSwitchDialog(JournalDialog):
 
     def start_new(self):
         name = self.new_name.get().strip() or None
-        self.engine.start_new_session(name=name, kickoff=True)
+        self.engine.start_new_session(name=name, kickoff=True, user_initiated=True)
         self.close()
 
     def close(self):
@@ -622,6 +622,8 @@ class ActiveCompanionWindow:
         self._last_visual_tick_at = 0.0
         self._last_snapshot_poll_at = 0.0
         self._last_nearby_check_at = 0.0
+        self._last_manual_scout_at = 0.0
+        self._last_manual_snap_at = 0.0
         self._discovery_widgets = []
         self._discovery_widget_map = {}
         self._discovery_order = []
@@ -1054,7 +1056,7 @@ class ActiveCompanionWindow:
              "command": self.show_sessions, "advanced_only": True,
              "voice_aliases": ("switch session", "resume session", "switch resume session", "sessions")},
             {"kind": "command", "label": "New Play session",
-             "command": lambda: self.engine.start_new_session(kickoff=True), "advanced_only": True,
+             "command": lambda: self.engine.start_new_session(kickoff=True, user_initiated=True), "advanced_only": True,
              "voice_aliases": ("new play session", "new session")},
             {"kind": "command", "label": "Session calibration review…",
              "command": self.show_session_review, "advanced_only": True,
@@ -1578,6 +1580,11 @@ class ActiveCompanionWindow:
         self._sync_observer_chrome()
 
     def scout_nearby_now(self):
+        now = self.engine.clock()
+        if self._last_manual_scout_at > 0.0 and 0.0 <= (now - self._last_manual_scout_at) < 15.0:
+            self.set_notice("Wait a few seconds before running another manual nearby lookup.")
+            return
+        self._last_manual_scout_at = now
         count = self.engine.poll_nearby(reason="manual", force=True)
         self.status.set(
             f"Dispatched {count} nearby scout(s) for {self.engine.narrative.data['character'].get('zone') or 'your zone'}."
@@ -1586,6 +1593,11 @@ class ActiveCompanionWindow:
         self._sync_observer_chrome()
 
     def snap_once(self):
+        now = self.engine.clock()
+        if self._last_manual_snap_at > 0.0 and 0.0 <= (now - self._last_manual_snap_at) < 8.0:
+            self.set_notice("Wait a few seconds before requesting another manual screen check.")
+            return
+        self._last_manual_snap_at = now
         self.engine.trigger_visual_tick(force=True)
         self.status.set("Capturing and analyzing one WoW frame locally…")
 

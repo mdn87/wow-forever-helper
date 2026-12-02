@@ -483,3 +483,143 @@ def test_beginner_soft_cap_pauses_auto_scouts_and_mode_persists_across_resets(tm
     assert engine.armed is False
     assert engine.config["preset"] == "quiet"
     engine.close()
+
+
+def test_anti_spam_kickoff_cooldown_new_session_and_relog_gates(tmp_path):
+    now = [1_700_000_000.0]
+
+    def fake_clock():
+        return now[0]
+
+    wow_root = tmp_path / "WoW"
+    sv_dir = wow_root / "_forever_" / "WTF" / "Account" / "000000000" / "SavedVariables"
+    sv_dir.mkdir(parents=True)
+    sv_file = sv_dir / "WoWCompanion.lua"
+    base_lua = FIXTURE_LUA.read_text(encoding="utf-8")
+    sv_file.write_text(base_lua, encoding="utf-8")
+    settings_path = tmp_path / "companion.json"
+    wtf.save_settings(settings_path, wow_root=str(wow_root))
+
+    runner = FakeRunner()
+    cfg_path = tmp_path / "active-companion.json"
+    engine = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=cfg_path,
+        settings_path=settings_path,
+        journal_storage=tmp_path / "chat",
+        runner=runner,
+        roots_fn=lambda _c=None: [wow_root],
+        clock=fake_clock,
+    )
+    try:
+        # 1. First AI kickoff succeeds and persists last_kickoff_at.
+        assert engine.run_kickoff() is True
+        _drain(engine, expect_kinds={"message", "main_busy"})
+        _wait_idle(engine)
+        assert len(runner.calls) == 1
+        assert engine.config["last_kickoff_at"] == now[0]
+
+        # 2. Spamming "New Play session" while session is still empty (only kickoff, no user turns)
+        #    reuses the current clean session with 0 new sessions and 0 extra AI calls!
+        sid0 = engine.meta["id"]
+        before_sessions = len(engine.store.list_sessions())
+        for _ in range(4):
+            engine.start_new_session(kickoff=True, user_initiated=True)
+        assert engine.meta["id"] == sid0
+        assert len(engine.store.list_sessions()) == before_sessions
+        assert len(runner.calls) == 1
+        evts = _drain(engine, timeout=0.3)
+        assert any("fresh session" in e.get("text", "").lower() for e in evts if e.get("kind") == "notice")
+
+        # 3. After a real user turn, clicking "New session" creates 1 new session, uses zero-token local
+        #    kickoff (inside 180s cooldown!), and immediately spamming it again within 10s is blocked!
+        engine.send_user_message("Where should I go next?")
+        _drain(engine, expect_kinds={"message", "main_busy"})
+        _wait_idle(engine)
+        calls_after_chat = len(runner.calls)
+
+        now[0] += 5.0
+        engine.start_new_session(kickoff=True, user_initiated=True)
+        sid1 = engine.meta["id"]
+        assert sid1 != sid0
+        # Kickoff inside 180s cooldown ran locally (0 new AI calls!)
+        assert len(runner.calls) == calls_after_chat
+        assert any(m.get("role") == "kickoff" for m in engine.meta["transcript"])
+
+        # Add a fake turn and spam "New session" 2 seconds later -> blocked by 10s button cooldown!
+        engine._append_transcript("user", "Quick ping")
+        now[0] += 2.0
+        engine.start_new_session(name="Spam Session", kickoff=True, user_initiated=True)
+        assert engine.meta["id"] == sid1
+        assert len(runner.calls) == calls_after_chat
+        evts = _drain(engine, timeout=0.3)
+        assert any("wait a few seconds" in e.get("text", "").lower() for e in evts if e.get("kind") == "notice")
+
+        # 4. Rapid WoW login/logout/relog alt-hopping while Observing is armed defers automatic scouts
+        #    during the 45s settle window so hopping bank alts burns 0 web-search lookups!
+        engine.set_armed(True)
+        engine.refresh_snapshot(trigger_scout=True)
+        calls_before_relog = len(runner.calls)
+
+        now[0] += 10.0
+        sv_file.write_text(base_lua.replace('"WARRIOR"', '"MAGE"').replace("Westfall", "Elwynn Forest"), encoding="utf-8")
+        engine.refresh_snapshot(trigger_scout=True)
+        assert engine.poll_nearby(reason="timer") == 0
+        assert engine.poll_local_nearby(reason="coords") == 0
+        assert len(runner.calls) == calls_before_relog
+
+        now[0] += 10.0
+        sv_file.write_text(base_lua.replace('"WARRIOR"', '"ROGUE"').replace("Westfall", "Duskwood"), encoding="utf-8")
+        engine.refresh_snapshot(trigger_scout=True)
+        assert len(runner.calls) == calls_before_relog
+        evts = _drain(engine, timeout=0.3)
+        assert any("rapid character switching" in e.get("text", "").lower() for e in evts if e.get("kind") == "notice")
+
+        # Once settled past 45s on the character, automatic scouting works normally again!
+        now[0] += 50.0
+        assert engine.poll_nearby(reason="timer") >= 1
+        _wait_idle(engine)
+        assert len(runner.calls) > calls_before_relog
+
+        # 5. Simple chat mode: spamming "New chat" or hopping alts while chat is empty creates 0 junk sessions!
+        engine.set_simple_mode(True)
+        simple_sid = engine.meta["id"]
+        simple_count = len(engine.store.list_sessions())
+        for _ in range(3):
+            engine.start_fresh_simple_session()
+        assert engine.meta["id"] == simple_sid
+        assert len(engine.store.list_sessions()) == simple_count
+
+        now[0] += 5.0
+        sv_file.write_text(base_lua.replace('"WARRIOR"', '"PRIEST"'), encoding="utf-8")
+        engine.refresh_snapshot(trigger_scout=True)
+        assert engine.meta["id"] == simple_sid
+        assert len(engine.store.list_sessions()) == simple_count
+    finally:
+        engine.close()
+
+    # 6. Cross-restart kickoff gate: relaunching within 180s STILL uses local kickoff (0 AI cost),
+    #    then past 180s allows a real AI kickoff again!
+    runner2 = FakeRunner()
+    engine2 = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=cfg_path,
+        settings_path=settings_path,
+        journal_storage=tmp_path / "chat",
+        runner=runner2,
+        roots_fn=lambda _c=None: [wow_root],
+        clock=fake_clock,
+    )
+    try:
+        engine2.set_simple_mode(False)
+        engine2.start_new_session(name="Restart Within Cooldown", kickoff=True)
+        _wait_idle(engine2)
+        assert len(runner2.calls) == 0
+
+        now[0] += 200.0
+        engine2.start_new_session(name="After Cooldown", kickoff=True)
+        _drain(engine2, expect_kinds={"message", "main_busy"})
+        _wait_idle(engine2)
+        assert len(runner2.calls) == 1
+    finally:
+        engine2.close()

@@ -1,7 +1,7 @@
-# First Tester Handoff Runbook (Windows `v0.1.3`)
+# First Tester Handoff Runbook (Windows `v0.1.4`)
 
 > **Scope:** End-to-end operator checklist, copy-pasteable tester welcome message, structured 10-minute tester rubric, local parity-testing flow, and post-handoff key/budget operations for Windows builds of **WoW Companion**.
-> **Verification status:** Packaging (`WoWCompanion-Setup-v0.1.3.exe` and portable `.zip`), frozen path isolation, internal subprocess routing, Classic theme + high-DPI scaling, Simple chat mode, and reply-register More/Less folding are verified on Windows with synthetic isolated-desktop tests and local frozen smoke checks. Live deployment of the Cloudflare Worker gateway, real upstream provider billing, and clean-machine installation on a second tester PC remain **manual live checks** in this runbook.
+> **Verification status:** Packaging (`WoWCompanion-Setup-v0.1.4.exe` and portable `.zip`), frozen path isolation, internal subprocess routing, Classic theme + high-DPI scaling, Simple chat mode, and reply-register More/Less folding are verified on Windows with synthetic isolated-desktop tests and local frozen smoke checks. Live deployment of the Cloudflare Worker gateway, real upstream provider billing, and clean-machine installation on a second tester PC remain **manual live checks** in this runbook.
 
 ---
 
@@ -25,7 +25,7 @@ Save the returned:
 
 > **Security rule:** Never post a `wfh1:...` token, admin bearer token, or real gateway URL into this public repo, a GitHub issue/PR, or a public chat channel. Send `wfh1:...` only in a private 1:1 DM.
 
-### B. Build (or tag) the Windows `v0.1.3` release package
+### B. Build (or tag) the Windows `v0.1.4` release package
 Local build on Windows (requires `pyinstaller` and Inno Setup 6):
 
 ```powershell
@@ -35,19 +35,19 @@ Local build on Windows (requires `pyinstaller` and Inno Setup 6):
 Or trigger the automated GitHub Release workflow ([release.yml](../.github/workflows/release.yml)) by tagging and pushing:
 
 ```console
-git tag v0.1.3
-git push origin v0.1.3
+git tag v0.1.4
+git push origin v0.1.4
 ```
 
 Confirm all three artifacts exist and match `dist/SHA256SUMS.txt`:
-- `WoWCompanion-Setup-v0.1.3.exe` — per-user Windows installer (**recommended for testers**; installs to `%LOCALAPPDATA%\Programs\WoWCompanion`, no admin/UAC prompt).
-- `WoWCompanion-win64-v0.1.3.zip` — portable archive (extract anywhere and run `WoWCompanion.exe`).
+- `WoWCompanion-Setup-v0.1.4.exe` — per-user Windows installer (**recommended for testers**; installs to `%LOCALAPPDATA%\Programs\WoWCompanion`, no admin/UAC prompt).
+- `WoWCompanion-win64-v0.1.4.zip` — portable archive (extract anywhere and run `WoWCompanion.exe`).
 - `SHA256SUMS.txt` — SHA-256 checksums for verification.
 
 ### C. Run a 2-minute parity test on your own Windows PC first
 Your repo checkout uses `<repo>\.runtime\`, while the packaged app uses `%LOCALAPPDATA%\WoWForeverHelper\` (or `WFH_DATA_DIR`), so installing it on your dev PC will not disturb your repo state.
 
-1. **Install parity:** Run `dist\WoWCompanion-Setup-v0.1.3.exe` and verify both Start Menu shortcuts appear:
+1. **Install parity:** Run `dist\WoWCompanion-Setup-v0.1.4.exe` and verify both Start Menu shortcuts appear:
    - **WoW Companion** (Beginner mode with Classic theme, scouts, observer, and More/Less replies)
    - **WoW Companion (Simple Chat)** (minimal chat-only window with Quick / Medium / Thinking and a fresh session on every launch/relog)
 2. **Clean-room tester parity (hides Python and local `claude`/`codex`/`agy` CLIs):**
@@ -64,12 +64,12 @@ Your repo checkout uses `<repo>\.runtime\`, while the packaged app uses `%LOCALA
 
 ## 2. Copy-Paste Welcome Message for Your First Tester
 
-Send the installer link (or `WoWCompanion-Setup-v0.1.3.exe`) and send the `wfh1:...` invite token in a separate private DM:
+Send the installer link (or `WoWCompanion-Setup-v0.1.4.exe`) and send the `wfh1:...` invite token in a separate private DM:
 
-> Hey! Ready for you to try **WoW Companion v0.1.3** on Windows.
+> Hey! Ready for you to try **WoW Companion v0.1.4** on Windows.
 >
 > **1. Install (~30 seconds)**
-> - Download and run `WoWCompanion-Setup-v0.1.3.exe` (no admin rights needed — installs per-user into your LocalAppData folder).
+> - Download and run `WoWCompanion-Setup-v0.1.4.exe` (no admin rights needed — installs per-user into your LocalAppData folder).
 > - Because preview builds aren't code-signed yet, Windows SmartScreen will say *"Windows protected your PC"* — click **More info → Run anyway**.
 >
 > **2. Connect your tester key (~30 seconds)**
@@ -136,8 +136,8 @@ All admin endpoints require `Authorization: Bearer <ADMIN_TOKEN>` against your d
   curl -X POST https://your-gateway.example.workers.dev/admin/keys/<KEY_ID>/revoke \
     -H "Authorization: Bearer $ADMIN_TOKEN"
   ```
-- **Shipping an update (e.g. `v0.1.3`):**
-  Have your tester quit **WoW Companion** (**Settings → Quit companion**) and run the new `WoWCompanion-Setup-v0.1.3.exe`. The installer updates `%LOCALAPPDATA%\Programs\WoWCompanion` in place and preserves `%LOCALAPPDATA%\WoWForeverHelper` (encrypted key, privacy masks, text size, and sessions).
+- **Shipping an update (e.g. `v0.1.4`):**
+  Have your tester quit **WoW Companion** (**Settings → Quit companion**) and run the new `WoWCompanion-Setup-v0.1.4.exe`. The installer updates `%LOCALAPPDATA%\Programs\WoWCompanion` in place and preserves `%LOCALAPPDATA%\WoWForeverHelper` (encrypted key, privacy masks, text size, and sessions).
 
 ---
 

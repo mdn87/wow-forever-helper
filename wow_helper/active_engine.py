@@ -77,6 +77,10 @@ from .runtime_paths import process_cwd
 from .savedvars import SavedVariablesError, read_stable
 from .screen_capture import capture_game, saved_image
 
+KICKOFF_COOLDOWN_SEC = 180.0
+NEW_SESSION_COOLDOWN_SEC = 10.0
+RELOG_SETTLE_COOLDOWN_SEC = 45.0
+
 VISION_DELTA_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -515,9 +519,12 @@ class ActiveCompanionEngine:
         self._wow_status = "paused"  # paused | observing | waiting_for_wow
         self._vision_inflight = False
         self._main_inflight = False
+        self._kickoff_inflight = False
         self._last_thumb = None
         self._last_snapshot_sig = None
         self._last_char_fingerprint = None
+        self._last_relog_at = 0.0
+        self._last_user_session_at = 0.0
         self._last_nearby_poll_at = 0.0
         self._researched_scopes = set()
         self._subagent_timestamps = []
@@ -930,12 +937,33 @@ class ActiveCompanionEngine:
             now = self.clock()
             fp = self._snapshot_character_fingerprint(flavor, parsed)
             relogged = self._character_switched(self._last_char_fingerprint, fp)
+            rapid_relog = False
             if fp:
                 self._last_char_fingerprint = fp
-            if relogged and self.simple_mode:
-                self._last_snapshot_sig = self.snapshot_signature()
-                self.start_new_session(name="Simple chat", kickoff=False)
-                return True, []
+            if relogged:
+                rapid_relog = (
+                    self._last_relog_at > 0.0
+                    and 0.0 <= (now - self._last_relog_at) < RELOG_SETTLE_COOLDOWN_SEC
+                )
+                self._last_relog_at = now
+                if self.simple_mode:
+                    if self.meta is not None and not self._session_has_conversation():
+                        qdata = quests.report(quests.load(parsed), mtime, flavor=flavor, now=now)
+                        cdata = character.report(parsed, mtime, flavor=flavor, now=now)
+                        self.narrative.merge_snapshot(
+                            {"snapshot_at": mtime, "data": qdata},
+                            {"snapshot_at": mtime, "data": cdata},
+                            player_coords=self._snapshot_player_coords(parsed),
+                            now=now,
+                        )
+                        self._last_snapshot_sig = self.snapshot_signature()
+                        self._persist_session()
+                        self.store.append_trace(self.meta["id"], "relog_empty_reused", rapid=rapid_relog)
+                        self._emit("narrative_updated", ribbon=self.narrative.context_ribbon_text(now=now), transitions=[])
+                        return True, []
+                    self._last_snapshot_sig = self.snapshot_signature()
+                    self.start_new_session(name="Simple chat", kickoff=False)
+                    return True, []
             qdata = quests.report(quests.load(parsed), mtime, flavor=flavor, now=now)
             cdata = character.report(parsed, mtime, flavor=flavor, now=now)
             transitions = self.narrative.merge_snapshot(
@@ -947,6 +975,15 @@ class ActiveCompanionEngine:
             self._last_snapshot_sig = self.snapshot_signature()
             self._persist_session()
             self._emit("narrative_updated", ribbon=self.narrative.context_ribbon_text(now=now), transitions=transitions)
+            if relogged:
+                # Hold automatic scouts during the relog settle window so rapid alt-hopping never burns lookups.
+                self.store.append_trace(self.meta["id"], "relog_scout_deferred", rapid=rapid_relog)
+                if rapid_relog:
+                    self._emit(
+                        "notice",
+                        text="Rapid character switching detected — holding automatic lookups briefly.",
+                    )
+                return True, transitions
             if trigger_scout and self._armed and not self.simple_mode:
                 if any(t["kind"] in ("zone_changed", "level_up") for t in transitions):
                     self.poll_nearby(reason="snapshot_transition")
@@ -964,8 +1001,49 @@ class ActiveCompanionEngine:
 
     # -- Session lifecycle & Tier 0 Kickoff -------------------------------------------------------
 
-    def start_new_session(self, *, name=None, edition=None, kickoff=True):
+    def _session_has_conversation(self):
+        if not isinstance(self.meta, dict):
+            return False
+        return any(
+            m.get("role") in ("user", "assistant", "question", "companion_note")
+            for m in (self.meta.get("transcript") or [])
+        )
+
+    def _local_kickoff_text(self, session_name, *, adv=False):
+        ribbon = self.narrative.context_ribbon_text(now=self.clock())
+        if self.is_api_mode and not self.credentials.status()["present"]:
+            return (
+                "Connect AI access in Settings → AI access & API key… to paste your tester invite or BYOK key. "
+                f"Current baseline: {ribbon}."
+            )
+        if adv:
+            return (
+                f"Session \"{session_name}\" ready ({ribbon}). "
+                "Click Start Observing for 30s visual tracking and nearby scouts, or ask a question now."
+            )
+        return (
+            f"Ready ({ribbon}). "
+            "Click Start Observing to surface nearby finds, or ask a WoW question below."
+        )
+
+    def start_new_session(self, *, name=None, edition=None, kickoff=True, user_initiated=False):
         flavor = edition if edition in FLAVORS.values() else self.config["edition"]
+        now = self.clock()
+        if user_initiated and self.meta is not None:
+            same_edition = (flavor == self.narrative.data["edition"])
+            same_or_default_name = (not name or name == self.meta.get("name"))
+            if not self._session_has_conversation() and same_edition and same_or_default_name:
+                self.store.append_trace(self.meta["id"], "new_session_reused_empty")
+                self._emit(
+                    "notice",
+                    text="Already in a fresh chat." if self.simple_mode else "Already in a fresh session.",
+                )
+                return self.meta
+            if self._last_user_session_at > 0.0 and 0.0 <= (now - self._last_user_session_at) < NEW_SESSION_COOLDOWN_SEC:
+                self.store.append_trace(self.meta["id"], "new_session_throttled")
+                self._emit("notice", text="Wait a few seconds before starting another new session.")
+                return self.meta
+            self._last_user_session_at = now
         nar = NarrativeState(edition=flavor)
         # Seed new session locally from newest snapshot (read-only, zero tokens).
         found = wtf.newest(self._wow_roots(), only=flavor)
@@ -1016,6 +1094,20 @@ class ActiveCompanionEngine:
         edition = self.narrative.data["edition"]
         adv = self.advanced_mode
         eff_preset = effective_preset_key(self.config)
+        now = self.clock()
+        with self._lock:
+            if self._kickoff_inflight:
+                self.store.append_trace(session_id, "kickoff_inflight_skipped")
+                return False
+            last_ko = float(self.config.get("last_kickoff_at") or 0.0)
+            if last_ko > 0.0 and 0.0 <= (now - last_ko) < KICKOFF_COOLDOWN_SEC:
+                text = self._local_kickoff_text(session_name, adv=adv)
+                self._append_transcript("kickoff", text)
+                self.store.append_trace(session_id, "kickoff_throttled", preset=eff_preset, advanced_mode=adv)
+                self._emit("message", role="kickoff", text=text)
+                return True
+            self._kickoff_inflight = True
+
         prompt = build_kickoff_prompt(
             session_name,
             edition,
@@ -1039,24 +1131,11 @@ class ActiveCompanionEngine:
                         timeout=90,
                     )
                     text = res["text"].strip()
+                    self.config["last_kickoff_at"] = self.clock()
+                    self._save_config()
                 except ChatError:
                     # Deterministic local fallback if CLI or API key isn't configured yet—UI stays immediately usable!
-                    ribbon = self.narrative.context_ribbon_text(now=self.clock())
-                    if self.is_api_mode and not self.credentials.status()["present"]:
-                        text = (
-                            "Connect AI access in Settings → AI access & API key… to paste your tester invite or BYOK key. "
-                            f"Current baseline: {ribbon}."
-                        )
-                    elif adv:
-                        text = (
-                            f"Session \"{session_name}\" ready ({ribbon}). "
-                            "Click Start Observing for 30s visual tracking and nearby scouts, or ask a question now."
-                        )
-                    else:
-                        text = (
-                            f"Ready ({ribbon}). "
-                            "Click Start Observing to surface nearby finds, or ask a WoW question below."
-                        )
+                    text = self._local_kickoff_text(session_name, adv=adv)
                 if self._closed or self.meta["id"] != session_id:
                     return
                 self._append_transcript("kickoff", text)
@@ -1064,6 +1143,7 @@ class ActiveCompanionEngine:
                 self._emit("message", role="kickoff", text=text)
             finally:
                 with self._lock:
+                    self._kickoff_inflight = False
                     still_busy = self._main_inflight
                 if not still_busy:
                     self._emit("main_busy", busy=False)
@@ -1120,7 +1200,7 @@ class ActiveCompanionEngine:
         return key
 
     def start_fresh_simple_session(self):
-        return self.start_new_session(name="Simple chat", kickoff=False)
+        return self.start_new_session(name="Simple chat", kickoff=False, user_initiated=True)
 
     def set_advanced_mode(self, enabled):
         enabled = bool(enabled)
@@ -1296,7 +1376,7 @@ class ActiveCompanionEngine:
             if not self.advanced_mode:
                 return ADVANCED_MODE_REFUSAL
             raw_name = text.strip()[len("new session"):].strip() or None
-            self.start_new_session(name=raw_name, kickoff=True)
+            self.start_new_session(name=raw_name, kickoff=True, user_initiated=True)
             return f"Starting fresh session \"{self.meta['name']}\"."
         if re.fullmatch(r"clear\s+(?:all\s+|unpinned\s+)?(?:scouts?|discoveries|cards)", low):
             if self.simple_mode:
@@ -1691,6 +1771,10 @@ class ActiveCompanionEngine:
         if not zone:
             return 0
         now = self.clock()
+        if not force and self._last_relog_at > 0.0 and 0.0 <= (now - self._last_relog_at) < RELOG_SETTLE_COOLDOWN_SEC:
+            if self.meta is not None:
+                self.store.append_trace(self.meta["id"], "relog_scout_deferred", reason=reason)
+            return 0
         if not force and reason == "timer" and preset["nearby_poll_interval_sec"] > 0:
             if (now - self._last_nearby_poll_at) < preset["nearby_poll_interval_sec"]:
                 return 0
@@ -1732,6 +1816,10 @@ class ActiveCompanionEngine:
         if not force and scope in self._researched_scopes:
             return 0
         now = self.clock()
+        if not force and self._last_relog_at > 0.0 and 0.0 <= (now - self._last_relog_at) < RELOG_SETTLE_COOLDOWN_SEC:
+            if self.meta is not None:
+                self.store.append_trace(self.meta["id"], "relog_scout_deferred", reason=reason)
+            return 0
         ok = self._submit_scout(
             cat="local_nearby", scope=scope, zone=zone, reason=reason,
             session_id=self.meta["id"], preset=preset, now=now, known_limit=30,
