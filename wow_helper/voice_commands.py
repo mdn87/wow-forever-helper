@@ -23,7 +23,8 @@ HELP = ("Say a menu item, like open Journal or turn on keep above other windows.
         "text, read it, send, or close. For chat, say switch to a session name, new Codex chat, type then send, read "
         "the reply, or just talk. With the gear comparison open and its shortcut enabled, say compare. For the voice "
         "browser, say open the browser, look up and a name, open the first result, read the page, read more, scroll "
-        "down, or go back. Say stop hands free to disconnect.")
+        "down, or go back. For the test walkthrough, say next test, a moment such as fight tests, pass test, skip "
+        "test, or test status. Say stop hands free to disconnect.")
 ACTIVE_BEGINNER_HELP = (
     "You are in Beginner mode. Say start observing, pause observing, refresh snapshot, what's nearby, tell me more, "
     "dismiss discovery, clear scouts, show or hide scouts, read coach tip, or what am I doing. "
@@ -263,6 +264,30 @@ class Interpreter:
         (r"(?:open|open up|start|launch|show|bring up|pull up|get) (?:the |my |a |your )?(?:voice )?browser(?: window)?",
          "browser_open"),
         (r"(?:close|quit|shut) (?:down )?(?:the |my |your )?(?:voice )?browser(?: window)?", "browser_close"),
+        (r"(?:start|begin|resume|run) (?:the )?(?:live |in[- ]?game )?tests?(?: walkthrough| guide| checklist)?|next(?: live)? test",
+         "live_test_next"),
+        # Moments in play and editions; live_test_guide.MOMENT_WORDS maps the same words.
+        (r"(?:(?:start|begin|run|do|next) )?(?:the |a |an |my )?"
+         r"(login|log in|logging in|reload|play|playing|questing|fights?|combat|boss|pull|town|city|break|downtime|"
+         r"logout|log out|logging out|any ?time) (?:live )?tests?", "live_test_moment"),
+        (r"(?:(?:start|run|next|the) )?(?:live )?tests? (?:for|after|when|while|in|at|during) (?:a |an |the |my )?"
+         r"(login|log in|logging in|reload|play|playing|questing|fights?|combat|boss|pull|town|city|break|downtime|"
+         r"logout|log out|logging out)", "live_test_moment"),
+        (r"(?:i'?m |i am )?(?:playing|on|in|testing) (?:classic )?(retail|forever)(?: now)?"
+         r"|(?:classic )?(retail|forever) (?:live )?tests?", "live_test_edition"),
+        (r"(?:(?:playing|on|in|testing) )?(?:any|either|both|all|every) editions?", "live_test_edition"),
+        (r"(?:repeat|read|reread|what(?:'s| is)) (?:the )?(?:current )?(?:live )?test(?: instructions?)?",
+         "live_test_repeat"),
+        (r"(?:live )?test status|how many tests?(?: are)? left", "live_test_status"),
+        (r"(?:go to|jump to|select|start) (?:live )?test (\d+)", "live_test_goto"),
+        (r"(?:pass(?:ed)?(?: the)?(?: live)? test|test passed)(?:[,:]? (.+))?", "live_test_pass"),
+        (r"(?:fail(?:ed)?(?: the)?(?: live)? test|test failed)(?:[,:]? (.+))?", "live_test_fail"),
+        (r"skip(?: the)?(?: live)? test(?:[,:]? (.+))?", "live_test_skip"),
+        (r"reset (?:the )?live tests?", "live_test_reset"),
+        (r"(?:price check|check (?:the )?price (?:of|for)|what(?:'s| is) the price (?:of|for)|how much is|auction house price (?:of|for)|ah price (?:of|for)) (.+?)(?: on (?:the )?(?:auction house|ah))?",
+         "bnet_market"),
+        (r"(?:item stats (?:of|for)|stats (?:of|on|for)|what are the stats (?:of|on|for)|forever item) (.+)",
+         "bnet_item"),
         (r"(?:google|search google for|search the web for|web search for|web search|search online for) (.+?)" + AT,
          "browser_web"),
         (r"(?:look up|lookup|look for|search for|search wowhead for|search|wowhead|find|find me|check wowhead for|pull up) (.+?) (?:on|in) classic(?: wowhead)?" + AT, "browser_classic"),
@@ -595,6 +620,52 @@ class Interpreter:
             return Outcome("done", f"Already in {'Play' if mode == 'play' else 'Dev'} mode.")
         self.later(lambda: self.manager.switch_mode(mode))
         return Outcome("done", f"Switching to {'Play' if mode == 'play' else 'Dev'} mode.")
+
+    # -- cached Battle.net Forever item and auction house lookups (off the UI thread)
+    def bnet_item(self, query):
+        return Outcome("bnet", "item", query)
+
+    def bnet_market(self, query):
+        return Outcome("bnet", "market", query)
+
+    # -- spoken in-game live-test walkthrough (local runtime state only)
+    def _live_tests(self):
+        from .live_test_guide import LiveTestGuide
+        return LiveTestGuide()
+
+    def live_test_next(self):
+        return Outcome("done", self._live_tests().next_prompt())
+
+    def live_test_moment(self, word):
+        from .live_test_guide import MOMENT_WORDS
+        return Outcome("done", self._live_tests().moment(MOMENT_WORDS[word]))
+
+    def live_test_edition(self, first=None, second=None):
+        return Outcome("done", self._live_tests().set_edition(first or second))
+
+    def live_test_repeat(self):
+        return Outcome("done", self._live_tests().repeat_prompt())
+
+    def live_test_status(self):
+        return Outcome("done", self._live_tests().status_spoken())
+
+    def live_test_goto(self, number):
+        return Outcome("done", self._live_tests().goto(int(number)))
+
+    def live_test_pass(self, note=None):
+        _, spoken = self._live_tests().record("pass", note=note or "")
+        return Outcome("done", spoken)
+
+    def live_test_fail(self, note=None):
+        _, spoken = self._live_tests().record("fail", note=note or "")
+        return Outcome("done", spoken)
+
+    def live_test_skip(self, note=None):
+        _, spoken = self._live_tests().record("skipped", note=note or "")
+        return Outcome("done", spoken)
+
+    def live_test_reset(self):
+        return Outcome("done", self._live_tests().reset())
 
     # -- general
     def help(self):

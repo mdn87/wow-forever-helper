@@ -11,7 +11,7 @@ from .chat_window import MenuGroups
 from .activities import ActivityService, TYPES, profile_settings
 from .window_state import LayoutLock, MAX_WINDOWS, MIN_HEIGHT, MIN_WIDTH, display_workareas, window_bounds
 from .theme import palette, apply_theme, display_font, settings_icon, menu as themed_menu
-from .window_frame import WindowFrame
+from .window_frame import WindowFrame, show_maximized_without_activating
 from .window_access import start_restart
 from .interface import InterfaceDialog, WindowOpacity, interface_settings
 from .pinned_advice import AdviceCard, PLAY_MINIMUM, pinned_selection, validate_pin
@@ -182,12 +182,13 @@ class CompanionWindow:
     def show_chooser(self):
         tk = self.manager.tk
         from tkinter import ttk
-        chooser = tk.Frame(self.body, bg=palette(self.root).PANEL, padx=20, pady=16)
+        # Spacing is tight enough for every choice to fit at the 440 x 580 minimum.
+        chooser = tk.Frame(self.body, bg=palette(self.root).PANEL, padx=20, pady=10)
         chooser.pack(fill="both", expand=True)
         tk.Label(chooser, text="New window", bg=palette(self.root).PANEL, fg=palette(self.root).TEXT, anchor="w",
                  font=display_font(self.root, 21)).pack(fill="x")
         tk.Label(chooser, text="Choose what to open here.", bg=palette(self.root).PANEL, fg=palette(self.root).MUTED,
-                 font=("Segoe UI", 10), anchor="w").pack(fill="x", pady=(4, 10))
+                 font=("Segoe UI", 10), anchor="w").pack(fill="x", pady=(2, 6))
         self.type_buttons = {}
         for kind, (title, description) in TYPES.items():
             button = ttk.Button(chooser, text="Open agent chat" if kind == "chat" else title,
@@ -195,7 +196,7 @@ class CompanionWindow:
             button.pack(fill="x", pady=(4, 0))
             self.type_buttons[kind] = button
             tk.Label(chooser, text=description, bg=palette(self.root).PANEL, fg=palette(self.root).MUTED, font=("Segoe UI", 9),
-                     wraplength=340, justify="left", anchor="w").pack(fill="x", pady=(3, 6))
+                     wraplength=340, justify="left", anchor="w").pack(fill="x", pady=(2, 4))
         self.chat_button = self.type_buttons["chat"]
         ttk.Button(chooser, text="Set up two WoW displays…",
                    command=lambda: show_display_setup(self.manager, self.root)).pack(fill="x", pady=(4, 0))
@@ -634,7 +635,7 @@ class WindowManager:
         record = {"id": str(uuid.uuid4()), "number": self.next_number, "kind": kind,
                   "chat": {"activity": {}}}
         self.next_number += 1
-        return self._add(record)
+        return self._add(record, focus=True)
 
     def open_wow_displays(self, quest_area, activity_area):
         areas = display_workareas(self.root)
@@ -856,11 +857,16 @@ class WindowManager:
             return data
         return {}
 
-    def _add(self, record):
+    def _add(self, record, *, focus=False):
         window = CompanionWindow(self, record)
         self.windows.append(window)
         self.refresh_menus()
         self.schedule_save()
+        if focus:
+            # Tk shows every toplevel after the first without activating it, so a window the
+            # player asked for opened unfocused and translucent. A plain focus (never
+            # focus_force) moves the Windows focus only while the companion already has it.
+            window.root.focus_set()
         return window
 
     def new_window(self, source=None, *, kind="chooser"):
@@ -873,7 +879,7 @@ class WindowManager:
                   "bounds": bounds, "topmost": source.topmost.get() if source else True,
                   "remember": source.remember.get() if source else True}
         self.next_number += 1
-        return self._add(record)
+        return self._add(record, focus=True)
 
     def pin_advice(self, selection, objective, next_step, appearance=None):
         if self.closed:
@@ -916,7 +922,7 @@ class WindowManager:
                     window.display.open_activity(activity)
                 if view.book:
                     view.book.select(candidate.root)
-                self.reveal(window)
+                self.reveal(window, focus=True)
                 return candidate
         if len(self.windows) >= MAX_WINDOWS:
             raise ChatError("Eight windows are open. Close one before opening this conversation; notes and drafts are kept.")
@@ -925,7 +931,7 @@ class WindowManager:
         record = {"id": str(uuid.uuid4()), "number": self.next_number, "kind": "chat",
                   "chat": {"session": {"provider": key[0], "id": key[1]}, "title": "Saved conversation"}}
         self.next_number += 1
-        return self._add(record).view
+        return self._add(record, focus=True).view
 
     def changed(self, window):
         if self.closed or window.closed:
@@ -1029,7 +1035,7 @@ class WindowManager:
             if hasattr(window, "hide_auxiliary"):
                 window.hide_auxiliary()
 
-    def reveal(self, window):
+    def reveal(self, window, *, focus=False):
         if self.closed or window not in self.windows:
             return
         self.areas = display_workareas(self.root)
@@ -1037,15 +1043,25 @@ class WindowManager:
             window.set_notice("The selected display is missing. Choose screens again in WoW companion displays.")
             return
         bounds = window_bounds(window.capture_bounds(), self.areas, window.minimum)
-        window.root.deiconify()
+        # Revealing leaves the focus where it is (operator decision, 2026-11-27). wm deiconify
+        # forces the focus onto a window shown before, and maximizing a window activates it.
+        state = window.root.state()
+        if state == "withdrawn" and window.display and show_maximized_without_activating(window.root):
+            state = "zoomed"
+        elif state in ("withdrawn", "iconic"):
+            window.root.state("normal")
+            state = window.root.state()
         window.bounds = bounds
         if window.display:
-            window.fill_display()
+            if state != "zoomed":
+                window.fill_display()
         else:
             window._place()
         window.root.lift()
         if hasattr(window, "reveal_auxiliary"):
             window.reveal_auxiliary()
+        if focus:
+            window.root.focus_set()
 
     def arrange(self, source):
         """Recover all windows on the source monitor through an explicit menu action."""

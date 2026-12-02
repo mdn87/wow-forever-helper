@@ -2,19 +2,19 @@
   "schemaVersion": 1,
   "projectId": "wow-forever-helper",
   "projectLabel": "WoW Helper",
-  "assessmentState": "unassessed",
+  "assessmentState": "scored",
   "assessmentScope": "current-milestone",
-  "percentComplete": null,
+  "percentComplete": 86,
   "milestonePhase": "closeout",
   "portfolioGroup": "personal-tools",
   "displayPriority": 100,
-  "assessedAt": "2026-11-24T03:05:00Z",
+  "assessedAt": "2026-11-27T22:30:42Z",
   "confidence": "authoritative",
-  "currentMilestone": "Deferred until a later WoW session: close out real-use observations and qualify the context probe.",
-  "remainingSummary": "Automated synthetic tests now cover F09-F11, F15, F18, F19 stage one, UX batches 1-4 (U01-U18), and typed session capabilities with validated browser links. Deferred to a live WoW session: visual/operator review, live provider/browser checks, real Journalator exports and recordings, gear, speech, and context-probe qualification. MDT decoding needs codec qualification.",
-  "nextChipId": null,
+  "currentMilestone": "Goal: complete all 7 Battle.net Forever API integration slices (bnet-api-client-cache through bnet-live-verification-closeout) with synthetic tests, Terms compliance, and live Forever verification.",
+  "remainingSummary": "Slices 24-29 are done, with synthetic tests and live US API smoke checks. On 2026-11-27 the operator parked the Slice 30 in-game checks (which of the 15 auction houses maps to the player, and a live spoken turn), so both remain unverified. The next work is the earlier live-WoW closeout (chips 21-23) when the operator returns to WoW.",
+  "nextChipId": "live-use-closeout",
   "source": {
-    "label": "UX batches 1-4 and typed session capabilities implemented with synthetic tests; live checks deferred",
-    "updatedAt": "2026-11-23"
+    "label": "Operator parked the Slice 30 in-game checks on 2026-11-27; Slices 24-29 complete with synthetic tests and live API smoke checks",
+    "updatedAt": "2026-11-27"
   }
 }

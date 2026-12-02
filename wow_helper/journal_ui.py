@@ -8,7 +8,7 @@ import uuid
 import weakref
 
 from .activities import FLAVORS, current_edition, packet_overview, packet_preview
-from .appearance import style_text
+from .appearance import DEFAULTS, style_text
 from .chat import ChatError, write_json
 from .chat_window import BACKGROUND_JOBS
 from .journal import JournalService
@@ -76,7 +76,9 @@ def review_notebook(tk, ttk, parent, appearance, initial_overview="", initial_pa
     book.add(payload_tab, text="Full payload")
     overview = text_box(tk, overview_tab)
     payload = text_box(tk, payload_tab)
-    style_text(overview, appearance)
+    # The Overview summary must fit above the fold, so a chat font larger than the default
+    # applies to the Full payload only (U15).
+    style_text(overview, {**appearance, "font_size": min(appearance["font_size"], DEFAULTS["font_size"])})
     style_text(payload, appearance)
     replace_text(overview, initial_overview)
     replace_text(payload, initial_payload)
@@ -136,13 +138,14 @@ class BookmarkDialog(JournalDialog):
         self.image_photo = None
         super().__init__(view, "Bookmark this moment")
         self.notice.set("Save a note manually. No recording, screenshot, or agent request starts here.")
-        self.label(self.surface, "Moment note").pack(anchor="w", padx=8, pady=(4, 0))
+        note_label = self.label(self.surface, "Moment note")
         self.body = self.text(self.surface, editable=True)
         self.body.configure(height=7)
         self.body.pack(fill="both", expand=True, padx=8, pady=4)
+        note_box = self.body.master
+        note_box.pack_forget()  # packed again below, after the options and times
 
         options = self.frame(self.surface, padding=8)
-        options.pack(fill="x")
         has_source = self._source_metadata() is not None
         self.include_source = self.tk.BooleanVar(master=self.root, value=has_source)
         self.ttk.Checkbutton(options, text="Keep the selected conversation reference", variable=self.include_source,
@@ -159,7 +162,6 @@ class BookmarkDialog(JournalDialog):
             self._show_image_preview(options)
 
         times = self.frame(self.surface, padding=8)
-        times.pack(fill="x")
         self.label(times, "Image capture time (optional ISO 8601 with time zone)").pack(anchor="w")
         time_row = self.frame(times)
         time_row.pack(fill="x", pady=(0, 4))
@@ -171,6 +173,12 @@ class BookmarkDialog(JournalDialog):
         self.label(times, "Manual time correction in minutes (optional, from −1440 to 1440)").pack(anchor="w")
         self.correction = self.ttk.Entry(times)
         self.correction.pack(fill="x")
+        # The note packs last, so a short window or a large chat font shrinks the note box
+        # instead of pressing the options and times below it flat.
+        times.pack(side="bottom", fill="x")
+        options.pack(side="bottom", fill="x")
+        note_label.pack(anchor="w", padx=8, pady=(4, 0))
+        note_box.pack(fill="both", expand=True)
         self.ttk.Button(self.actions, text="Save bookmark", command=self.save).pack(side="right", padx=6)
         self.show()
 
@@ -397,6 +405,8 @@ class ResumeDialog(JournalDialog):
         self.ttk.Button(buttons, text="Edit / make goal…", command=self.edit_goal).grid(row=2, column=1, sticky="ew", padx=5, pady=(5, 0))
         buttons.columnconfigure((0, 1), weight=1)
         self.preview = self.text(self.surface)
+        # Keep three lines of the selected entry readable at the minimum size, whatever the font.
+        self.chrome.fit_text(self.preview, lines=3)
         self.ttk.Button(self.actions, text='Today / This week…', command=self.show_checklist).pack(side='left')
         if not getattr(view, "play_mode", False):
             self.ttk.Button(self.actions, text='Tool access…', command=self.show_tool_access).pack(side='left', padx=4)

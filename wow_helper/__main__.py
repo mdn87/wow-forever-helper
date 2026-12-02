@@ -9,6 +9,8 @@ import time
 from .assist import ACTION, Assistant, AssistError
 
 SETTINGS = Path(__file__).resolve().parents[1] / ".runtime" / "companion.json"
+# live_test_guide.MOMENTS keys, listed here so building the parser imports nothing more.
+LIVE_TEST_MOMENTS = ("login", "play", "fight", "town", "logout", "anytime")
 
 
 def main(argv=None):
@@ -54,12 +56,69 @@ def main(argv=None):
     quests.add_argument("--file", help="Read this SavedVariables file instead of searching the install")
     quests.add_argument("--flavor", help="Search only this game folder for this report, for example _forever_; cannot combine with --file")
     quests.add_argument("--wow-root", help="WoW install folder (the one holding _retail_ or _classic_ folders); remembered")
+    quests.add_argument("--enrich-bnet", action="store_true", help="Attach Forever quest rewards and repeatability from Battle.net API")
     quests.add_argument("--text", action="store_true", help="Print readable lines instead of JSON")
     character = commands.add_parser("character", help="Show gold, rested XP, gear, durability, and bag space from the companion addon")
     character.add_argument("--file", help="Read this SavedVariables file instead of searching the install")
     character.add_argument("--flavor", help="Search only this game folder for this report, for example _forever_; cannot combine with --file")
     character.add_argument("--wow-root", help="WoW install folder; remembered")
+    character.add_argument("--enrich-bnet", action="store_true", help="Resolve equipped item IDs via Battle.net Forever item API (with 404 fallback)")
     character.add_argument("--text", action="store_true", help="Print readable lines instead of JSON")
+    market = commands.add_parser("market", help="Read-only Forever Auction House and commodity price lookup via Battle.net API")
+    market.add_argument("--region", default="us", choices=("us", "eu", "kr", "tw"))
+    market.add_argument("--ruleset", type=int, default=1, help="Forever ruleset ID (default 1)")
+    market.add_argument("--house", type=int, help="Auction house ID from --list-houses")
+    market.add_argument("--item", type=int, help="Numeric item ID to price")
+    market.add_argument("--query", help="Item name search query")
+    market.add_argument("--list-rulesets", action="store_true", help="List Forever rulesets")
+    market.add_argument("--list-houses", action="store_true", help="List auction houses for --ruleset")
+    market.add_argument("--compare-houses", action="store_true", help="Compare one item across auction houses for --ruleset (useful for matching your in-game AH)")
+    market.add_argument("--faction", choices=("alliance", "horde", "blackwater"), help="Filter --compare-houses to one auction house faction")
+    market.add_argument("--include-auctions", action="store_true", help="Also scan non-commodity auctions during --compare-houses")
+    market.add_argument("--ttl", type=int, default=900, help="Cache TTL in seconds (max 30 days)")
+    market.add_argument("--cache-only", action="store_true", help="Read local runtime cache only; do not call network")
+    market.add_argument("--force-refresh", action="store_true", help="Bypass fresh cache and fetch anew")
+    market.add_argument("--text", action="store_true", help="Print readable lines instead of JSON")
+    catalog = commands.add_parser("catalog", help="Read-only Forever ruleset status and static reference catalogs via Battle.net API")
+    catalog.add_argument("--region", default="us", choices=("us", "eu", "kr", "tw"))
+    catalog_actions = catalog.add_subparsers(dest="catalog_action", required=True)
+    cat_rs = catalog_actions.add_parser("ruleset", help="Show Forever ruleset UP status")
+    cat_rs.add_argument("--ruleset", type=int, help="Specific ruleset ID (omit for all)")
+    cat_rs.add_argument("--cache-only", action="store_true")
+    cat_rs.add_argument("--force-refresh", action="store_true")
+    cat_rs.add_argument("--text", action="store_true")
+    cat_list = catalog_actions.add_parser("list", help="List or search one Forever static catalog")
+    cat_list.add_argument("kind", choices=("races", "specs", "professions", "item-classes", "achievements", "mounts", "pets", "creature-families", "quest-areas", "quest-categories"))
+    cat_list.add_argument("--query", help="Optional case-insensitive filter")
+    cat_list.add_argument("--limit", type=int, default=20)
+    cat_list.add_argument("--cache-only", action="store_true")
+    cat_list.add_argument("--force-refresh", action="store_true")
+    cat_list.add_argument("--text", action="store_true")
+    live_test = commands.add_parser("live-test", help="Spoken walkthrough and local result log for the runbook's play-time checks")
+    live_test_actions = live_test.add_subparsers(dest="live_test_action", required=True)
+    lt_list = live_test_actions.add_parser("list", help="List all play-time tests and current status")
+    lt_list.add_argument("--chip", help="Filter by Dias chip number, for example 21, 22, or 23")
+    lt_list.add_argument("--moment", choices=LIVE_TEST_MOMENTS, help="Filter by moment in play")
+    lt_list.add_argument("--text", action="store_true")
+    lt_next = live_test_actions.add_parser("next", help="Print the spoken instructions for the next pending test")
+    lt_next.add_argument("--text", action="store_true")
+    lt_goto = live_test_actions.add_parser("goto", help="Select a test by number and print its spoken instructions")
+    lt_goto.add_argument("number", type=int)
+    lt_goto.add_argument("--text", action="store_true")
+    lt_moment = live_test_actions.add_parser("moment", help="Select the first open test for a moment in play and print it")
+    lt_moment.add_argument("moment", choices=LIVE_TEST_MOMENTS)
+    lt_moment.add_argument("--text", action="store_true")
+    lt_edition = live_test_actions.add_parser("edition", help="Offer one edition's tests and those that need no game, or any")
+    lt_edition.add_argument("edition", choices=("retail", "forever", "any"))
+    lt_edition.add_argument("--text", action="store_true")
+    lt_rec = live_test_actions.add_parser("record", help="Record pass, fail, or skipped for a test")
+    lt_rec.add_argument("outcome", choices=("pass", "fail", "skipped"))
+    lt_rec.add_argument("--id", dest="item_id", help="Test number or runbook ID, for example 7 or 2.15 (defaults to the current test)")
+    lt_rec.add_argument("--note", default="", help="Optional short observation note (never include real character names)")
+    lt_rec.add_argument("--text", action="store_true")
+    lt_status = live_test_actions.add_parser("status", help="Show live-test pass/fail/pending counts")
+    lt_status.add_argument("--text", action="store_true")
+    live_test_actions.add_parser("reset", help="Clear saved local live-test results")
     check = commands.add_parser("check-snapshot", help="Report which addon assumptions the newest snapshot confirms; prints no names or paths")
     check.add_argument("--file", help="Read this SavedVariables file instead of searching the install")
     check.add_argument("--flavor", help="Search only this game folder for this report, for example _forever_; cannot combine with --file")
@@ -190,6 +249,110 @@ def main(argv=None):
         except OSError:
             print(json.dumps({"status": "error", "message": "Local chat storage is unavailable."}))
             return 3
+    if args.command == "market":
+        from .bnet_api import BnetApiError, BnetClient
+        from . import bnet_market
+        try:
+            client = BnetClient(region=args.region)
+            if args.list_rulesets:
+                result = bnet_market.list_rulesets(client, cache_only=args.cache_only, force_refresh=args.force_refresh)
+            elif args.list_houses:
+                result = bnet_market.list_houses(client, args.ruleset, cache_only=args.cache_only, force_refresh=args.force_refresh)
+            elif args.compare_houses:
+                result = bnet_market.compare_houses(
+                    client,
+                    ruleset_id=args.ruleset,
+                    faction=args.faction,
+                    item_id=args.item,
+                    query=args.query,
+                    ttl_seconds=args.ttl,
+                    include_auctions=args.include_auctions,
+                    cache_only=args.cache_only,
+                    force_refresh=args.force_refresh,
+                )
+            else:
+                if args.house is None:
+                    raise BnetApiError("Specify --house <id> (or use --list-houses to inspect available auction houses).")
+                result = bnet_market.price_summary(
+                    client,
+                    ruleset_id=args.ruleset,
+                    house_id=args.house,
+                    item_id=args.item,
+                    query=args.query,
+                    ttl_seconds=args.ttl,
+                    cache_only=args.cache_only,
+                    force_refresh=args.force_refresh,
+                )
+            print(bnet_market.as_text(result) if args.text else json.dumps(result, allow_nan=False))
+            return 0
+        except (BnetApiError, ValueError) as error:
+            print(json.dumps({"status": "error", "message": str(error)}))
+            return 2
+    if args.command == "catalog":
+        from .bnet_api import BnetApiError, BnetClient
+        from . import bnet_catalogs
+        try:
+            client = BnetClient(region=args.region)
+            if args.catalog_action == "ruleset":
+                result = bnet_catalogs.ruleset_status(
+                    client,
+                    args.ruleset,
+                    cache_only=args.cache_only,
+                    force_refresh=args.force_refresh,
+                )
+            elif args.query:
+                result = bnet_catalogs.search_catalog(
+                    client,
+                    args.kind,
+                    args.query,
+                    limit=args.limit,
+                    cache_only=args.cache_only,
+                )
+            else:
+                result = bnet_catalogs.fetch_catalog(
+                    client,
+                    args.kind,
+                    cache_only=args.cache_only,
+                    force_refresh=args.force_refresh,
+                )
+            print(bnet_catalogs.as_text(result) if args.text else json.dumps(result, allow_nan=False))
+            return 0
+        except (BnetApiError, ValueError) as error:
+            print(json.dumps({"status": "error", "message": str(error)}))
+            return 2
+    if args.command == "live-test":
+        from . import live_test_guide
+        guide = live_test_guide.LiveTestGuide()
+        if args.live_test_action == "list":
+            info = guide.summary(chip=args.chip, moment=args.moment)
+            print(live_test_guide.as_text(info) if args.text else json.dumps(info, allow_nan=False))
+            return 0
+        if args.live_test_action == "next":
+            spoken = guide.next_prompt()
+            print(spoken if args.text else json.dumps({"status": "ok", "spoken": spoken}, allow_nan=False))
+            return 0
+        if args.live_test_action == "goto":
+            spoken = guide.goto(args.number)
+            print(spoken if args.text else json.dumps({"status": "ok", "spoken": spoken}, allow_nan=False))
+            return 0
+        if args.live_test_action in {"moment", "edition"}:
+            if args.live_test_action == "moment":
+                spoken = guide.moment(args.moment)
+            else:
+                spoken = guide.set_edition(None if args.edition == "any" else args.edition)
+            print(spoken if args.text else json.dumps({"status": "ok", "spoken": spoken}, allow_nan=False))
+            return 0
+        if args.live_test_action == "record":
+            state, spoken = guide.record(args.outcome, item_id=args.item_id, note=args.note)
+            print(spoken if args.text else json.dumps({"status": "ok", "spoken": spoken, "current": state.get("current")}, allow_nan=False))
+            return 0
+        if args.live_test_action == "status":
+            info = guide.summary()
+            print(guide.status_spoken() if args.text else json.dumps(info, allow_nan=False))
+            return 0
+        spoken = guide.reset()
+        print(json.dumps({"status": "ok", "spoken": spoken}, allow_nan=False))
+        return 0
     if args.command in {"quests", "character", "check-snapshot", "install-addon"}:
         return companion(args)
     if args.command == "context-probe":
@@ -265,9 +428,17 @@ def companion(args, *, now=None, wait=1.0):
             return 0
         if args.command == "character":
             result = character.report(parsed, mtime, flavor=flavor, now=time.time() if now is None else now)
+            if getattr(args, "enrich_bnet", False):
+                from .bnet_api import BnetClient
+                from .bnet_items import enrich_character_report
+                result = enrich_character_report(result, BnetClient())
             print(character.as_text(result) if args.text else json.dumps(result))
             return 0
         result = quests.report(quests.load(parsed), mtime, flavor=flavor, now=now)
+        if getattr(args, "enrich_bnet", False):
+            from .bnet_api import BnetClient
+            from .bnet_quests import enrich_quest_report
+            result = enrich_quest_report(result, BnetClient())
         print(quests.as_text(result) if args.text else json.dumps(result))
         return 0
     except SavedVariablesError as error:

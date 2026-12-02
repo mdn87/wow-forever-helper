@@ -144,6 +144,35 @@ def native_frame_colors(root):
         pass
 
 
+def show_maximized_without_activating(root):
+    """Show a hidden window that Windows still keeps maximized, leaving the focus alone.
+
+    Tk's wm deiconify and wm state zoomed both activate the window. SW_SHOWNA shows it in
+    its current state instead, and Tk reads the new state from the window. Returns False,
+    changing nothing, unless this is a hidden, maximized window of this process.
+    """
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    for name in ("IsWindowVisible", "IsZoomed"):
+        getattr(user32, name).argtypes = [wintypes.HWND]
+        getattr(user32, name).restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    handle = int(root.frame(), 0)
+    owner = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(handle, ctypes.byref(owner))
+    if owner.value != os.getpid() or user32.IsWindowVisible(handle) or not user32.IsZoomed(handle):
+        return False
+    user32.ShowWindow(handle, 8)  # SW_SHOWNA
+    root.update_idletasks()
+    return root.state() == "zoomed"
+
+
 def monitor_for(parent, areas):
     """Return the monitor work area containing the parent window's center, or primary."""
     if not areas:
@@ -332,6 +361,35 @@ class WindowFrame:
         finally:
             self.root.minsize(*minimum)
             self.root.update_idletasks()
+
+    def fit_text(self, text, *, lines=None):
+        """Keep `text` tall enough for `lines` lines of its own font, or for all of its content.
+
+        The window's minimum height rises with a larger font (never above the screen) and falls
+        back to the dialog's own minimum, and a window shorter than the new minimum grows.
+        Returns the check so a caller can rerun it after changing the font or content.
+        """
+        from tkinter import font
+        base = self.minimum
+
+        def fit(_event=None):
+            if not text.winfo_ismapped() or self.root.state() == "zoomed":
+                return
+            inset = 2 * sum(int(text.cget(option)) for option in ("pady", "borderwidth", "highlightthickness"))
+            if lines is None:
+                wanted = int(text.tk.call(text._w, "count", "-update", "-ypixels", "1.0", "end"))
+            else:
+                wanted = lines * font.Font(root=text, font=text.cget("font")).metrics("linespace")
+            height = self.root.winfo_height() + wanted + inset - text.winfo_height()
+            height = max(base[1], min(height, self.root.winfo_screenheight() - 80))
+            if self.minimum != (base[0], height):
+                self.minimum = (base[0], height)
+                self.root.minsize(*self.minimum)
+            if self.root.winfo_height() < height:
+                self.root.geometry(f"{self.root.winfo_width()}x{height}")
+
+        text.bind("<Configure>", fit, add="+")
+        return fit
 
     def maximize(self, _event=None):
         self.drag_start = None
