@@ -70,6 +70,8 @@ def style_text(widget, settings, *, composer=False):
     widget.tag_configure("md_code_block", font=("Consolas", max(8, size - 1)), background=code_bg,
                          lmargin1=10, lmargin2=10, rmargin=10, spacing1=3, spacing3=3)
     widget.tag_configure("md_link", foreground=colors.ACCENT, underline=True)
+    widget.tag_configure("md_more", foreground=colors.ACCENT, font=(family, max(8, size - 1), "bold"),
+                         spacing1=2, spacing3=1)
     widget.tag_configure("md_copy", foreground=colors.ACCENT, font=(family, max(8, size - 2), "bold"), underline=True)
     widget.tag_configure("md_action", foreground=colors.MUTED, font=(family, max(8, size - 2)))
     widget.tag_configure("reply_selected", background=colors.SELECT)
@@ -99,6 +101,65 @@ def _release_divider(widget):
         del widget._turn_divider
 
 
+def insert_markdown(widget, body, role, *, index="end", on_link=None, tag_extra=()):
+    """Insert formatted Markdown blocks at `index`, returning any newly bound link tag names."""
+    role = "user" if role == "user" else "assistant"
+    text = body.strip("\n")
+    counter = getattr(widget, "_md_tag_counter", 0)
+    link_map = getattr(widget, "_md_links", None)
+    if link_map is None:
+        link_map = widget._md_links = {}
+    default_cursor = getattr(widget, "_default_cursor", "arrow")
+    created_link_tags = []
+
+    def next_tag(prefix):
+        nonlocal counter
+        counter += 1
+        widget._md_tag_counter = counter
+        return f"{prefix}-{counter}"
+
+    def bind_clickable(tag, callback, url=""):
+        if url:
+            link_map[tag] = url
+        widget.tag_bind(tag, "<Button-1>", lambda _e, fn=callback: (fn(), "break")[1])
+        widget.tag_bind(tag, "<Enter>", lambda _e: widget.configure(cursor="hand2"))
+        widget.tag_bind(tag, "<Leave>", lambda _e: widget.configure(cursor=default_cursor))
+
+    base_tags = ("body", role, *tag_extra)
+    if not has_formatting(text):
+        widget.insert(index, text, base_tags)
+        return created_link_tags
+
+    blocks = parse_markdown(text)
+    for b_idx, block in enumerate(blocks):
+        if b_idx > 0:
+            widget.insert(index, "\n", base_tags)
+        if block.kind == "code_block":
+            widget.insert(index, block.text, (*base_tags, "md_code_block"))
+        else:
+            extra = (f"md_h{min(4, max(1, block.level))}",) if block.kind == "heading" else ()
+            if block.prefix:
+                widget.insert(index, block.prefix, (*base_tags, *extra))
+            for span in block.spans:
+                if span.style == "bold":
+                    widget.insert(index, span.text, (*base_tags, *extra, "md_bold"))
+                elif span.style == "italic":
+                    widget.insert(index, span.text, (*base_tags, *extra, "md_italic"))
+                elif span.style == "code":
+                    widget.insert(index, span.text, (*base_tags, *extra, "md_code"))
+                elif span.style == "link" and span.url:
+                    tag = next_tag("md-link")
+                    created_link_tags.append(tag)
+                    widget.insert(index, span.text, (*base_tags, *extra, "md_link", tag))
+                    if on_link is not None:
+                        bind_clickable(tag, lambda u=span.url: on_link(u), url=span.url)
+                    else:
+                        link_map[tag] = span.url
+                else:
+                    widget.insert(index, span.text, (*base_tags, *extra))
+    return created_link_tags
+
+
 def append_turn(widget, body, role, *, pending="", on_link=None, on_copy=None, on_action=None):
     """Render message colors, safe Markdown formatting, clickable links, and inline copy controls."""
     if widget.index("end-1c") != "1.0":
@@ -115,54 +176,7 @@ def append_turn(widget, body, role, *, pending="", on_link=None, on_copy=None, o
         widget.tag_add("divider", start, "end-1c")
     role = "user" if role == "user" else "assistant"
     body_start = widget.index("end-1c")
-    text = body.strip("\n")
-    counter = getattr(widget, "_md_tag_counter", 0)
-    link_map = getattr(widget, "_md_links", None)
-    if link_map is None:
-        link_map = widget._md_links = {}
-
-    def next_tag(prefix):
-        nonlocal counter
-        counter += 1
-        widget._md_tag_counter = counter
-        return f"{prefix}-{counter}"
-
-    def bind_clickable(tag, callback, url=""):
-        if url:
-            link_map[tag] = url
-        widget.tag_bind(tag, "<Button-1>", lambda _e, fn=callback: (fn(), "break")[1])
-        widget.tag_bind(tag, "<Enter>", lambda _e: widget.configure(cursor="hand2"))
-        widget.tag_bind(tag, "<Leave>", lambda _e: widget.configure(cursor="arrow"))
-
-    if not has_formatting(text):
-        widget.insert("end", text, ("body", role))
-    else:
-        blocks = parse_markdown(text)
-        for index, block in enumerate(blocks):
-            if index > 0:
-                widget.insert("end", "\n", ("body", role))
-            if block.kind == "code_block":
-                widget.insert("end", block.text, ("body", role, "md_code_block"))
-            else:
-                extra = (f"md_h{min(4, max(1, block.level))}",) if block.kind == "heading" else ()
-                if block.prefix:
-                    widget.insert("end", block.prefix, ("body", role, *extra))
-                for span in block.spans:
-                    if span.style == "bold":
-                        widget.insert("end", span.text, ("body", role, *extra, "md_bold"))
-                    elif span.style == "italic":
-                        widget.insert("end", span.text, ("body", role, *extra, "md_italic"))
-                    elif span.style == "code":
-                        widget.insert("end", span.text, ("body", role, *extra, "md_code"))
-                    elif span.style == "link" and span.url:
-                        tag = next_tag("md-link")
-                        widget.insert("end", span.text, ("body", role, *extra, "md_link", tag))
-                        if on_link is not None:
-                            bind_clickable(tag, lambda u=span.url: on_link(u), url=span.url)
-                        else:
-                            link_map[tag] = span.url
-                    else:
-                        widget.insert("end", span.text, ("body", role, *extra))
+    insert_markdown(widget, body, role, index="end", on_link=on_link)
     body_end = widget.index("end-1c")
     if pending:
         widget.insert("end", "  · " + pending.upper(), ("delivery", role))
