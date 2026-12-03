@@ -301,6 +301,13 @@ def test_u15_review_overview_fits_without_scrolling_at_a_large_chat_font(manager
         fight.prepare()
         manager.root.update()
         assert fight.overview.winfo_ismapped()
+        # Pixel sizes follow Tk's scaling, so a small screen clamps the dialog below the height its
+        # layout asks for (as skip_unless_screen_holds does in test_minimum_size_fit).
+        from wow_helper.theme import scaled_px
+        wanted = scaled_px(720, fight.root)
+        if fight.root.winfo_height() < wanted and wanted >= fight.root.winfo_screenheight() - 80:
+            fight.close()
+            pytest.skip(f"this screen cannot hold the {wanted}px fight dialog at this scaling")
         assert fight.overview.yview() == (0.0, 1.0)
         fight.close()
     finally:

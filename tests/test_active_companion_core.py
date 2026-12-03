@@ -274,6 +274,28 @@ def test_active_tools_runtime_and_stdio_mcp_protocol(tmp_path):
     assert payload["session_name"] == "Synthetic MCP Session"
 
 
+
+def test_combat_log_digest_is_not_an_agent_tool_even_when_reading_is_enabled(tmp_path):
+    # AGENTS.md: the player reviews the exact digest text before one explicit Send, so the agent
+    # must never pull a fresh combat log digest by itself, even with combat log reading turned on.
+    from wow_helper.active_tools import COMPANION_TOOLS
+    from wow_helper.published_tools import ProtocolError
+    import pytest
+
+    names = {spec["name"] for spec in COMPANION_TOOLS}
+    assert not any("fight" in name or "combat" in name for name in names)
+
+    cfg = default_active_config()
+    cfg["combat_log_enabled"] = True
+    cfg_path = tmp_path / "active-companion.json"
+    save_active_config(cfg, cfg_path)
+    store = ActiveSessionStore(tmp_path / "sessions")
+    sid = store.create(edition="_forever_", name="Synthetic Digest Session")["id"]
+    runtime = ActiveToolRuntime(store, sid, settings_path=tmp_path / "companion.json", config_path=cfg_path,
+                                journal_storage=tmp_path / "chat", roots_fn=lambda _c=None: [])
+    with pytest.raises(ProtocolError):
+        runtime.call("read_last_fight_digest")
+
 def test_discovery_store_pin_persistence_and_eviction_keeps_pinned(tmp_path):
     from wow_helper.active_state import MAX_DISCOVERIES
     sdir = tmp_path / "sessions" / "00000000-0000-0000-0000-000000000002"
