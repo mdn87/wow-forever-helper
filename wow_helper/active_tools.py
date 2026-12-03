@@ -1,7 +1,9 @@
 """Local read-only stdio MCP server exposing existing WoW companion capabilities to the Active Companion agent.
 
 No network listener, no game input, no focus changes, no shell execution.
-All WoW snapshot reads use the restricted SavedVariables parser; combat log reads stay post-fight and aliased.
+All WoW snapshot reads use the restricted SavedVariables parser.
+Combat log data is never exposed as an agent tool: AGENTS.md requires the player to review the exact
+digest text before one explicit Send, which the reviewed "Ask about the last fight" flow provides.
 """
 
 import json
@@ -11,8 +13,8 @@ import sys
 import time
 import uuid
 
-from . import character, combat_log, command_library, quests, wtf
-from .active_state import ACTIVE_CONFIG_PATH, ActiveSessionStore, DiscoveryStore, load_active_config
+from . import character, command_library, quests, wtf
+from .active_state import ACTIVE_CONFIG_PATH, ActiveSessionStore, DiscoveryStore
 from .chat import CHAT_STATE, ChatError, identifier
 from .journal import JournalService
 from .published_tools import MAX_REQUESTS, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, ProtocolError, error_reply, request_id
@@ -78,12 +80,6 @@ COMPANION_TOOLS = [
             "additionalProperties": False,
         },
         "annotations": LOCAL_WRITE_ANNOTATIONS,
-    },
-    {
-        "name": "read_last_fight_digest",
-        "description": "Read a post-fight aliased digest of the last encounter in WoWCombatLog.txt (only when player enabled combat log reading).",
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
-        "annotations": READ_ONLY_ANNOTATIONS,
     },
 ]
 
@@ -176,17 +172,6 @@ class ActiveToolRuntime:
             title = meta.get("name", "Active session")[:80]
             saved = JournalService(self.journal_storage).add(jid, title, text, str(uuid.uuid4()))
             return {"status": "saved", "journal_name": saved["name"], "entry_count": len(saved["entries"])}
-
-        if name == "read_last_fight_digest":
-            cfg = load_active_config(self.config_path)
-            if not cfg.get("combat_log_enabled"):
-                raise ChatError("Combat log reading is turned off. Enable it in Settings first.")
-            meta = self._meta()
-            flavor = meta.get("edition", "_forever_")
-            path = combat_log.find_combat_log(self._roots(), flavor)
-            if path is None:
-                raise ChatError(f"No combat log found for {wtf.edition_label(flavor)}.")
-            return combat_log.last_encounter_digest(path, include_names=False)
 
         raise ProtocolError(-32602, "Unknown companion tool.")
 
