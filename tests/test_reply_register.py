@@ -769,6 +769,16 @@ def test_active_companion_ui_scenarios_find_autoexpand_keyboard_and_lifecycle(de
             win._tick()
             win.root.update()
             time.sleep(delay)
+        # The reply arrives from a worker thread, so a slow runner can need more than the fixed
+        # steps: keep pumping until the turn finishes, then once more to drain its events.
+        deadline = time.monotonic() + 10.0
+        while not win.closed and time.monotonic() < deadline and win.engine._main_inflight:
+            win._tick()
+            win.root.update()
+            time.sleep(delay)
+        if not win.closed:
+            win._tick()
+            win.root.update()
 
     unmarked_legacy_reply = (
         "Paragraph one of a legacy unmarked reply.\n\n"
