@@ -19,6 +19,10 @@ const ALLOWED_TIERS = new Set(["kickoff", "main", "vision", "scout"]);
 
 const DEFAULT_OPENAI_MODELS = new Set([
   "gpt-4.1-mini",
+  "gpt-6-luna",
+  "gpt-6.1-terra",
+  "gpt-5.4-mini",
+  "gpt-5.4-nano",
   "gpt-4.1-nano",
   "gpt-5-mini",
   "gpt-5-nano",
@@ -26,13 +30,18 @@ const DEFAULT_OPENAI_MODELS = new Set([
   "gpt-4o-mini",
   "gpt-4o",
   "openai/gpt-4.1-mini",
-  "openai/gpt-4.1-nano",
-  "openai/gpt-5-mini",
-  "openai/gpt-5-nano",
+  "openai/gpt-5.4-mini",
+  "openai/gpt-5.4-nano",
+  "openai/gpt-6-luna",
+  "openai/gpt-6.1-terra",
   "openai/gpt-4.1",
   "gemini-2.5-flash",
   "gemini-2.5-pro",
 ]);
+
+const OPENAI_MODEL_ALIASES = {
+  "gpt-4.1-nano": "gpt-6-luna",
+};
 
 const DEFAULT_ANTHROPIC_MODELS = new Set([
   "claude-haiku-5-5",
@@ -57,6 +66,10 @@ const ANTHROPIC_MODEL_ALIASES = {
 // Per-million-token pricing in USD: [input, output, cache_read, cache_write]
 // Ordered most-specific first so substring matching picks the exact tier.
 const PRICING_BANDS = [
+  ["gpt-6-luna", [0.1, 0.5, 0.01, 0.1]],
+  ["gpt-6.1-terra", [1.0, 5.0, 0.1, 1.0]],
+  ["gpt-5.4-nano", [0.2, 1.25, 0.02, 0.2]],
+  ["gpt-5.4-mini", [0.75, 4.5, 0.08, 0.75]],
   ["gpt-5-nano", [0.05, 0.4, 0.005, 0.05]],
   ["gpt-5-mini", [0.25, 2.0, 0.025, 0.25]],
   ["gpt-4.1-nano", [0.1, 0.4, 0.025, 0.1]],
@@ -81,6 +94,7 @@ function usesMaxCompletionTokens(model) {
   const base = low.includes("/") ? low.split("/").pop() : low;
   return (
     base.startsWith("gpt-5") ||
+    base.startsWith("gpt-6") ||
     base.startsWith("o1") ||
     base.startsWith("o3") ||
     base.startsWith("o4")
@@ -510,7 +524,10 @@ async function handleProxyTurn(request, env, protocol) {
   if (!requestedModel || !allowed.has(requestedModel)) {
     return errorResponse(400, "model_not_allowed", "Requested model is not permitted on this tester gateway.");
   }
-  const model = (protocol === "anthropic" && ANTHROPIC_MODEL_ALIASES[requestedModel]) || requestedModel;
+  const model =
+    (protocol === "anthropic"
+      ? ANTHROPIC_MODEL_ALIASES[requestedModel]
+      : OPENAI_MODEL_ALIASES[requestedModel]) || requestedModel;
   payload.model = model;
 
   // Reject streaming so response usage accounting stays exact and simple.

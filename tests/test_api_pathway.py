@@ -543,8 +543,10 @@ def test_openai_gateway_web_lookup_multiround_cost_sum_and_protocol_models(tmp_p
 
     assert default_api_config("gateway")["protocol"] == "openai"
     assert default_api_config("gateway")["main_model"] == "gpt-4.1-mini"
-    assert default_api_config("gateway")["kickoff_model"] == "gpt-4.1-nano"
+    assert default_api_config("gateway")["kickoff_model"] == "gpt-6-luna"
+    assert normalize_api_config({"preset": "gateway", "kickoff_model": "gpt-4.1-nano"})["kickoff_model"] == "gpt-6-luna"
     assert gateway_models_for_protocol("openai")["main_model"] == "gpt-4.1-mini"
+    assert gateway_models_for_protocol("openai")["kickoff_model"] == "gpt-6-luna"
     assert gateway_models_for_protocol("anthropic")["main_model"] == "claude-sonnet-5-5"
     assert supports_api_web_research(default_api_config("gateway"), access_mode="sponsored") is True
     assert supports_api_web_research(default_api_config("openai"), access_mode="byok") is True
@@ -773,12 +775,13 @@ def test_engine_sponsored_api_loop_usage_review_and_402_auto_pause(tmp_path):
     assert check_info["remaining_usd"] == 4.62
     assert "$4.62 left" in engine.api_status_summary()
 
-    # Kickoff runs via OpenAI gateway on gpt-4.1-nano
+    # Kickoff runs via OpenAI gateway on gpt-6-luna
     engine.run_kickoff()
     evts = _drain(engine, expect_kinds={"message"})
     assert any(e.get("role") == "kickoff" and "Welcome tester" in e.get("text", "") for e in evts)
     kickoff_call = next(c for c in calls if c["headers"].get("X-WFH-Tier") == "kickoff")
-    assert kickoff_call["body"]["model"] == "gpt-4.1-nano"
+    assert kickoff_call["body"]["model"] == "gpt-6-luna"
+    assert "max_completion_tokens" in kickoff_call["body"]
 
     # Visual tick 1 succeeds with inline image (no local Windows path leaked in prompt!)
     # and triggers OpenAI Responses API scout with native web_search!
@@ -838,7 +841,7 @@ def test_api_cli_subcommands(tmp_path, capsys):
     assert SYNTH_GW_KEY not in json.dumps(cfg_out)
     saved_cfg = load_active_config(cfg_path)
     assert saved_cfg["api"]["main_model"] == "gpt-4.1-mini"
-    assert saved_cfg["api"]["kickoff_model"] == "gpt-4.1-nano"
+    assert saved_cfg["api"]["kickoff_model"] == "gpt-6-luna"
 
     # 3. status --check with fake gateway transport
     def fake_transport(method, url, headers, body, timeout):
@@ -910,7 +913,7 @@ def test_ai_access_dialog_onboarding_byok_byos_and_review_ui(desktop, tmp_path):
         assert dlg.mode_var.get() == "sponsored"
         assert dlg.protocol_var.get() == "openai"
         assert dlg.main_model_var.get() == "gpt-4.1-mini"
-        assert dlg.kickoff_model_var.get() == "gpt-4.1-nano"
+        assert dlg.kickoff_model_var.get() == "gpt-6-luna"
         assert dlg.base_url_var.get() == SYNTH_GW_URL
         assert dlg.label_var.get() == "tester-ui"
 

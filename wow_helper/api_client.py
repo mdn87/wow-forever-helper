@@ -50,7 +50,7 @@ API_PRESETS = {
         "protocol": "openai",
         "base_url": "",
         "main_model": "gpt-4.1-mini",
-        "kickoff_model": "gpt-4.1-nano",
+        "kickoff_model": "gpt-6-luna",
         "vision_model": "gpt-4.1-mini",
         "scout_model": "gpt-4.1-mini",
     },
@@ -59,7 +59,7 @@ API_PRESETS = {
         "protocol": "openai",
         "base_url": "https://api.openai.com/v1",
         "main_model": "gpt-4.1-mini",
-        "kickoff_model": "gpt-4.1-nano",
+        "kickoff_model": "gpt-6-luna",
         "vision_model": "gpt-4.1-mini",
         "scout_model": "gpt-4.1-mini",
     },
@@ -68,7 +68,7 @@ API_PRESETS = {
         "protocol": "openai",
         "base_url": "https://openrouter.ai/api/v1",
         "main_model": "openai/gpt-4.1-mini",
-        "kickoff_model": "openai/gpt-4.1-nano",
+        "kickoff_model": "openai/gpt-5.4-nano",
         "vision_model": "openai/gpt-4.1-mini",
         "scout_model": "openai/gpt-4.1-mini",
     },
@@ -86,7 +86,7 @@ API_PRESETS = {
         "protocol": "openai",
         "base_url": "",
         "main_model": "gpt-4.1-mini",
-        "kickoff_model": "gpt-4.1-nano",
+        "kickoff_model": "gpt-6-luna",
         "vision_model": "gpt-4.1-mini",
         "scout_model": "gpt-4.1-mini",
     },
@@ -102,6 +102,7 @@ API_PRESETS = {
 }
 
 RETIRED_MODEL_MIGRATIONS = {
+    "gpt-4.1-nano": "gpt-6-luna",
     "claude-sonnet-4-5": "claude-sonnet-5-5",
     "claude-haiku-4-5": "claude-haiku-5-5",
     "claude-3-5-sonnet-latest": "claude-sonnet-5-5",
@@ -111,6 +112,10 @@ RETIRED_MODEL_MIGRATIONS = {
 # Approximate per-million-token USD pricing for local BYOK estimation.
 # Gateway responses may supply authoritative server-side totals via X-WFH-* headers.
 _MODEL_PRICING_PER_M = (
+    ("gpt-6-luna", (0.10, 0.50, 0.01, 0.10)),
+    ("gpt-6.1-terra", (1.00, 5.00, 0.10, 1.00)),
+    ("gpt-5.4-nano", (0.20, 1.25, 0.02, 0.20)),
+    ("gpt-5.4-mini", (0.75, 4.50, 0.08, 0.75)),
     ("gpt-5-nano", (0.05, 0.40, 0.005, 0.05)),
     ("gpt-5-mini", (0.25, 2.00, 0.025, 0.25)),
     ("gpt-4.1-nano", (0.10, 0.40, 0.025, 0.10)),
@@ -197,7 +202,7 @@ def gateway_models_for_protocol(protocol: str) -> dict:
 def _uses_max_completion_tokens(model: str) -> bool:
     low = str(model or "").casefold()
     base = low.rsplit("/", 1)[-1]
-    return base.startswith(("gpt-5", "o1", "o3", "o4"))
+    return base.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
 
 
 def _supports_openai_responses(cfg: dict, access_mode: str, host: str = "") -> bool:
