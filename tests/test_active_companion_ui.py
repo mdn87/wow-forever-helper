@@ -905,5 +905,19 @@ def test_scouts_popout_window_difficulty_colors_red_filter_and_narrow_layout(des
         win.root.update()
         assert win._scouts_window.visible is True
         assert win.scouts_toggle_button.winfo_manager()
+
+        # 7. Command library reachable from Settings menu AND `/commands <query>` in chat; Search online drafts cleanly!
+        assert "Command library…" in _menu_labels(win.options_menu)
+        assert win.send_text("/commands flicker") is True
+        _pump(win, steps=6)
+        dlg = manager._command_library_dialog
+        assert dlg is not None and dlg.root.winfo_exists()
+        assert dlg.query.get() == "flicker"
+        assert any(m.key == "ResampleSharpness" for m in dlg.matches)
+        dlg.research()
+        win.root.update()
+        assert "flicker" in win.editor.get("1.0", "end-1c").lower()
+        dlg.close()
+        assert manager._command_library_dialog is None
     finally:
         manager.close()

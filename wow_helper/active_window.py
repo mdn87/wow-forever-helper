@@ -1313,6 +1313,8 @@ class ActiveCompanionWindow:
              "command": lambda: self.manager.show_setup_health(self), "advanced_only": False},
             {"kind": "command", "label": "AI access & API key…",
              "command": self.show_api_access, "advanced_only": False, "simple_visible": True},
+            {"kind": "command", "label": "Command library…",
+             "command": lambda: self.manager.show_command_library(self), "advanced_only": False, "simple_visible": True},
             {"kind": "cascade", "label": "Game edition", "menu": self.edition_menu,
              "advanced_only": False, "simple_visible": True},
             {"kind": "command", "label": "New chat",
@@ -3295,6 +3297,8 @@ class ActiveCompanionWindow:
         elif kind == "scouts_filter_changed":
             self.scouts_hide_red_var.set(self.engine.scouts_hide_red)
             self._render_discoveries(preserve_scroll=True)
+        elif kind == "open_command_library":
+            self.manager.show_command_library(self, query=evt.get("query", ""))
         elif kind in ("discoveries_added", "discoveries_updated"):
             self._render_discoveries()
             self._render_coach()
@@ -3415,6 +3419,7 @@ class ActiveCompanionManager:
         self._handsfree_dialog = None
         self._interface_dialog = None
         self._setup_health_dialog = None
+        self._command_library_dialog = None
         self._interface_preview = None
 
         ui_prefs = read_json(self.session_root / "ui-prefs.json")
@@ -3485,6 +3490,18 @@ class ActiveCompanionManager:
             self._setup_health_dialog.refresh()
             self._setup_health_dialog.root.deiconify()
             self._setup_health_dialog.root.lift()
+
+    def show_command_library(self, window, *, query=""):
+        from .command_library_ui import CommandLibraryDialog
+        if self._command_library_dialog is None or not self._command_library_dialog.root.winfo_exists():
+            self._command_library_dialog = CommandLibraryDialog(self, window)
+        else:
+            self._command_library_dialog.root.deiconify()
+            self._command_library_dialog.root.lift()
+        q = str(query or "").strip()
+        if q:
+            self._command_library_dialog.query.set(q)
+        return self._command_library_dialog
 
     def show_voice_input(self, window):
         from .voice_ui import VoiceDialog
@@ -3621,7 +3638,10 @@ class ActiveCompanionManager:
             return
         self.save_layout()
         self.closed = True
-        for dlg in (self._voice_dialog, self._handsfree_dialog, self._setup_health_dialog, self._interface_dialog):
+        for dlg in (
+            self._voice_dialog, self._handsfree_dialog, self._setup_health_dialog,
+            self._interface_dialog, self._command_library_dialog,
+        ):
             if dlg is not None:
                 try:
                     dlg.close()

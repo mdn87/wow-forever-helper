@@ -47,7 +47,7 @@ COMPANION_TOOLS = [
     },
     {
         "name": "search_command_library",
-        "description": "Search the local curated WoW command library (CVars, graphics tweaks, sharpening-flicker fix, addon commands).",
+        "description": "Search the local curated WoW command library (WoW /console CVars, graphics tweaks, sharpening-flicker fix; players can also browse it in Settings -> Command library... or by typing /commands in chat).",
         "inputSchema": {
             "type": "object",
             "properties": {"query": {"type": "string", "maxLength": 200}},

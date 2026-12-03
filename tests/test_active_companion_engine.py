@@ -684,3 +684,31 @@ def test_scout_prompt_level_band_and_overlevel_filter(tmp_path):
         assert any(e.get("kind") == "discovery_filtered_level" and e.get("target_level") == 26 for e in events)
     finally:
         engine.close()
+
+
+def test_local_help_and_command_library_meta_commands(tmp_path):
+    runner = FakeRunner()
+    engine = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        runner=runner,
+        roots_fn=lambda _c=None: [],
+    )
+    try:
+        assert engine.send_user_message("/help") is True
+        assert engine.send_user_message("/wowcompanion help") is True
+        assert engine.send_user_message("/commands") is True
+        assert engine.send_user_message("/commands flicker") is True
+        assert engine.send_user_message("/wowcompanion commands grass") is True
+        # Every one of those is handled locally at Tier 0 with ZERO AI calls!
+        assert len(runner.calls) == 0
+
+        evts = _drain(engine, timeout=0.2)
+        sys_texts = [e["text"] for e in evts if e.get("kind") == "message" and e.get("role") == "system"]
+        assert any("Command library" in t and "/wpin" in t for t in sys_texts)
+        open_evts = [e for e in evts if e.get("kind") == "open_command_library"]
+        assert [e.get("query") for e in open_evts] == ["", "flicker", "grass"]
+    finally:
+        engine.close()
