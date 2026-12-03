@@ -542,10 +542,10 @@ def test_openai_gateway_web_lookup_multiround_cost_sum_and_protocol_models(tmp_p
     from wow_helper.api_client import gateway_models_for_protocol, supports_api_web_research
 
     assert default_api_config("gateway")["protocol"] == "openai"
-    assert default_api_config("gateway")["main_model"] == "gpt-4.1-mini"
+    assert default_api_config("gateway")["main_model"] == "gpt-5.4-mini"
     assert default_api_config("gateway")["kickoff_model"] == "gpt-6-luna"
     assert normalize_api_config({"preset": "gateway", "kickoff_model": "gpt-4.1-nano"})["kickoff_model"] == "gpt-6-luna"
-    assert gateway_models_for_protocol("openai")["main_model"] == "gpt-4.1-mini"
+    assert gateway_models_for_protocol("openai")["main_model"] == "gpt-5.4-mini"
     assert gateway_models_for_protocol("openai")["kickoff_model"] == "gpt-6-luna"
     assert gateway_models_for_protocol("anthropic")["main_model"] == "claude-sonnet-5-5"
     assert supports_api_web_research(default_api_config("gateway"), access_mode="sponsored") is True
@@ -660,7 +660,7 @@ def test_openai_gateway_web_lookup_multiround_cost_sum_and_protocol_models(tmp_p
         tool_runtime=tool_rt,
     )
     assert "Eastvale" in res["text"]
-    assert res["model"] == "gpt-4.1-mini"
+    assert res["model"] == "gpt-5.4-mini"
     assert calls[0]["url"] == f"{SYNTH_GW_URL}/v1/chat/completions"
     assert any(t["function"]["name"] == "web_lookup" for t in calls[0]["body"]["tools"])
     assert calls[1]["url"] == f"{SYNTH_GW_URL}/v1/responses"
@@ -840,7 +840,7 @@ def test_api_cli_subcommands(tmp_path, capsys):
     assert cfg_out["label"] == "tester-02"
     assert SYNTH_GW_KEY not in json.dumps(cfg_out)
     saved_cfg = load_active_config(cfg_path)
-    assert saved_cfg["api"]["main_model"] == "gpt-4.1-mini"
+    assert saved_cfg["api"]["main_model"] == "gpt-5.4-mini"
     assert saved_cfg["api"]["kickoff_model"] == "gpt-6-luna"
 
     # 3. status --check with fake gateway transport
@@ -912,7 +912,7 @@ def test_ai_access_dialog_onboarding_byok_byos_and_review_ui(desktop, tmp_path):
         assert detected is not None and detected["kind"] == "invite"
         assert dlg.mode_var.get() == "sponsored"
         assert dlg.protocol_var.get() == "openai"
-        assert dlg.main_model_var.get() == "gpt-4.1-mini"
+        assert dlg.main_model_var.get() == "gpt-5.4-mini"
         assert dlg.kickoff_model_var.get() == "gpt-6-luna"
         assert dlg.base_url_var.get() == SYNTH_GW_URL
         assert dlg.label_var.get() == "tester-ui"
@@ -957,9 +957,11 @@ def test_ai_access_dialog_onboarding_byok_byos_and_review_ui(desktop, tmp_path):
 def test_world_fact_queries_force_round0_web_lookup_and_skip_local_queries(tmp_path):
     from wow_helper.api_client import WEB_LOOKUP_TOOL_NAME, _needs_world_web_lookup
 
-    # World-fact / NPC / trainer / waypoint queries MUST trigger mandatory web verification.
+    # Real WoW questions (locations, UI settings, follow-ups, strategy) default to mandatory Round-0 web verification.
     for q in (
         "where's the weapon trainer in stormwind",
+        "how can i add back my healthbar near the center of the screen below my character model?",
+        "yeah no didnt work",
         "whats the command to set my tomtom waypoint to the entrance to westfall",
         "who teaches polearms in classic",
         "give me /way for the dungeon entrance",
@@ -967,12 +969,14 @@ def test_world_fact_queries_force_round0_web_lookup_and_skip_local_queries(tmp_p
     ):
         assert _needs_world_web_lookup(q) is True, f"Expected web lookup for {q!r}"
 
-    # Purely local companion / personal state / general strategy questions keep tool_choice='auto'.
+    # Purely local companion / personal state / short acks keep tool_choice='auto'.
     for q in (
         "where in the companion is the slash commands to change wow settings",
         "how is my gear durability looking?",
         "what should I focus on in my quests next?",
-        "should I go prot or ret while leveling?",
+        "check my bags and gold",
+        "thanks!",
+        "ok",
     ):
         assert _needs_world_web_lookup(q) is False, f"Did not expect forced web lookup for {q!r}"
 

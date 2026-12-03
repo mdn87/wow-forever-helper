@@ -28,3 +28,11 @@ def test_addon_commands_do_not_masquerade_as_builtin_settings():
     assert entry.status == "Addon required"
     assert "Junk & Repair Manager" in entry.description
     assert not entry.inspect and not entry.restore
+
+
+def test_personal_resource_display_entries_are_searchable():
+    entry = find_commands("personal resource display")[0]
+    assert entry.command == "/console nameplateShowSelf 1"
+    assert "Combat" in entry.description
+    matches = find_commands("always show personal resource")
+    assert any(c.command == "/console NameplatePersonalShowAlways 1" for c in matches)
