@@ -952,3 +952,108 @@ def test_ai_access_dialog_onboarding_byok_byos_and_review_ui(desktop, tmp_path):
         assert win._api_access_dialog is None
     finally:
         manager.close()
+
+
+def test_world_fact_queries_force_round0_web_lookup_and_skip_local_queries(tmp_path):
+    from wow_helper.api_client import WEB_LOOKUP_TOOL_NAME, _needs_world_web_lookup
+
+    # World-fact / NPC / trainer / waypoint queries MUST trigger mandatory web verification.
+    for q in (
+        "where's the weapon trainer in stormwind",
+        "whats the command to set my tomtom waypoint to the entrance to westfall",
+        "who teaches polearms in classic",
+        "give me /way for the dungeon entrance",
+        "PLAYER CONTEXT: {}\n\nPLAYER MESSAGE:\nWhere is the flight master in Testvale?",
+    ):
+        assert _needs_world_web_lookup(q) is True, f"Expected web lookup for {q!r}"
+
+    # Purely local companion / personal state / general strategy questions keep tool_choice='auto'.
+    for q in (
+        "where in the companion is the slash commands to change wow settings",
+        "how is my gear durability looking?",
+        "what should I focus on in my quests next?",
+        "should I go prot or ret while leveling?",
+    ):
+        assert _needs_world_web_lookup(q) is False, f"Did not expect forced web lookup for {q!r}"
+
+    # Verify _run_openai actually sends tool_choice=web_lookup on Round 0 and switches back to 'auto' on Round 1!
+    seen_bodies = []
+    responses = [
+        (
+            200,
+            {"x-wfh-remaining-usd": "9.9990", "x-wfh-turn-cost-usd": "0.0004"},
+            json.dumps({
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "call_wl_1",
+                            "type": "function",
+                            "function": {
+                                "name": WEB_LOOKUP_TOOL_NAME,
+                                "arguments": json.dumps({"query": "Classic WoW Stormwind weapon trainer NPC coordinates"}),
+                            },
+                        }],
+                    },
+                }],
+                "usage": {"prompt_tokens": 300, "completion_tokens": 25},
+            }).encode("utf-8"),
+        ),
+        (
+            200,
+            {"x-wfh-remaining-usd": "9.9885", "x-wfh-turn-cost-usd": "0.0105"},
+            json.dumps({
+                "id": "resp_wl_1",
+                "status": "completed",
+                "output": [
+                    {"id": "ws_1", "type": "web_search_call", "status": "completed"},
+                    {
+                        "id": "msg_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{
+                            "type": "output_text",
+                            "text": "Synthetic Master Example is in the Trade District at (57.1, 57.7).",
+                            "annotations": [{"type": "url_citation", "url": "https://www.wowhead.com/classic/npc=11867"}],
+                        }],
+                    },
+                ],
+                "usage": {"input_tokens": 500, "output_tokens": 45},
+            }).encode("utf-8"),
+        ),
+        (
+            200,
+            {"x-wfh-remaining-usd": "9.9880", "x-wfh-turn-cost-usd": "0.0005"},
+            json.dumps({
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "Talk to Synthetic Master Example at `/way Stormwind City 57.1 57.7`."},
+                }],
+                "usage": {"prompt_tokens": 550, "completion_tokens": 30},
+            }).encode("utf-8"),
+        ),
+    ]
+
+    def fake_transport(method, url, headers, body, timeout):
+        seen_bodies.append((url, json.loads(body.decode("utf-8"))))
+        return responses.pop(0)
+
+    cfg = default_api_config("gateway")
+    cfg["base_url"] = SYNTH_GW_URL
+    runner = DirectAPIRunner(credential_store=CredentialStore(tmp_path / "creds.json"), transport=fake_transport)
+    out = runner.run_api_turn(
+        api_config=cfg,
+        api_key=SYNTH_GW_KEY,
+        access_mode="sponsored",
+        tier="main",
+        prompt="PLAYER MESSAGE:\nwhere's the weapon trainer in stormwind",
+        web_research=True,
+    )
+    assert len(seen_bodies) == 3
+    assert seen_bodies[0][1]["tool_choice"] == {"type": "function", "function": {"name": WEB_LOOKUP_TOOL_NAME}}
+    assert seen_bodies[1][0].endswith("/v1/responses")
+    assert seen_bodies[2][1]["tool_choice"] == "auto"
+    assert out["usage"]["web_searches"] == 1
+    assert "57.1 57.7" in out["text"]
