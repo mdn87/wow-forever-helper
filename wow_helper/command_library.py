@@ -110,6 +110,17 @@ COMMANDS = (
     _setting("autoLootDefault", "1", "Automatic looting", "Convenience",
              "Collect loot automatically when the loot window opens.", status="Reference",
              caution="This does not automatically open corpses or sell items.", source=_wiki("autoLootDefault")),
+    _setting("nameplateShowSelf", "1", "Personal Resource Display (health bar under character)", "Convenience",
+             "Show your personal health and resource bar below your character model near the center of the screen "
+             "(also toggled in Esc → Options → Combat → Personal Resource Display).",
+             status="Reference",
+             caution="By default it appears in combat or with a target; pair with NameplatePersonalShowAlways 1 to keep it visible out of combat.",
+             source=_wiki("nameplateShowSelf")),
+    _setting("NameplatePersonalShowAlways", "1", "Always show Personal Resource Display out of combat", "Convenience",
+             "Keep the Personal Resource Display health/resource bar below your character visible even when out of combat.",
+             status="Reference",
+             caution="Requires Personal Resource Display (nameplateShowSelf 1) to be enabled.",
+             source=_wiki("NameplatePersonalShowAlways")),
     Command("junk-confirmation", "Skip sell-junk confirmation", "Addons", "/aajs on",
             "Requires Junk & Repair Manager. Accept the confirmation after you click Sell Junk.",
             "Addon required", "Install the Forever version first. /aajs off restores the confirmation. "

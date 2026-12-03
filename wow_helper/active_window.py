@@ -20,11 +20,15 @@ from .active_state import (
     BEGINNER_SCOUT_SOFT_CAP,
     COACH_MILESTONES,
     PRESETS,
+    SCOUTS_DEFAULT_SIZE,
+    SCOUTS_MINIMUM,
     SIMPLE_MODE_REFUSAL,
     SIMPLE_THINKING_LABELS,
     SIMPLE_THINKING_LEVELS,
     WAYPOINT_MODE_LABELS,
     _zone_matches,
+    difficulty_color,
+    discovery_difficulty,
     discovery_proximity,
     format_waypoint_command,
     session_review,
@@ -53,6 +57,7 @@ from .theme import (
     apply_theme,
     attach_tooltip,
     display_scale,
+    is_modern,
     menu as themed_menu,
     palette,
     pixel_icon,
@@ -597,6 +602,279 @@ class ActiveCompanionView:
             self._appearance_dialog.close()
 
 
+class ScoutsWindow:
+    """Optional detached top-level companion window for Scouts so Chat and Scouts never feel cramped."""
+
+    def __init__(self, owner):
+        from tkinter import ttk
+
+        self.owner = owner
+        self.manager = owner.manager
+        self.engine = owner.engine
+        self.tk = owner.tk
+        self.kind = "active_scouts"
+        self.closed = False
+        self.visible = False
+        self.caption = "WoW Companion · Scouts"
+
+        self.bounds = self._initial_bounds()
+        self.root = self.tk.Toplevel(self.manager.root)
+        self.root._companion_manager = self.manager
+        self.root.withdraw()
+        colors = palette(self.root)
+        self.root.configure(bg=colors.BACKGROUND)
+        self.root.minsize(*SCOUTS_MINIMUM)
+        set_tooltips_enabled(self.root, self.engine.show_tooltips)
+        self.root.attributes("-topmost", owner.topmost.get())
+        self.root.protocol("WM_DELETE_WINDOW", self.hide)
+        self.root.bind("<Configure>", self._configure, add="+")
+        self._place()
+
+        self.chrome = WindowFrame(
+            self.root, title=self.caption, close=self.hide, minimum=SCOUTS_MINIMUM,
+        )
+        self.root.title(self.caption)
+        surface = self.chrome.content
+
+        self.body = self.tk.Frame(surface, bg=colors.PANEL)
+        self.body.pack(fill="both", expand=True)
+
+        # Header bar: Scouts summary | Dock | Clear | Copy pins | Collapse all
+        self.header = self.tk.Frame(self.body, bg=colors.BACKGROUND, padx=8, pady=5)
+        self.header.pack(fill="x")
+        self.header_var = self.tk.StringVar(master=self.root, value="Scouts (0)")
+        self.header_label = self.tk.Label(
+            self.header, textvariable=self.header_var, bg=colors.BACKGROUND, fg=colors.ACCENT,
+            font=ui_font(10, "bold"), anchor="w",
+        )
+        self.header_label.pack(side="left", fill="x", expand=True)
+
+        self.dock_btn = ttk.Button(
+            self.header, text="", image=pixel_icon(self.root, "dock"), style="Window.TButton",
+            command=lambda: self.owner.set_scouts_detached(False),
+        )
+        self.dock_btn._companion_icon_name = "dock"
+        self.dock_btn.pack(side="right", padx=(3, 0))
+        attach_tooltip(self.dock_btn, "Dock Scouts back into the main chat window")
+
+        self.scout_now_btn = ttk.Button(
+            self.header, text="Scout", style="Agent.TButton",
+            command=self.owner.scout_nearby_now,
+        )
+        self.scout_now_btn.pack(side="right", padx=(3, 0))
+        attach_tooltip(self.scout_now_btn, "Run nearby zone scouts right now")
+
+        self.clear_unpinned_btn = ttk.Button(
+            self.header, text="", image=pixel_icon(self.root, "trash"), style="Window.TButton",
+            command=self.owner.clear_unpinned_discoveries,
+        )
+        self.clear_unpinned_btn._companion_icon_name = "trash"
+        attach_tooltip(self.clear_unpinned_btn, "Clear unpinned scouts (keeps ★ starred)")
+
+        self.copy_pinned_pins_btn = ttk.Button(
+            self.header, text="", image=pixel_icon(self.root, "pin"), style="Window.TButton",
+            command=self.owner.copy_pinned_waypoints,
+        )
+        self.copy_pinned_pins_btn._companion_icon_name = "pin"
+        attach_tooltip(self.copy_pinned_pins_btn, lambda: f"Copy starred {self.owner._waypoint_slash()} map pins")
+
+        self.collapse_all_btn = ttk.Button(
+            self.header, text="", image=pixel_icon(self.root, "collapse"), style="Window.TButton",
+            command=self.owner.collapse_all_discoveries,
+        )
+        self.collapse_all_btn._companion_icon_name = "collapse"
+        attach_tooltip(self.collapse_all_btn, "Collapse all expanded scout cards")
+
+        # Bottom WoW difficulty color legend + level filter toggle
+        self.footer_bar = self.tk.Frame(
+            self.body, bg=colors.BACKGROUND, padx=8, pady=4,
+            highlightthickness=1, highlightbackground=colors.EDGE,
+        )
+        self.footer_bar.pack(side="bottom", fill="x")
+        self._legend_frame = self.tk.Frame(self.footer_bar, bg=colors.BACKGROUND)
+        self._legend_frame.pack(side="left", fill="x", expand=True)
+        self._legend_labels = []
+        self._build_legend()
+        self.filter_btn = ttk.Button(
+            self.footer_bar, text="Hide red", style="Agent.TButton",
+            command=lambda: self.owner.set_scouts_hide_red(not self.engine.scouts_hide_red),
+        )
+        self.filter_btn.pack(side="right", padx=(4, 0))
+        attach_tooltip(self.filter_btn, "Toggle hiding out-of-range (red) scouts (+5 levels above you)")
+
+        # Full-height scrollable card area (no 260px cap!)
+        self.scroll_host = self.tk.Frame(self.body, bg=colors.PANEL, padx=6, pady=4)
+        self.scroll_host.pack(fill="both", expand=True)
+        self.scrollbar = ttk.Scrollbar(self.scroll_host, orient="vertical")
+        self.canvas = self.tk.Canvas(
+            self.scroll_host, bg=colors.PANEL, bd=0, highlightthickness=0,
+            yscrollcommand=self.scrollbar.set,
+        )
+        self.scrollbar.configure(command=self.canvas.yview)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.inner = self.tk.Frame(self.canvas, bg=colors.PANEL)
+        self.window_id = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.canvas.bind("<Configure>", self._on_canvas_configure, add="+")
+        self.inner.bind("<Configure>", lambda _e: self.sync_scrollregion(), add="+")
+        self.canvas.bind("<MouseWheel>", self._on_mousewheel, add="+")
+        self.inner.bind("<MouseWheel>", self._on_mousewheel, add="+")
+
+        self.body._companion_theme_refresh = self.refresh_theme
+        self.chrome.apply_native()
+        self.opacity = WindowOpacity(self.root, lambda: self.manager.display_settings)
+
+    @property
+    def minimum(self):
+        return SCOUTS_MINIMUM
+
+    def _initial_bounds(self):
+        scale = display_scale(self.manager.root)
+        saved = self.engine.config.get("scouts_bounds")
+        if isinstance(saved, dict):
+            return window_bounds(scale_bounds(saved, scale), self.manager.areas, SCOUTS_MINIMUM)
+        wb = self.owner.capture_bounds()
+        w = max(SCOUTS_MINIMUM[0], int(round(SCOUTS_DEFAULT_SIZE[0] * scale)))
+        h = max(SCOUTS_MINIMUM[1], min(wb["height"], int(round(SCOUTS_DEFAULT_SIZE[1] * scale))))
+        gap = max(8, int(round(10 * scale)))
+        cx = wb["x"] + wb["width"] // 2
+        cy = wb["y"] + wb["height"] // 2
+        area = next(
+            (a for a in self.manager.areas if a[0] <= cx < a[2] and a[1] <= cy < a[3]),
+            self.manager.areas[0],
+        )
+        right_x = wb["x"] + wb["width"] + gap
+        if right_x + w <= area[2]:
+            x = right_x
+        else:
+            x = wb["x"] - w - gap
+        return window_bounds({"x": x, "y": wb["y"], "width": w, "height": h}, self.manager.areas, SCOUTS_MINIMUM)
+
+    def _build_legend(self):
+        for lbl in self._legend_labels:
+            lbl.destroy()
+        self._legend_labels = []
+        colors = palette(self.root)
+        modern = is_modern(self.root)
+        self._legend_frame.configure(bg=colors.BACKGROUND)
+        for tier, label in (("green", "Easy"), ("yellow", "On-lvl"), ("orange", "Tough"), ("red", "Hard")):
+            fg = difficulty_color(tier, modern=modern) or colors.MUTED
+            lbl = self.tk.Label(
+                self._legend_frame, text=f"● {label}", bg=colors.BACKGROUND, fg=fg,
+                font=ui_font(8), padx=3,
+            )
+            lbl.pack(side="left")
+            self._legend_labels.append(lbl)
+
+    def _on_canvas_configure(self, event):
+        if self.closed:
+            return
+        width = max(1, event.width)
+        self.canvas.itemconfigure(self.window_id, width=width)
+        self.owner._reflow_discovery_cards(width)
+        self.sync_scrollregion()
+
+    def _on_mousewheel(self, event):
+        if self.closed or not self.owner._discovery_widgets:
+            return
+        if self.inner.winfo_reqheight() <= max(1, self.canvas.winfo_height()):
+            return
+        delta = -1 if event.delta > 0 else 1
+        self.canvas.yview_scroll(delta, "units")
+        return "break"
+
+    def sync_scrollregion(self):
+        if self.closed or not self.canvas.winfo_exists():
+            return
+        content_h = max(1, self.inner.winfo_reqheight())
+        view_h = max(1, self.canvas.winfo_height())
+        scroll_w = max(1, self.canvas.winfo_width(), self.inner.winfo_reqwidth())
+        self.canvas.configure(scrollregion=(0, 0, scroll_w, content_h))
+        if content_h > view_h:
+            if not self.scrollbar.winfo_manager():
+                self.scrollbar.pack(side="right", fill="y", before=self.canvas)
+        elif self.scrollbar.winfo_manager():
+            self.scrollbar.pack_forget()
+
+    def _place(self):
+        b = self.bounds
+        geom = f"{b['width']}x{b['height']}+{b['x']}+{b['y']}"
+        if hasattr(self, "chrome"):
+            self.chrome.place(geom)
+        else:
+            self.root.geometry(geom)
+
+    def _configure(self, event):
+        if event.widget is not self.root or self.closed:
+            return
+        if self.root.state() == "normal" and self.root.winfo_width() > 1:
+            self.capture_bounds()
+            self.manager.schedule_save()
+
+    def capture_bounds(self):
+        if not self.closed and self.root.winfo_exists() and self.root.state() == "normal" and self.root.winfo_width() > 1:
+            self.bounds = {
+                "width": self.root.winfo_width(), "height": self.root.winfo_height(),
+                "x": self.root.winfo_x(), "y": self.root.winfo_y(),
+            }
+        return dict(self.bounds)
+
+    def set_topmost(self, val):
+        if not self.closed and self.root.winfo_exists():
+            self.root.attributes("-topmost", bool(val))
+
+    def show(self):
+        if self.closed:
+            return
+        self.manager.areas = display_workareas(self.manager.root)
+        self.bounds = window_bounds(self.capture_bounds(), self.manager.areas, SCOUTS_MINIMUM)
+        self.root.deiconify()
+        self._place()
+        self.root.lift()
+        self.opacity.apply()
+        self.visible = True
+        self.owner._sync_scouts_toolbar()
+        self.owner._render_discoveries(preserve_scroll=True)
+
+    def hide(self):
+        if self.closed:
+            return
+        self.capture_bounds()
+        self.root.withdraw()
+        self.visible = False
+        self.owner._sync_scouts_toolbar()
+        self.manager.schedule_save()
+
+    def refresh_theme(self):
+        if self.closed or not self.root.winfo_exists():
+            return
+        colors = palette(self.root)
+        fonts = self.owner._card_fonts()
+        self.root.configure(bg=colors.BACKGROUND)
+        self.body.configure(bg=colors.PANEL)
+        self.header.configure(bg=colors.BACKGROUND)
+        self.header_label.configure(bg=colors.BACKGROUND, fg=colors.ACCENT, font=fonts["header"])
+        self.footer_bar.configure(bg=colors.BACKGROUND, highlightbackground=colors.EDGE)
+        self.scroll_host.configure(bg=colors.PANEL)
+        self.canvas.configure(bg=colors.PANEL)
+        self.inner.configure(bg=colors.PANEL)
+        for btn in (self.dock_btn, self.clear_unpinned_btn, self.copy_pinned_pins_btn, self.collapse_all_btn):
+            if hasattr(btn, "_companion_icon_name"):
+                btn.configure(image=pixel_icon(self.root, btn._companion_icon_name))
+        self._build_legend()
+        if self.owner.engine.scouts_detached:
+            self.owner._render_discoveries(preserve_scroll=True)
+
+    def close(self):
+        if self.closed:
+            return
+        self.capture_bounds()
+        self.closed = True
+        self.visible = False
+        self.opacity.close()
+        if self.root.winfo_exists():
+            self.root.destroy()
+
+
 class ActiveCompanionWindow:
     """Single compact always-on-top chat window wired directly to the ActiveCompanionEngine."""
 
@@ -628,11 +906,21 @@ class ActiveCompanionWindow:
         self._discovery_widget_map = {}
         self._discovery_order = []
         self._discovery_proximity = {}
+        self._discovery_difficulty = {}
+        self._hidden_red_count = 0
+        self._red_total_count = 0
         self._last_proximity_key = None
         self._discovery_body_labels = []
         self._discovery_expanded_title_labels = []
+        self._discovery_title_labels = []
         self._expanded_discoveries = set()
         self._scouts_collapsed = False
+        self._scouts_force_visible = False
+        self._last_active_subagents = 0
+        self._scouts_window = None
+        self._scouts_was_visible = False
+        self._scouts_red_footer = None
+        self._scouts_busy_row = None
         self._clarify_widget = None
         self._clarify_question = None
         self._reply_messages = []
@@ -640,6 +928,10 @@ class ActiveCompanionWindow:
         self._reply_fold_map = {}
         self._reply_fold_counter = 0
         self._latest_reply_fold_id = None
+        self._turn_cards = []
+        self._turn_card_map = {}
+        self._turn_card_counter = 0
+        self._active_turn_card = None
         self._cmd_buttons = []
         self._ribbon_expanded = False
         self._held_enter = False
@@ -670,6 +962,8 @@ class ActiveCompanionWindow:
         self.edition_var = tk.StringVar(master=self.root, value=wtf.edition_label(engine.narrative.data["edition"]))
         self.waypoint_mode_var = tk.StringVar(master=self.root, value=engine.config.get("waypoint_mode", "wpin"))
         self.combat_log_var = tk.BooleanVar(master=self.root, value=engine.config.get("combat_log_enabled", False))
+        self.scouts_detached_var = tk.BooleanVar(master=self.root, value=engine.scouts_detached)
+        self.scouts_hide_red_var = tk.BooleanVar(master=self.root, value=engine.scouts_hide_red)
         set_tooltips_enabled(self.root, engine.show_tooltips)
         self.root.attributes("-topmost", self.topmost.get())
         self.root.protocol("WM_DELETE_WINDOW", lambda: manager.close_window(self))
@@ -731,6 +1025,12 @@ class ActiveCompanionWindow:
         )
         self.simple_new_chat_button.pack(side="left", padx=(6, 0))
         attach_tooltip(self.simple_new_chat_button, "Start a brand new clean chat session")
+        self.simple_commands_button = ttk.Button(
+            self.simple_bar, text="Commands", style="Agent.TButton",
+            command=lambda: self.manager.show_command_library(self),
+        )
+        self.simple_commands_button.pack(side="left", padx=(4, 0))
+        attach_tooltip(self.simple_commands_button, "Open WoW /console & slash command library")
 
         self.mask_button = ttk.Button(bar, text="Mask", style="Agent.TButton", command=self.show_privacy_masks)
         attach_tooltip(self.mask_button, "Draw dark privacy masks over chat or whispers before saving frames")
@@ -746,6 +1046,42 @@ class ActiveCompanionWindow:
                 else "Start watching WoW periodically to surface nearby finds"
             ),
         )
+
+        # Quick-Action Bar: bring everyday tools out of menus onto the main interface
+        self.action_bar = tk.Frame(surface, bg=colors.BACKGROUND, padx=8, pady=2)
+        self.action_bar.pack(fill="x")
+        self.scouts_toggle_button = ttk.Button(
+            self.action_bar, text="Scouts", style="Agent.TButton", command=self.toggle_scouts_panel,
+        )
+        self.scouts_toggle_button.pack(side="left", padx=(0, 4))
+        attach_tooltip(
+            self.scouts_toggle_button,
+            lambda: (
+                "Show or hide the separate Scouts window"
+                if self.engine.scouts_detached
+                else "Show or hide Scouts (use the Pop out button inside Scouts for a separate window)"
+            ),
+        )
+        self.scout_now_button = ttk.Button(
+            self.action_bar, text="Scout", style="Agent.TButton", command=self.scout_nearby_now,
+        )
+        attach_tooltip(self.scout_now_button, "Run nearby zone scouts right now")
+        self.commands_button = ttk.Button(
+            self.action_bar, text="Commands", style="Agent.TButton",
+            command=lambda: self.manager.show_command_library(self),
+        )
+        self.commands_button.pack(side="left", padx=(0, 4))
+        attach_tooltip(self.commands_button, "Open the WoW /console & slash command library")
+        self.sync_button = ttk.Button(
+            self.action_bar, text="Sync", style="Agent.TButton", command=self.refresh_snapshot_now,
+        )
+        self.sync_button.pack(side="left", padx=(0, 4))
+        attach_tooltip(self.sync_button, "Refresh your local WoW SavedVariables snapshot now")
+        self.gear_button = ttk.Button(
+            self.action_bar, text="Gear", style="Agent.TButton", command=lambda: self.view.show_live_gear(),
+        )
+        self.gear_button.pack(side="left", padx=(0, 4))
+        attach_tooltip(self.gear_button, "Live gear compare (Ctrl+Alt+F9)")
 
         # Dynamic mode-aware Settings menu (child submenus created once and reused across rebuilds)
         self.options_menu = themed_menu(self.options_button)
@@ -857,6 +1193,13 @@ class ActiveCompanionWindow:
         self._cards_header_label.bind("<Button-1>", lambda _e: self.toggle_scouts_drawer())
         self._cards_header.bind("<Button-1>", lambda _e: self.toggle_scouts_drawer())
         attach_tooltip(self._cards_header_label, "Click to collapse or expand Scouts (closest finds highlight first)")
+        self._popout_scouts_btn = ttk.Button(
+            self._cards_header, text="", image=pixel_icon(self.root, "popout"), style="Window.TButton",
+            command=lambda: self.set_scouts_detached(True),
+        )
+        self._popout_scouts_btn._companion_icon_name = "popout"
+        self._popout_scouts_btn.pack(side="right", padx=(3, 0))
+        attach_tooltip(self._popout_scouts_btn, "Open Scouts in a separate window")
         self._clear_unpinned_btn = ttk.Button(
             self._cards_header, text="", image=pixel_icon(self.root, "trash"), style="Window.TButton",
             command=self.clear_unpinned_discoveries,
@@ -945,6 +1288,8 @@ class ActiveCompanionWindow:
         attach_tooltip(self.save_note_btn, "Save the latest reply to your local session journal")
         self.more_reply_btn = ttk.Button(self.reply_bar, text="More", style="Agent.TButton", command=self.toggle_last_reply_detail)
         attach_tooltip(self.more_reply_btn, "Show or hide extra detail from the latest reply without another AI call (Alt+M)")
+        self.collapse_turns_btn = ttk.Button(self.reply_bar, text="Collapse older", style="Agent.TButton", command=self.toggle_older_turns)
+        attach_tooltip(self.collapse_turns_btn, "Collapse older chat turns down to 1-line headers (click any question to expand)")
 
         # Transcript Text widget (height=1, width=1 so it yields smoothly to bottom controls at min height)
         tframe = self._transcript_frame = tk.Frame(self.chat_host, bg=colors.PANEL)
@@ -976,6 +1321,8 @@ class ActiveCompanionWindow:
         self.chrome.apply_native()
         self.opacity = WindowOpacity(self.root, lambda: manager.display_settings)
         self.refresh_menu()
+        if self.engine.scouts_detached and not self.engine.simple_mode:
+            self._ensure_scouts_window(show=True)
 
         if run_kickoff and not self.engine.simple_mode and not self.engine.meta.get("transcript"):
             self.engine.run_kickoff()
@@ -1020,6 +1367,8 @@ class ActiveCompanionWindow:
              "command": lambda: self.manager.show_setup_health(self), "advanced_only": False},
             {"kind": "command", "label": "AI access & API key…",
              "command": self.show_api_access, "advanced_only": False, "simple_visible": True},
+            {"kind": "command", "label": "Command library…",
+             "command": lambda: self.manager.show_command_library(self), "advanced_only": False, "simple_visible": True},
             {"kind": "cascade", "label": "Game edition", "menu": self.edition_menu,
              "advanced_only": False, "simple_visible": True},
             {"kind": "command", "label": "New chat",
@@ -1042,6 +1391,10 @@ class ActiveCompanionWindow:
             # Section 3: Scouting & Sessions
             {"kind": "command", "label": "Start / Pause 30s observer",
              "command": self.toggle_observing, "advanced_only": False},
+            {"kind": "checkbutton", "label": "Separate Scouts window",
+             "variable": self.scouts_detached_var, "command": self.toggle_scouts_detached, "advanced_only": False},
+            {"kind": "checkbutton", "label": "Hide out-of-range (red) scouts",
+             "variable": self.scouts_hide_red_var, "command": self.toggle_scouts_hide_red, "advanced_only": False},
             {"kind": "cascade", "label": "Research mode", "menu": self.preset_menu, "advanced_only": True,
              "voice_aliases": tuple(info["label"] for info in PRESETS.values()) + ("research mode", "research presets")},
             {"kind": "command", "label": "Scout nearby now",
@@ -1161,11 +1514,14 @@ class ActiveCompanionWindow:
         if simple:
             for widget in (
                 self.observer_status_label, self.observe_button,
-                self.mask_button, self.snap_button,
+                self.action_bar, self.mask_button, self.scout_now_button,
+                self.scouts_toggle_button, self.snap_button,
                 self.ribbon_frame, self._coach_frame, self.cards_frame,
             ):
                 if widget.winfo_manager():
                     widget.pack_forget()
+            if self._scouts_window is not None and not self._scouts_window.closed and self._scouts_window.visible:
+                self._scouts_window.hide()
             if not self.simple_bar.winfo_manager():
                 self.simple_bar.pack(side="left", fill="x", expand=True, before=self.options_button)
             self._sync_thinking_buttons()
@@ -1179,18 +1535,29 @@ class ActiveCompanionWindow:
                 self.observer_status_label.pack(side="left", fill="x", expand=True, before=self.options_button)
             if not self.observe_button.winfo_manager():
                 self.observe_button.pack(side="right", padx=(4, 0))
+            if not self.action_bar.winfo_manager():
+                self.action_bar.pack(fill="x", before=self.body)
+            if not self.scouts_toggle_button.winfo_manager():
+                self.scouts_toggle_button.pack(side="left", padx=(0, 4), before=self.commands_button)
             if not self.ribbon_frame.winfo_manager():
                 self.ribbon_frame.pack(fill="x", padx=6, pady=(4, 2), before=self.chat_host)
             if adv:
+                if not self.scout_now_button.winfo_manager():
+                    self.scout_now_button.pack(side="left", padx=(0, 4), before=self.commands_button)
                 if not self.mask_button.winfo_manager():
                     self.mask_button.pack(side="right", padx=(4, 0), before=self.observe_button)
                 if not self.snap_button.winfo_manager():
                     self.snap_button.pack(side="top", fill="x", pady=(3, 0))
             else:
+                if self.scout_now_button.winfo_manager():
+                    self.scout_now_button.pack_forget()
                 if self.mask_button.winfo_manager():
                     self.mask_button.pack_forget()
                 if self.snap_button.winfo_manager():
                     self.snap_button.pack_forget()
+            self._sync_scouts_toolbar()
+            if self.engine.scouts_detached and hasattr(self, "opacity"):
+                self._ensure_scouts_window(show=True)
             self.caption = f"WoW Companion · {self.engine.meta['name']}"
             self.root.title(self.caption)
             self.chrome.caption.set(self.caption)
@@ -1243,6 +1610,8 @@ class ActiveCompanionWindow:
         enabled = self.engine.set_show_tooltips(enabled)
         self.show_tooltips_var.set(enabled)
         set_tooltips_enabled(self.root, enabled)
+        if self._scouts_window is not None and not self._scouts_window.closed:
+            set_tooltips_enabled(self._scouts_window.root, enabled)
         self._render_coach()
         return enabled
 
@@ -1409,19 +1778,37 @@ class ActiveCompanionWindow:
         style_text(self.transcript, self.view.appearance)
         style_text(self.editor, self.view.appearance, composer=True)
         colors = palette(self.root)
+        modern = is_modern(self.root)
         fonts = self._card_fonts()
         family, size = fonts["family"], fonts["size"]
+        card_body_bg = "#151c29" if modern else "#18130e"
         # Regular weight reads better than italic at small sizes; the gold already marks these lines.
         self.transcript.tag_configure("kickoff", foreground=colors.ACCENT, font=(family, max(8, size - 1)))
         self.transcript.tag_configure("system", foreground=colors.MUTED, font=(family, max(8, size - 2)))
         self.transcript.tag_configure("companion_note", foreground=colors.ACCENT, font=(family, max(8, size - 1)))
+        self.transcript.tag_configure("turn_gap", font=(family, 4), spacing1=5, spacing3=2)
+        self.transcript.tag_configure(
+            "turn_hdr", background=colors.TITLE, lmargin1=6, lmargin2=20, rmargin=6, spacing1=5, spacing3=5,
+        )
+        self.transcript.tag_configure("turn_hdr_chevron", foreground=colors.ACCENT, font=(family, size, "bold"))
+        self.transcript.tag_configure(
+            "turn_body", background=card_body_bg, lmargin1=10, lmargin2=10, rmargin=8, spacing1=2, spacing3=4,
+        )
+        self.transcript.tag_configure(
+            "turn_note", background=colors.EDITOR, lmargin1=8, lmargin2=8, rmargin=8, spacing1=4, spacing3=4,
+        )
+        for bg_tag in ("turn_body", "turn_hdr", "turn_note"):
+            self.transcript.tag_lower(bg_tag)
         self._cards_header_label.configure(font=fonts["header"])
+        if self._scouts_window is not None and not self._scouts_window.closed:
+            self._scouts_window.header_label.configure(font=fonts["header"])
 
     def _refresh_theme(self):
         if self.closed or not self.root.winfo_exists():
             return
         colors = palette(self.root)
         self.simple_bar.configure(bg=colors.BACKGROUND)
+        self.action_bar.configure(bg=colors.BACKGROUND)
         self.ribbon_frame.configure(highlightbackground=colors.EDGE)
         self._coach_frame.configure(bg=colors.TITLE, highlightbackground=colors.ACCENT)
         self._coach_title_label.configure(bg=colors.TITLE, fg=colors.ACCENT)
@@ -1430,7 +1817,7 @@ class ActiveCompanionWindow:
         self._scouts_section.configure(bg=colors.PANEL, highlightbackground=colors.EDGE)
         self._cards_header.configure(bg=colors.PANEL)
         self._cards_header_label.configure(bg=colors.PANEL, fg=colors.ACCENT)
-        for btn in (self._clear_unpinned_btn, self._copy_pinned_pins_btn, self._collapse_all_btn):
+        for btn in (self._popout_scouts_btn, self._clear_unpinned_btn, self._copy_pinned_pins_btn, self._collapse_all_btn):
             if hasattr(btn, "_companion_icon_name"):
                 btn.configure(image=pixel_icon(self.root, btn._companion_icon_name))
         self._cards_scroll_host.configure(bg=colors.PANEL)
@@ -1440,6 +1827,8 @@ class ActiveCompanionWindow:
         self.transcript.configure(highlightbackground=colors.EDGE)
         self.editor.configure(highlightbackground=colors.EDGE)
         self._apply_appearance()
+        if self._scouts_window is not None and not self._scouts_window.closed:
+            self._scouts_window.refresh_theme()
         self._render_discoveries()
         self._render_coach()
         if self._clarify_question:
@@ -1571,6 +1960,8 @@ class ActiveCompanionWindow:
         self.root.update_idletasks()
         val = self.topmost.get()
         self.root.attributes("-topmost", val)
+        if self._scouts_window is not None and not self._scouts_window.closed:
+            self._scouts_window.set_topmost(val)
         self.engine.config["topmost"] = val
         self.engine._save_config()
 
@@ -1651,6 +2042,78 @@ class ActiveCompanionWindow:
         except Exception:
             pass
 
+    def _clear_turn_cards(self):
+        """Release all turn-card marks and elision tags cleanly without touching saved transcripts."""
+        if not self.closed and self.transcript.winfo_exists():
+            for rec in self._turn_cards:
+                for tag in (rec["toggle_tag"], rec["body_tag"]):
+                    try:
+                        self.transcript.tag_delete(tag)
+                    except Exception:
+                        pass
+            try:
+                stale = [m for m in self.transcript.mark_names() if m.startswith("turn-chev-")]
+                if stale:
+                    self.transcript.mark_unset(*stale)
+            except Exception:
+                pass
+        self._turn_cards.clear()
+        self._turn_card_map.clear()
+        self._active_turn_card = None
+
+    def _bind_turn_header(self, tag, turn_id):
+        default_cursor = getattr(self.transcript, "_default_cursor", "xterm")
+        self.transcript.tag_bind(tag, "<Button-1>", lambda _e, tid=turn_id: (self.toggle_turn_card(tid), "break")[1])
+        self.transcript.tag_bind(tag, "<Enter>", lambda _e: self.transcript.configure(cursor="hand2"))
+        self.transcript.tag_bind(tag, "<Leave>", lambda _e: self.transcript.configure(cursor=default_cursor))
+
+    def _sync_collapse_turns_button(self):
+        cards_with_body = [c for c in self._turn_cards if c["has_body"]]
+        if len(cards_with_body) < 2:
+            if self.collapse_turns_btn.winfo_manager():
+                self.collapse_turns_btn.pack_forget()
+            return
+        older = cards_with_body[:-1]
+        any_older_open = any(not c["collapsed"] for c in older)
+        self.collapse_turns_btn.configure(text="Collapse older" if any_older_open else "Expand all")
+        if not self.collapse_turns_btn.winfo_manager():
+            self.collapse_turns_btn.pack(side="right", padx=(4, 0))
+        if not self.reply_bar.winfo_manager():
+            self.reply_bar.pack(side="bottom", before=self._transcript_frame, fill="x", pady=(2, 0))
+
+    def toggle_turn_card(self, turn_id, *, force_expanded=None):
+        """Collapse or expand a Q&A turn card in-place via Tk elision (zero AI calls, no focus/scroll jump)."""
+        rec = self._turn_card_map.get(turn_id)
+        if rec is None or not rec["has_body"] or self.closed or not self.transcript.winfo_exists():
+            return None
+        new_collapsed = (not force_expanded) if force_expanded is not None else (not rec["collapsed"])
+        if new_collapsed == rec["collapsed"]:
+            return new_collapsed
+        y_top = self.transcript.yview()[0]
+        rec["collapsed"] = new_collapsed
+        self.transcript.tag_configure(rec["body_tag"], elide=new_collapsed)
+        cmark = rec["chevron_mark"]
+        if cmark in set(self.transcript.mark_names()):
+            pos = self.transcript.index(cmark)
+            self.transcript.configure(state="normal")
+            self.transcript.delete(pos, f"{pos}+1c")
+            self.transcript.insert(pos, "▸" if new_collapsed else "▾", ("turn_hdr", "turn_hdr_chevron", rec["toggle_tag"]))
+            self.transcript.configure(state="disabled")
+        self.transcript.yview_moveto(y_top)
+        self._sync_collapse_turns_button()
+        return new_collapsed
+
+    def toggle_older_turns(self):
+        cards_with_body = [c for c in self._turn_cards if c["has_body"]]
+        if len(cards_with_body) < 2:
+            return
+        older = cards_with_body[:-1]
+        any_older_open = any(not c["collapsed"] for c in older)
+        for rec in older:
+            self.toggle_turn_card(rec["id"], force_expanded=(not any_older_open))
+        if not any_older_open and cards_with_body[-1]["collapsed"]:
+            self.toggle_turn_card(cards_with_body[-1]["id"], force_expanded=True)
+
     def _clear_reply_folds(self):
         """Release all fold marks, tag bindings, detail links, and state without touching saved transcripts."""
         if not self.closed and self.transcript.winfo_exists():
@@ -1683,7 +2146,7 @@ class ActiveCompanionWindow:
         self.transcript.tag_bind(tag, "<Enter>", lambda _e: self.transcript.configure(cursor="hand2"))
         self.transcript.tag_bind(tag, "<Leave>", lambda _e: self.transcript.configure(cursor=default_cursor))
 
-    def _attach_reply_fold(self, fold, *, reply_index, turn_start):
+    def _attach_reply_fold(self, fold, *, reply_index, turn_start, turn_body_tag=None):
         self._reply_fold_counter += 1
         fold_id = f"fold-{self._reply_fold_counter}"
         turn_mark = f"reply-fold-turn-{fold_id}"
@@ -1692,12 +2155,13 @@ class ActiveCompanionWindow:
         toggle_tag = f"reply-fold-toggle-{fold_id}"
         label = fold_toggle_label(fold, expanded=False)
 
+        extra_card = ("turn_body", turn_body_tag) if turn_body_tag else ("turn_body",)
         self.transcript.mark_set(turn_mark, turn_start)
         self.transcript.mark_gravity(turn_mark, "left")
         self.transcript.mark_set(start_mark, "end-1c")
         self.transcript.mark_gravity(start_mark, "left")
-        self.transcript.insert("end", "\n", ("body", "assistant"))
-        self.transcript.insert("end", label, ("body", "assistant", "md_more", toggle_tag))
+        self.transcript.insert("end", "\n", ("body", "assistant", *extra_card))
+        self.transcript.insert("end", label, ("body", "assistant", "md_more", toggle_tag, *extra_card))
         self.transcript.mark_set(end_mark, "end-1c")
         self.transcript.mark_gravity(end_mark, "left")
         self._bind_fold_toggle(toggle_tag, fold_id)
@@ -1711,6 +2175,7 @@ class ActiveCompanionWindow:
             "start_mark": start_mark,
             "end_mark": end_mark,
             "toggle_tag": toggle_tag,
+            "turn_body_tag": turn_body_tag,
             "detail_link_tags": [],
         }
         self._reply_folds.append(rec)
@@ -1777,8 +2242,9 @@ class ActiveCompanionWindow:
         self.transcript.configure(state="normal")
         self.transcript.delete(start_mark, end_mark)
         self.transcript.mark_gravity(end_mark, "right")
+        extra_card = ("turn_body", rec["turn_body_tag"]) if rec.get("turn_body_tag") else ("turn_body",)
         if new_expanded:
-            self.transcript.insert(end_mark, "\n", ("body", "assistant"))
+            self.transcript.insert(end_mark, "\n", ("body", "assistant", *extra_card))
             rec["detail_link_tags"] = insert_markdown(
                 self.transcript,
                 rec["fold"].detail,
@@ -1786,19 +2252,22 @@ class ActiveCompanionWindow:
                 index=end_mark,
                 on_link=self._open_link,
             )
-            self.transcript.insert(end_mark, "\n", ("body", "assistant"))
+            self.transcript.insert(end_mark, "\n", ("body", "assistant", *extra_card))
             self.transcript.insert(
                 end_mark,
                 fold_toggle_label(rec["fold"], expanded=True),
-                ("body", "assistant", "md_more", rec["toggle_tag"]),
+                ("body", "assistant", "md_more", rec["toggle_tag"], *extra_card),
             )
         else:
-            self.transcript.insert(end_mark, "\n", ("body", "assistant"))
+            self.transcript.insert(end_mark, "\n", ("body", "assistant", *extra_card))
             self.transcript.insert(
                 end_mark,
                 fold_toggle_label(rec["fold"], expanded=False),
-                ("body", "assistant", "md_more", rec["toggle_tag"]),
+                ("body", "assistant", "md_more", rec["toggle_tag"], *extra_card),
             )
+        self.transcript.tag_add("turn_body", start_mark, end_mark)
+        if rec.get("turn_body_tag"):
+            self.transcript.tag_add(rec["turn_body_tag"], start_mark, end_mark)
         self.transcript.mark_gravity(end_mark, "left")
         self.transcript.configure(state="disabled")
         rec["expanded"] = new_expanded
@@ -1817,30 +2286,66 @@ class ActiveCompanionWindow:
 
     def _append_chat_line(self, role, text):
         self.transcript.configure(state="normal")
-        if role in ("user", "assistant"):
-            fold = split_reply_fold(text) if role == "assistant" else None
-            if role == "assistant" and fold is not None and fold.has_detail:
-                body_start, _ = append_turn(
-                    self.transcript, fold.lead, role,
-                    on_link=self._open_link,
-                    on_copy=self._copy_text,
+        if role == "user":
+            self._turn_card_counter += 1
+            tid = f"turn-{self._turn_card_counter}"
+            toggle_tag = f"turn-toggle-{tid}"
+            body_tag = f"turn-body-{tid}"
+            chevron_mark = f"turn-chev-{tid}"
+            if self.transcript.index("end-1c") != "1.0":
+                self.transcript.insert("end", "\n\n", ("turn_gap",))
+            self.transcript.mark_set(chevron_mark, "end-1c")
+            self.transcript.mark_gravity(chevron_mark, "left")
+            hdr_start = self.transcript.index("end-1c")
+            self.transcript.insert("end", "▾ ", ("turn_hdr", "turn_hdr_chevron", toggle_tag))
+            insert_markdown(self.transcript, text, "user", index="end", on_link=self._open_link)
+            hdr_end = self.transcript.index("end-1c")
+            self.transcript.tag_add("turn_hdr", hdr_start, hdr_end)
+            self.transcript.tag_add(toggle_tag, hdr_start, hdr_end)
+            self.transcript.tag_configure(body_tag, elide=False)
+            self._bind_turn_header(toggle_tag, tid)
+            rec = {
+                "id": tid,
+                "toggle_tag": toggle_tag,
+                "body_tag": body_tag,
+                "chevron_mark": chevron_mark,
+                "collapsed": False,
+                "has_body": False,
+                "question": text,
+            }
+            self._turn_cards.append(rec)
+            self._turn_card_map[tid] = rec
+            self._active_turn_card = rec
+        elif role == "assistant":
+            parent_turn = self._active_turn_card if (self._active_turn_card and not self._active_turn_card["has_body"]) else None
+            body_tag = parent_turn["body_tag"] if parent_turn else None
+            body_range_start = self.transcript.index("end-1c")
+            if self.transcript.index("end-1c") != "1.0":
+                self.transcript.insert("end", "\n", ("turn_body", body_tag) if body_tag else ("turn_body",))
+            body_start = self.transcript.index("end-1c")
+            fold = split_reply_fold(text)
+            if fold is not None and fold.has_detail:
+                insert_markdown(self.transcript, fold.lead, "assistant", index="end", on_link=self._open_link)
+                rec = self._attach_reply_fold(
+                    fold, reply_index=len(self._reply_messages), turn_start=body_start, turn_body_tag=body_tag,
                 )
-                rec = self._attach_reply_fold(fold, reply_index=len(self._reply_messages), turn_start=body_start)
                 self._latest_reply_fold_id = rec["id"]
             else:
-                append_turn(
-                    self.transcript, text, role,
-                    on_link=self._open_link,
-                    on_copy=self._copy_text if role == "assistant" else None,
-                )
-                if role == "assistant":
-                    self._latest_reply_fold_id = None
-            if role == "assistant":
-                self._reply_messages.append(text)
-                self.view.history_cache[self.view.selection_key] = [
-                    Message(str(i), "assistant", m, 0.0) for i, m in enumerate(self._reply_messages)
-                ]
-                self._refresh_reply_bar(text)
+                insert_markdown(self.transcript, text, "assistant", index="end", on_link=self._open_link)
+                self._latest_reply_fold_id = None
+            body_end = self.transcript.index("end-1c")
+            self.transcript.tag_add("turn_body", body_range_start, body_end)
+            if body_tag:
+                self.transcript.tag_add(body_tag, body_range_start, body_end)
+            if parent_turn is not None:
+                parent_turn["has_body"] = True
+                self._active_turn_card = None
+            self._reply_messages.append(text)
+            self.view.history_cache[self.view.selection_key] = [
+                Message(str(i), "assistant", m, 0.0) for i, m in enumerate(self._reply_messages)
+            ]
+            self._refresh_reply_bar(text)
+            self._sync_collapse_turns_button()
         else:
             labels = {
                 "kickoff": "KICKOFF",
@@ -1849,14 +2354,29 @@ class ActiveCompanionWindow:
                 "system": "SESSION",
             }
             tag = role if role in ("kickoff", "system", "companion_note") else "kickoff"
-            if self.transcript.index("end-1c") != "1.0":
-                self.transcript.insert("end", "\n")
-            self.transcript.insert("end", f"[{labels.get(role, role.upper())}]\n{text}\n", tag)
+            parent_turn = (
+                self._active_turn_card
+                if role == "system" and self._active_turn_card and not self._active_turn_card["has_body"]
+                else None
+            )
+            if parent_turn is not None:
+                btag = parent_turn["body_tag"]
+                start = self.transcript.index("end-1c")
+                self.transcript.insert("end", f"\n{text}", (tag, "turn_note", btag))
+                self.transcript.tag_add(btag, start, "end-1c")
+                parent_turn["has_body"] = True
+                self._active_turn_card = None
+                self._sync_collapse_turns_button()
+            else:
+                if self.transcript.index("end-1c") != "1.0":
+                    self.transcript.insert("end", "\n\n", ("turn_gap",))
+                self.transcript.insert("end", f"[{labels.get(role, role.upper())}]\n{text}", (tag, "turn_note"))
         self.transcript.configure(state="disabled")
         self.transcript.see("end")
 
     def _render_session_history(self):
         self._clear_reply_folds()
+        self._clear_turn_cards()
         self.transcript.configure(state="normal")
         self.transcript.delete("1.0", "end")
         self.transcript._md_links = {}
@@ -1870,8 +2390,11 @@ class ActiveCompanionWindow:
             self._cmd_buttons = []
             if self.more_reply_btn.winfo_manager():
                 self.more_reply_btn.pack_forget()
+            if self.collapse_turns_btn.winfo_manager():
+                self.collapse_turns_btn.pack_forget()
             if self.reply_bar.winfo_manager():
                 self.reply_bar.pack_forget()
+        self._sync_collapse_turns_button()
         self.caption = f"WoW Companion · {self.engine.meta['name']}"
         self.root.title(self.caption)
         self.chrome.caption.set(self.caption)
@@ -1922,15 +2445,28 @@ class ActiveCompanionWindow:
         char = self.engine.narrative.data["character"]
         c = char.get("coords")
         xy = (c.get("x"), c.get("y")) if isinstance(c, dict) and c.get("x") is not None else None
-        return (char.get("zone"), xy)
+        return (char.get("zone"), xy, char.get("level"))
 
     def _ordered_discoveries(self):
         active = self.engine.discoveries.active() if self.engine.discoveries else []
         char = self.engine.narrative.data["character"]
-        cur_zone, cur_coords = char.get("zone"), char.get("coords")
+        cur_zone, cur_coords, cur_level = char.get("zone"), char.get("coords"), char.get("level")
         prox_map = {item["id"]: discovery_proximity(item, cur_zone, cur_coords) for item in active}
+        diff_map = {item["id"]: discovery_difficulty(item, cur_level) for item in active}
         self._discovery_proximity = prox_map
+        self._discovery_difficulty = diff_map
         self._last_proximity_key = self._proximity_key()
+
+        def _tier_bucket(item):
+            tier = (diff_map.get(item["id"]) or {}).get("tier", "unknown")
+            if tier == "red":
+                return 2
+            if tier == "gray":
+                return 1
+            return 0
+
+        def _diff_rank(item):
+            return (diff_map.get(item["id"]) or {}).get("sort_rank", 3)
 
         pinned = [item for item in active if item.get("pinned")]
         unpinned = [item for item in active if not item.get("pinned")]
@@ -1940,48 +2476,219 @@ class ActiveCompanionWindow:
         pinned_far = [item for item in pinned if not (prox_map.get(item["id"]) or {}).get("nearby")]
         pinned_far.sort(key=lambda item: float(item.get("pinned_at") or item.get("created_at") or 0.0), reverse=True)
 
-        # Uncapped simultaneous Smart Focus highlights: closer coordinate distance always wins priority.
+        # Uncapped simultaneous Smart Focus highlights: attainable closest coordinate distance wins priority.
         nearby = [item for item in unpinned if (prox_map.get(item["id"]) or {}).get("nearby")]
-        nearby.sort(key=lambda item: (prox_map[item["id"]]["distance"], -float(item.get("created_at") or 0.0)))
+        nearby.sort(
+            key=lambda item: (_tier_bucket(item), prox_map[item["id"]]["distance"], _diff_rank(item), -float(item.get("created_at") or 0.0))
+        )
 
         far = [item for item in unpinned if not (prox_map.get(item["id"]) or {}).get("nearby")]
         far_same_coords = [item for item in far if prox_map.get(item["id"]) is not None]
-        far_same_coords.sort(key=lambda item: (prox_map[item["id"]]["distance"], -float(item.get("created_at") or 0.0)))
+        far_same_coords.sort(
+            key=lambda item: (_tier_bucket(item), prox_map[item["id"]]["distance"], _diff_rank(item), -float(item.get("created_at") or 0.0))
+        )
         far_same_nocoords = [
             item for item in reversed(far)
             if prox_map.get(item["id"]) is None and _zone_matches(item.get("zone"), cur_zone)
         ]
+        far_same_nocoords.sort(key=lambda item: (_diff_rank(item), -float(item.get("created_at") or 0.0)))
         far_other = [
             item for item in reversed(far)
             if prox_map.get(item["id"]) is None and not _zone_matches(item.get("zone"), cur_zone)
         ]
+        far_other.sort(key=lambda item: (_diff_rank(item), -float(item.get("created_at") or 0.0)))
         return pinned_nearby + pinned_far + nearby + far_same_coords + far_same_nocoords + far_other
 
     def _visible_discoveries(self, ordered=None):
-        """Return (visible_items, hidden_count).
+        """Return (visible_items, hidden_cap_count).
 
-        In Beginner Mode, applies a non-destructive 10-card soft cap while ALWAYS
-        preserving starred (★), Smart Focus (NEARBY), and currently expanded cards.
+        Applies WoW out-of-range (red) level filtering when enabled (always keeping starred ★ and
+        expanded cards), then applies the Beginner 10-card soft cap non-destructively.
         """
         items = self._ordered_discoveries() if ordered is None else ordered
+        red_total = sum(
+            1 for item in items
+            if (self._discovery_difficulty.get(item["id"]) or {}).get("out_of_range")
+        )
+        self._red_total_count = red_total
+        if self.engine.scouts_hide_red:
+            eligible = []
+            hidden_red = 0
+            for item in items:
+                is_red = bool((self._discovery_difficulty.get(item["id"]) or {}).get("out_of_range"))
+                if is_red and not item.get("pinned") and item["id"] not in self._expanded_discoveries:
+                    hidden_red += 1
+                    continue
+                eligible.append(item)
+            self._hidden_red_count = hidden_red
+        else:
+            eligible = items
+            self._hidden_red_count = 0
+
         if self.engine.advanced_mode:
-            return items, 0
+            return eligible, 0
         protected = {
             item["id"]
-            for item in items
+            for item in eligible
             if item.get("pinned")
             or (self._discovery_proximity.get(item["id"]) or {}).get("nearby")
             or item["id"] in self._expanded_discoveries
         }
         chosen = set(protected)
         if len(chosen) < BEGINNER_SCOUT_SOFT_CAP:
-            for item in items:
+            for item in eligible:
                 if item["id"] not in chosen:
                     chosen.add(item["id"])
                     if len(chosen) >= BEGINNER_SCOUT_SOFT_CAP:
                         break
-        visible = [item for item in items if item["id"] in chosen]
-        return visible, max(0, len(items) - len(visible))
+        visible = [item for item in eligible if item["id"] in chosen]
+        return visible, max(0, len(eligible) - len(visible))
+
+    def _ensure_scouts_window(self, *, show=True):
+        if self._scouts_window is None or self._scouts_window.closed:
+            self._scouts_window = ScoutsWindow(self)
+        if show and not self.engine.simple_mode:
+            self._scouts_window.show()
+        return self._scouts_window
+
+    def _scouts_host(self):
+        """Return the active Scouts rendering surface (detached ScoutsWindow or inline drawer)."""
+        if self.engine.scouts_detached and self._scouts_window is not None and not self._scouts_window.closed:
+            sw = self._scouts_window
+            return {
+                "detached": True,
+                "root": sw.root,
+                "canvas": sw.canvas,
+                "inner": sw.inner,
+                "scrollbar": sw.scrollbar,
+                "window_id": sw.window_id,
+                "header_var": sw.header_var,
+                "header_label": sw.header_label,
+                "clear_btn": sw.clear_unpinned_btn,
+                "pin_btn": sw.copy_pinned_pins_btn,
+                "collapse_btn": sw.collapse_all_btn,
+                "dock_btn": sw.dock_btn,
+                "filter_btn": sw.filter_btn,
+                "bounds": sw.bounds,
+            }
+        return {
+            "detached": False,
+            "root": self.root,
+            "canvas": self._cards_canvas,
+            "inner": self._cards_inner,
+            "scrollbar": self._cards_scrollbar,
+            "window_id": self._cards_window_id,
+            "header_var": self._cards_header_var,
+            "header_label": self._cards_header_label,
+            "clear_btn": self._clear_unpinned_btn,
+            "pin_btn": self._copy_pinned_pins_btn,
+            "collapse_btn": self._collapse_all_btn,
+            "dock_btn": None,
+            "filter_btn": None,
+            "bounds": self.bounds,
+        }
+
+    def _sync_scouts_toolbar(self, ordered=None):
+        if self.closed or not self.root.winfo_exists():
+            return
+        if self.engine.simple_mode:
+            if self.scouts_toggle_button.winfo_manager():
+                self.scouts_toggle_button.pack_forget()
+            return
+        items = self._ordered_discoveries() if ordered is None else ordered
+        total = len(items)
+        shown = max(0, total - self._hidden_red_count)
+        nearby = sum(1 for item in items if (self._discovery_proximity.get(item["id"]) or {}).get("nearby"))
+        running = self.engine.active_subagents
+        if nearby:
+            label = f"Scouts ({shown}·{nearby}!)"
+        elif running > 0 and shown == 0:
+            label = "Scouts (…)"
+        elif shown:
+            label = f"Scouts ({shown})"
+        elif total:
+            label = f"Scouts ({total})"
+        else:
+            label = "Scouts"
+        if self.engine.scouts_detached:
+            scouts_open = bool(self._scouts_window is not None and not self._scouts_window.closed and self._scouts_window.visible)
+        else:
+            scouts_open = bool(self._scouts_section.winfo_manager() and not self._scouts_collapsed)
+        self.scouts_toggle_button.configure(
+            text=label,
+            style="Primary.TButton" if (nearby and not scouts_open) else "Agent.TButton",
+        )
+        if not self.scouts_toggle_button.winfo_manager():
+            target = self.scout_now_button if self.scout_now_button.winfo_manager() else self.commands_button
+            self.scouts_toggle_button.pack(side="left", padx=(0, 4), before=target)
+
+    def toggle_scouts_panel(self):
+        """Show or hide Scouts directly from the main interface without opening Settings."""
+        if self.engine.simple_mode:
+            return False
+        if self.engine.scouts_detached:
+            return self.toggle_scouts_window()
+        visible_now = bool(self._scouts_section.winfo_manager() and not self._scouts_collapsed)
+        if visible_now:
+            self._scouts_collapsed = True
+            self._scouts_force_visible = False
+            self._render_discoveries(preserve_scroll=True)
+            return False
+        self._scouts_force_visible = True
+        self._scouts_collapsed = False
+        self._render_discoveries(preserve_scroll=True)
+        return True
+
+    def set_scouts_detached(self, detached):
+        detached = self.engine.set_scouts_detached(detached)
+        self.scouts_detached_var.set(detached)
+        if detached:
+            if not self.engine.simple_mode:
+                self._ensure_scouts_window(show=True)
+            else:
+                self._sync_scouts_toolbar()
+        else:
+            if self._scouts_window is not None and not self._scouts_window.closed:
+                self._scouts_window.close()
+                self._scouts_window = None
+            self._scouts_collapsed = False
+            self._sync_scouts_toolbar()
+        self._render_discoveries(preserve_scroll=False)
+        self.manager.schedule_save()
+        return detached
+
+    def toggle_scouts_detached(self):
+        return self.set_scouts_detached(self.scouts_detached_var.get())
+
+    def toggle_scouts_window(self):
+        if self.engine.simple_mode:
+            return False
+        if not self.engine.scouts_detached:
+            self.set_scouts_detached(True)
+            return True
+        if self._scouts_window is None or self._scouts_window.closed or not self._scouts_window.visible:
+            self._ensure_scouts_window(show=True)
+            return True
+        self._scouts_window.hide()
+        return False
+
+    def set_scouts_hide_red(self, hide_red):
+        hide_red = self.engine.set_scouts_hide_red(hide_red)
+        self.scouts_hide_red_var.set(hide_red)
+        self._render_discoveries(preserve_scroll=True)
+        return hide_red
+
+    def toggle_scouts_hide_red(self):
+        return self.set_scouts_hide_red(self.scouts_hide_red_var.get())
+
+    def _reflow_discovery_cards(self, width):
+        title_wrap = max(120, int(width) - 108)
+        for box in self._discovery_body_labels:
+            if box.winfo_exists():
+                self._fit_text_height(box)
+        for lbl in self._discovery_title_labels:
+            if lbl.winfo_exists():
+                lbl.configure(wraplength=title_wrap)
 
     def _max_cards_viewport_height(self):
         body_h = self.body.winfo_height()
@@ -2065,17 +2772,21 @@ class ActiveCompanionWindow:
             return
         width = max(1, event.width)
         self._cards_canvas.itemconfigure(self._cards_window_id, width=width)
-        title_wrap = max(140, width - 110)
-        for box in self._discovery_body_labels:
-            if box.winfo_exists():
-                self._fit_text_height(box)
-        for lbl in self._discovery_expanded_title_labels:
-            if lbl.winfo_exists():
-                lbl.configure(wraplength=title_wrap)
+        if not self.engine.scouts_detached:
+            self._reflow_discovery_cards(width)
         self._sync_cards_viewport_height()
 
     def _on_cards_mousewheel(self, event):
-        if self.closed or self._scouts_collapsed or not self._discovery_widgets:
+        if self.closed or not self._discovery_widgets:
+            return
+        host = self._scouts_host()
+        if host["detached"]:
+            if host["inner"].winfo_reqheight() <= max(1, host["canvas"].winfo_height()):
+                return
+            delta = -1 if event.delta > 0 else 1
+            host["canvas"].yview_scroll(delta, "units")
+            return "break"
+        if self._scouts_collapsed:
             return
         if self._cards_inner.winfo_reqheight() <= self._max_cards_viewport_height():
             return
@@ -2087,9 +2798,22 @@ class ActiveCompanionWindow:
         widget.bind("<MouseWheel>", self._on_cards_mousewheel, add="+")
 
     def _sync_cards_viewport_height(self):
-        if self.closed or not self._cards_canvas.winfo_exists():
+        if self.closed:
             return
-        if self._scouts_collapsed or not self._discovery_widgets:
+        host = self._scouts_host()
+        if host["detached"]:
+            if self._scouts_window is not None and not self._scouts_window.closed:
+                self._scouts_window.sync_scrollregion()
+            return
+        if not self._cards_canvas.winfo_exists():
+            return
+        has_content = bool(
+            self._discovery_widgets
+            or self._hidden_red_count > 0
+            or self._scouts_force_visible
+            or self.engine.active_subagents > 0
+        )
+        if self._scouts_collapsed or not has_content:
             return
         content_h = max(1, self._cards_inner.winfo_reqheight())
         max_h = self._max_cards_viewport_height()
@@ -2221,36 +2945,58 @@ class ActiveCompanionWindow:
         nearby = sum(1 for item in items if (self._discovery_proximity.get(item["id"]) or {}).get("nearby"))
         pinned_mappable = sum(1 for item in items if item.get("pinned") and item.get("coords"))
         unpinned = total - pinned
-        arrow = "▸" if self._scouts_collapsed else "▾"
-        bits = [f"{shown} of {total}" if hidden_count > 0 else str(total)]
+        host = self._scouts_host()
+        arrow = "" if host["detached"] else ("▸ " if self._scouts_collapsed else "▾ ")
+        bits = [f"{shown} of {total}" if hidden_count > 0 else (f"{shown}/{total}" if self._hidden_red_count > 0 else str(total))]
         if nearby:
             bits.append(f"{nearby} nearby")
         if pinned:
             bits.append(f"{pinned} pinned")
-        self._cards_header_var.set(f"{arrow} Scouts ({' · '.join(bits)})")
+        if self._hidden_red_count > 0:
+            bits.append(f"{self._hidden_red_count} red hidden")
+        header_text = f"{arrow}Scouts ({' · '.join(bits)})"
+        self._cards_header_var.set(header_text if not host["detached"] else f"▾ Scouts ({' · '.join(bits)})")
+        if host["detached"]:
+            host["header_var"].set(header_text)
+            if self._scouts_window is not None and not self._scouts_window.closed:
+                cap = f"WoW Companion · Scouts ({shown})" if total else "WoW Companion · Scouts"
+                self._scouts_window.caption = cap
+                self._scouts_window.root.title(cap)
+                self._scouts_window.chrome.caption.set(cap)
+            if host["filter_btn"] is not None:
+                if self.engine.scouts_hide_red:
+                    btn_txt = f"Show red ({self._hidden_red_count})" if self._hidden_red_count else "In range"
+                else:
+                    btn_txt = f"Hide red ({self._red_total_count})" if self._red_total_count else "All levels"
+                host["filter_btn"].configure(text=btn_txt)
+        clear_btn = host["clear_btn"]
+        pin_btn = host["pin_btn"]
+        collapse_btn = host["collapse_btn"]
         if unpinned > 0:
-            if not self._clear_unpinned_btn.winfo_manager():
-                self._clear_unpinned_btn.pack(side="right")
-        elif self._clear_unpinned_btn.winfo_manager():
-            self._clear_unpinned_btn.pack_forget()
+            if not clear_btn.winfo_manager():
+                clear_btn.pack(side="right")
+        elif clear_btn.winfo_manager():
+            clear_btn.pack_forget()
         if pinned_mappable > 0:
-            if not self._copy_pinned_pins_btn.winfo_manager():
-                self._copy_pinned_pins_btn.pack(side="right", padx=(0, 3))
-        elif self._copy_pinned_pins_btn.winfo_manager():
-            self._copy_pinned_pins_btn.pack_forget()
-        if self._expanded_discoveries and not self._scouts_collapsed and total:
-            if not self._collapse_all_btn.winfo_manager():
-                self._collapse_all_btn.pack(side="right", padx=(0, 3))
-        elif self._collapse_all_btn.winfo_manager():
-            self._collapse_all_btn.pack_forget()
+            if not pin_btn.winfo_manager():
+                pin_btn.pack(side="right", padx=(0, 3))
+        elif pin_btn.winfo_manager():
+            pin_btn.pack_forget()
+        if self._expanded_discoveries and (host["detached"] or not self._scouts_collapsed) and total:
+            if not collapse_btn.winfo_manager():
+                collapse_btn.pack(side="right", padx=(0, 3))
+        elif collapse_btn.winfo_manager():
+            collapse_btn.pack_forget()
+        self._sync_scouts_toolbar(items)
 
     def _capture_cards_scroll_anchor(self, ordered, *, anchor_card_id=None):
-        if self._scouts_collapsed or not self._discovery_widget_map:
+        host = self._scouts_host()
+        if (not host["detached"] and self._scouts_collapsed) or not self._discovery_widget_map:
             return None, 0.0
         active_ids = {item["id"] for item in ordered}
-        scroll_h = max(1, self._cards_inner.winfo_reqheight())
-        view_h = max(1, self._cards_canvas.winfo_height())
-        top_px = self._cards_canvas.yview()[0] * scroll_h
+        scroll_h = max(1, host["inner"].winfo_reqheight())
+        view_h = max(1, host["canvas"].winfo_height())
+        top_px = host["canvas"].yview()[0] * scroll_h
 
         if anchor_card_id and anchor_card_id in active_ids and anchor_card_id in self._discovery_widget_map:
             w = self._discovery_widget_map[anchor_card_id]
@@ -2282,6 +3028,11 @@ class ActiveCompanionWindow:
         # Intersect against full active IDs (not capped visible IDs) so mid-read cards never vanish.
         self._expanded_discoveries.intersection_update(active_ids)
         visible, hidden_count = self._visible_discoveries(ordered)
+        host = self._scouts_host()
+        detached = host["detached"]
+        inner = host["inner"]
+        canvas = host["canvas"]
+        host_root = host["root"]
 
         anchor_id, anchor_offset = (
             self._capture_cards_scroll_anchor(visible, anchor_card_id=anchor_card_id)
@@ -2289,24 +3040,33 @@ class ActiveCompanionWindow:
         )
 
         for w in self._discovery_widgets:
-            w.destroy()
-        old_footer = getattr(self, "_scouts_footer", None)
-        if old_footer is not None:
-            old_footer.destroy()
-            self._scouts_footer = None
+            if w.winfo_exists():
+                w.destroy()
+        for attr in ("_scouts_footer", "_scouts_red_footer", "_scouts_empty_label", "_scouts_busy_row"):
+            old_w = getattr(self, attr, None)
+            if old_w is not None:
+                if old_w.winfo_exists():
+                    old_w.destroy()
+                setattr(self, attr, None)
         self._discovery_widgets = []
         self._discovery_widget_map = {}
         self._discovery_order = []
         self._discovery_body_labels = []
         self._discovery_expanded_title_labels = []
+        self._discovery_title_labels = []
 
-        colors = palette(self.root)
+        colors = palette(host_root)
+        modern = is_modern(host_root)
         fonts = self._card_fonts()
-        self._cards_header_label.configure(font=fonts["header"], bg=colors.PANEL, fg=colors.ACCENT)
-        canvas_w = self._cards_canvas.winfo_width()
+        host["header_label"].configure(
+            font=fonts["header"],
+            bg=colors.BACKGROUND if detached else colors.PANEL,
+            fg=colors.ACCENT,
+        )
+        canvas_w = canvas.winfo_width()
         if canvas_w <= 1:
-            canvas_w = max(220, self.bounds.get("width", ACTIVE_DEFAULT_BOUNDS["width"]) - 36)
-        title_wrap = max(140, canvas_w - 86)
+            canvas_w = max(220, host["bounds"].get("width", ACTIVE_DEFAULT_BOUNDS["width"]) - 36)
+        title_wrap = max(120, canvas_w - 108)
 
         nearby_ids = [
             item["id"] for item in visible
@@ -2319,43 +3079,82 @@ class ActiveCompanionWindow:
                 key=lambda did: self._discovery_proximity[did]["distance"],
             )
 
+        if self.engine.active_subagents > 0:
+            zone_now = (self.engine.narrative.data["character"].get("zone") or "").strip()
+            zone_label = zone_now if zone_now else "your zone"
+            n_run = self.engine.active_subagents
+            busy = self._scouts_busy_row = self.tk.Frame(
+                inner, bg=colors.TITLE, padx=6, pady=3,
+                highlightthickness=1, highlightbackground=colors.ACCENT,
+            )
+            busy.pack(fill="x", pady=(0, 3))
+            self._bind_cards_wheel(busy)
+            blbl = self.tk.Label(
+                busy,
+                text=f"◌ Scouting {zone_label}… ({n_run} active)",
+                bg=colors.TITLE, fg=colors.ACCENT, font=ui_font(8, "bold"), anchor="w",
+            )
+            blbl.pack(side="left", fill="x", expand=True)
+            self._bind_cards_wheel(blbl)
+
         for item in visible:
             did = item["id"]
             is_pinned = bool(item.get("pinned"))
             is_expanded = did in self._expanded_discoveries
             prox = self._discovery_proximity.get(did)
             is_nearby = bool(prox and prox.get("nearby"))
+            diff = self._discovery_difficulty.get(did) or {
+                "level": item.get("target_level"), "tier": "unknown", "badge": "", "tooltip": "",
+            }
+            diff_hex = difficulty_color(diff.get("tier"), modern=modern)
             if is_nearby:
                 card_bg = colors.TITLE
                 border_color = colors.ACCENT
-                title_fg = colors.ACCENT
+                title_fg = diff_hex or colors.ACCENT
             elif is_pinned:
                 card_bg = colors.PANEL
                 border_color = colors.SECONDARY
-                title_fg = colors.TEXT
+                title_fg = diff_hex or colors.TEXT
             elif is_expanded:
                 card_bg = colors.PANEL
-                border_color = colors.ACCENT
-                title_fg = colors.ACCENT
+                border_color = diff_hex or colors.ACCENT
+                title_fg = diff_hex or colors.ACCENT
             else:
                 card_bg = colors.PANEL
                 border_color = colors.EDGE
-                title_fg = colors.TEXT
+                title_fg = diff_hex or colors.TEXT
 
             card = self.tk.Frame(
-                self._cards_inner, bg=card_bg, padx=6, pady=3,
+                inner, bg=card_bg,
                 highlightthickness=1, highlightbackground=border_color,
             )
             card.pack(fill="x", pady=(0, 3))
             self._bind_cards_wheel(card)
 
+            # Left WoW quest-difficulty color strip for instant peripheral-vision scanning.
+            if diff_hex:
+                accent_bar = self.tk.Frame(card, bg=diff_hex, width=3)
+                accent_bar.pack(side="left", fill="y")
+                self._bind_cards_wheel(accent_bar)
+
+            content = self.tk.Frame(card, bg=card_bg, padx=6, pady=3)
+            content.pack(side="left", fill="both", expand=True)
+            self._bind_cards_wheel(content)
+
             cat_label = CATEGORY_LABELS.get(item["category"], item["category"].title())
-            hdr = self.tk.Frame(card, bg=card_bg)
+            # 2-column grid keeps title text in col 0 strictly clear of right-side action buttons in col 1.
+            hdr = self.tk.Frame(content, bg=card_bg)
             hdr.pack(fill="x")
+            hdr.columnconfigure(0, weight=1, minsize=0)
+            hdr.columnconfigure(1, weight=0)
             self._bind_cards_wheel(hdr)
 
+            actions = self.tk.Frame(hdr, bg=card_bg)
+            actions.grid(row=0, column=1, sticky="ne", padx=(4, 0))
+            self._bind_cards_wheel(actions)
+
             dismiss_btn = ttk.Button(
-                hdr, text="×", style="Window.TButton", width=2,
+                actions, text="×", style="Window.TButton", width=2,
                 command=lambda cid=did: self.engine.engage_discovery(cid, "dismissed"),
             )
             dismiss_btn.pack(side="right")
@@ -2363,7 +3162,7 @@ class ActiveCompanionWindow:
             self._bind_cards_wheel(dismiss_btn)
 
             pin_btn = ttk.Button(
-                hdr, text="★" if is_pinned else "☆", style="Window.TButton", width=2,
+                actions, text="★" if is_pinned else "☆", style="Window.TButton", width=2,
                 command=lambda cid=did: self.toggle_discovery_pin(cid),
             )
             pin_btn.pack(side="right", padx=(0, 2))
@@ -2374,7 +3173,7 @@ class ActiveCompanionWindow:
             coords = item.get("coords")
             if isinstance(coords, dict):
                 quick_pin_btn = ttk.Button(
-                    hdr, text="", image=pixel_icon(self.root, "pin"), style="Window.TButton",
+                    actions, text="", image=pixel_icon(host_root, "pin"), style="Window.TButton",
                     command=lambda it=item: self.copy_discovery_waypoint(it),
                 )
                 quick_pin_btn._companion_icon_name = "pin"
@@ -2397,26 +3196,32 @@ class ActiveCompanionWindow:
                 nearby_prefix = f"[{badge}] "
             else:
                 nearby_prefix = ""
+            lvl_prefix = f"[{diff['badge']}] " if diff.get("badge") else ""
             title_lbl = self.tk.Label(
                 hdr,
-                text=f"{chevron} {nearby_prefix}{cat_label}: {item['title']}{coord_tag}",
+                text=f"{chevron} {nearby_prefix}{lvl_prefix}{cat_label}: {item['title']}{coord_tag}",
                 bg=card_bg,
                 fg=title_fg,
                 font=fonts["title"],
                 anchor="w",
                 justify="left",
-                wraplength=title_wrap if is_expanded else 0,
+                wraplength=title_wrap,
                 cursor="hand2",
             )
-            title_lbl.pack(side="left", fill="x", expand=True)
+            title_lbl.grid(row=0, column=0, sticky="ew")
             title_lbl.bind("<Button-1>", lambda _e, cid=did: self.toggle_discovery_card(cid))
             self._bind_cards_wheel(title_lbl)
+            if diff.get("tooltip"):
+                attach_tooltip(title_lbl, f"{diff['tooltip']} · Click to expand or collapse")
+            self._discovery_title_labels.append(title_lbl)
             if is_expanded:
                 self._discovery_expanded_title_labels.append(title_lbl)
 
             if is_expanded:
                 body_text = item["why_for_you"]
                 loc_bits = []
+                if diff.get("tooltip"):
+                    loc_bits.append(diff["tooltip"])
                 if item.get("location_hint"):
                     loc_bits.append(item["location_hint"])
                 if isinstance(coords, dict):
@@ -2427,12 +3232,12 @@ class ActiveCompanionWindow:
                 if loc_bits:
                     body_text += f" ({' · '.join(loc_bits)})"
                 body_box = self._make_selectable_text(
-                    card, body_text, font=fonts["body"], fg=colors.TEXT, bg=card_bg, scroll_cards=True,
+                    content, body_text, font=fonts["body"], fg=colors.TEXT, bg=card_bg, scroll_cards=True,
                 )
                 body_box.pack(fill="x", pady=(3, 4))
                 self._discovery_body_labels.append(body_box)
 
-                btns = self.tk.Frame(card, bg=card_bg)
+                btns = self.tk.Frame(content, bg=card_bg)
                 btns.pack(fill="x")
                 self._bind_cards_wheel(btns)
                 if isinstance(coords, dict):
@@ -2467,8 +3272,34 @@ class ActiveCompanionWindow:
             self._discovery_widget_map[did] = card
             self._discovery_order.append(did)
 
+        # Out-of-range (red) level filter banner (in-place 1-click Show all / Hide red)
+        if self._hidden_red_count > 0 or (not self.engine.scouts_hide_red and self._red_total_count > 0):
+            rfooter = self._scouts_red_footer = self.tk.Frame(inner, bg=colors.PANEL, padx=4, pady=2)
+            rfooter.pack(fill="x", pady=(2, 0))
+            self._bind_cards_wheel(rfooter)
+            if self._hidden_red_count > 0:
+                n = self._hidden_red_count
+                rmsg = f"{n} too-high (red) find{'s' if n != 1 else ''} hidden (+5 lvls above you)"
+                rbtn_lbl, next_hide = "Show all", False
+            else:
+                n = self._red_total_count
+                rmsg = f"Showing {n} out-of-range (red) find{'s' if n != 1 else ''}"
+                rbtn_lbl, next_hide = "Hide red", True
+            rlbl = self.tk.Label(
+                rfooter, text=rmsg, bg=colors.PANEL, fg=difficulty_color("red", modern=modern) or colors.MUTED,
+                font=ui_font(8), anchor="w", justify="left",
+            )
+            rlbl.pack(side="left", fill="x", expand=True)
+            self._bind_cards_wheel(rlbl)
+            rbtn = ttk.Button(
+                rfooter, text=rbtn_lbl, style="Agent.TButton",
+                command=lambda nh=next_hide: self.set_scouts_hide_red(nh),
+            )
+            rbtn.pack(side="right")
+            self._bind_cards_wheel(rbtn)
+
         if not self.engine.advanced_mode and (hidden_count > 0 or self.engine.beginner_scout_cap_reached()):
-            footer = self._scouts_footer = self.tk.Frame(self._cards_inner, bg=colors.PANEL, padx=4, pady=2)
+            footer = self._scouts_footer = self.tk.Frame(inner, bg=colors.PANEL, padx=4, pady=2)
             footer.pack(fill="x", pady=(2, 0))
             self._bind_cards_wheel(footer)
             if hidden_count > 0:
@@ -2485,25 +3316,47 @@ class ActiveCompanionWindow:
             clr.pack(side="right")
             self._bind_cards_wheel(clr)
 
+        if (detached or self._scouts_force_visible) and not visible and self._hidden_red_count <= 0:
+            empty_row = self._scouts_empty_label = self.tk.Frame(inner, bg=colors.PANEL, padx=6, pady=6)
+            empty_row.pack(fill="x")
+            self._bind_cards_wheel(empty_row)
+            empty_msg = (
+                "Scouting in progress — level-appropriate finds will appear here shortly."
+                if self.engine.active_subagents > 0
+                else "No active scouts for this zone yet. Click Scout now to scan for level-appropriate finds."
+            )
+            elbl = self.tk.Label(
+                empty_row, text=empty_msg, bg=colors.PANEL, fg=colors.MUTED,
+                font=ui_font(8), anchor="w", justify="left", wraplength=max(150, canvas_w - 110),
+            )
+            elbl.pack(side="left", fill="x", expand=True)
+            self._bind_cards_wheel(elbl)
+            if not detached:
+                escout = ttk.Button(empty_row, text="Scout now", style="Agent.TButton", command=self.scout_nearby_now)
+                escout.pack(side="right", padx=(4, 0))
+                self._bind_cards_wheel(escout)
+
         self._update_scouts_header(ordered, visible_count=len(visible), hidden_count=hidden_count)
         self._sync_cards_visibility()
 
-        if visible and not self._scouts_collapsed:
-            live_w = self._cards_canvas.winfo_width()
-            self._cards_canvas.itemconfigure(self._cards_window_id, width=live_w if live_w > 1 else canvas_w)
-            self._cards_inner.update_idletasks()
+        if (
+            visible or self._hidden_red_count > 0 or detached or self._scouts_force_visible or self.engine.active_subagents > 0
+        ) and (detached or not self._scouts_collapsed):
+            live_w = canvas.winfo_width()
+            canvas.itemconfigure(host["window_id"], width=live_w if live_w > 1 else canvas_w)
+            inner.update_idletasks()
             for box in self._discovery_body_labels:
                 self._fit_text_height(box)
             if self._discovery_body_labels:
-                self._cards_inner.update_idletasks()
+                inner.update_idletasks()
             self._sync_cards_viewport_height()
             if anchor_id is not None and anchor_id in self._discovery_widget_map:
-                new_scroll_h = max(1, self._cards_inner.winfo_reqheight())
+                new_scroll_h = max(1, inner.winfo_reqheight())
                 new_y = self._discovery_widget_map[anchor_id].winfo_y()
                 target_top = max(0.0, new_y - anchor_offset)
-                self._cards_canvas.yview_moveto(min(1.0, target_top / new_scroll_h))
+                canvas.yview_moveto(min(1.0, target_top / new_scroll_h))
             else:
-                self._cards_canvas.yview_moveto(0.0)
+                canvas.yview_moveto(0.0)
 
     def _show_clarifying_card(self, question):
         from tkinter import ttk
@@ -2549,7 +3402,12 @@ class ActiveCompanionWindow:
                 self.cards_frame.pack_forget()
             return
         has_clarify = self._clarify_widget is not None
-        has_scouts = bool(self._discovery_widgets)
+        has_scouts = (not self.engine.scouts_detached) and bool(
+            self._discovery_widgets
+            or self._hidden_red_count > 0
+            or self._scouts_force_visible
+            or self.engine.active_subagents > 0
+        )
         if has_clarify:
             if not self.clarify_host.winfo_manager():
                 if self._scouts_section.winfo_manager():
@@ -2633,9 +3491,15 @@ class ActiveCompanionWindow:
                 self.toggle_reply_detail(rec["id"], refresh_find=False)
         pos = "1.0"
         while True:
-            found = self.transcript.search(needle, pos, stopindex="end", nocase=True)
+            found = self.transcript.search(needle, pos, stopindex="end", nocase=True, elide=True)
             if not found:
                 break
+            for tag in self.transcript.tag_names(found):
+                if tag.startswith("turn-body-"):
+                    tid = tag[len("turn-body-"):]
+                    trec = self._turn_card_map.get(tid)
+                    if trec and trec["collapsed"]:
+                        self.toggle_turn_card(tid, force_expanded=True)
             end = f"{found}+{len(needle)}c"
             self.transcript.tag_add("find_match", found, end)
             pos = end
@@ -2691,6 +3555,12 @@ class ActiveCompanionWindow:
             self._render_coach()
         elif kind in ("observer_state", "preset_changed", "masks_updated"):
             self._sync_observer_chrome()
+            cur_sub = self.engine.active_subagents
+            if cur_sub != self._last_active_subagents:
+                self._last_active_subagents = cur_sub
+                self._render_discoveries(preserve_scroll=True)
+            else:
+                self._sync_scouts_toolbar()
             self._render_coach()
         elif kind == "mode_changed":
             self._sync_mode_ui(rebuild_menu=True)
@@ -2710,6 +3580,15 @@ class ActiveCompanionWindow:
         elif kind == "waypoint_mode_changed":
             self._sync_observer_chrome()
             self._render_discoveries(preserve_scroll=True)
+        elif kind == "scouts_layout_changed":
+            self.scouts_detached_var.set(self.engine.scouts_detached)
+            self._sync_scouts_toolbar()
+            self._render_discoveries(preserve_scroll=True)
+        elif kind == "scouts_filter_changed":
+            self.scouts_hide_red_var.set(self.engine.scouts_hide_red)
+            self._render_discoveries(preserve_scroll=True)
+        elif kind == "open_command_library":
+            self.manager.show_command_library(self, query=evt.get("query", ""))
         elif kind in ("discoveries_added", "discoveries_updated"):
             self._render_discoveries()
             self._render_coach()
@@ -2782,6 +3661,7 @@ class ActiveCompanionWindow:
         if self.closed:
             return
         self._clear_reply_folds()
+        self._clear_turn_cards()
         self.closed = True
         if self._after_id is not None:
             try:
@@ -2790,6 +3670,7 @@ class ActiveCompanionWindow:
                 pass
             self._after_id = None
         for dlg in (
+            self._scouts_window,
             self._mask_dialog, self._sessions_dialog, self._review_dialog,
             self._confirm_dialog, self._api_access_dialog, self._legacy_gate_dialog,
         ):
@@ -2829,6 +3710,7 @@ class ActiveCompanionManager:
         self._handsfree_dialog = None
         self._interface_dialog = None
         self._setup_health_dialog = None
+        self._command_library_dialog = None
         self._interface_preview = None
 
         ui_prefs = read_json(self.session_root / "ui-prefs.json")
@@ -2880,6 +3762,9 @@ class ActiveCompanionManager:
         apply_text_size(self.root, interface_settings(self.display_settings)["text_size"])
         if not self.window.closed:
             self.window.opacity.apply()
+            sw = self.window._scouts_window
+            if sw is not None and not sw.closed:
+                sw.opacity.apply()
 
     def show_interface(self, window):
         if self._interface_dialog is None:
@@ -2896,6 +3781,18 @@ class ActiveCompanionManager:
             self._setup_health_dialog.refresh()
             self._setup_health_dialog.root.deiconify()
             self._setup_health_dialog.root.lift()
+
+    def show_command_library(self, window, *, query=""):
+        from .command_library_ui import CommandLibraryDialog
+        if self._command_library_dialog is None or not self._command_library_dialog.root.winfo_exists():
+            self._command_library_dialog = CommandLibraryDialog(self, window)
+        else:
+            self._command_library_dialog.root.deiconify()
+            self._command_library_dialog.root.lift()
+        q = str(query or "").strip()
+        if q:
+            self._command_library_dialog.query.set(q)
+        return self._command_library_dialog
 
     def show_voice_input(self, window):
         from .voice_ui import VoiceDialog
@@ -2937,10 +3834,19 @@ class ActiveCompanionManager:
 
     def show_all(self):
         self.reveal(self.window)
+        sw = self.window._scouts_window
+        if self.window._scouts_was_visible and sw is not None and not sw.closed and not self.engine.simple_mode:
+            sw.show()
+            self.window._scouts_was_visible = False
 
     def hide_all(self):
         if not self.can_reopen or not self.save_layout():
             return
+        sw = self.window._scouts_window
+        if sw is not None and not sw.closed and sw.visible:
+            self.window._scouts_was_visible = True
+            sw.root.withdraw()
+            sw.visible = False
         self.window.root.withdraw()
 
     def reveal(self, window):
@@ -3000,7 +3906,11 @@ class ActiveCompanionManager:
             self.root.after_cancel(self._save_after)
             self._save_after = None
         try:
-            self.engine.config["bounds"] = scale_bounds(self.window.capture_bounds(), 1 / display_scale(self.root))
+            scale_inv = 1 / display_scale(self.root)
+            self.engine.config["bounds"] = scale_bounds(self.window.capture_bounds(), scale_inv)
+            sw = self.window._scouts_window
+            if sw is not None and not sw.closed:
+                self.engine.config["scouts_bounds"] = scale_bounds(sw.capture_bounds(), scale_inv)
             self.engine.config["topmost"] = self.window.topmost.get()
             self.engine._save_config()
             write_json(self.session_root / "ui-prefs.json", {
@@ -3019,7 +3929,10 @@ class ActiveCompanionManager:
             return
         self.save_layout()
         self.closed = True
-        for dlg in (self._voice_dialog, self._handsfree_dialog, self._setup_health_dialog, self._interface_dialog):
+        for dlg in (
+            self._voice_dialog, self._handsfree_dialog, self._setup_health_dialog,
+            self._interface_dialog, self._command_library_dialog,
+        ):
             if dlg is not None:
                 try:
                     dlg.close()

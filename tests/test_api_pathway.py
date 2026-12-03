@@ -542,9 +542,14 @@ def test_openai_gateway_web_lookup_multiround_cost_sum_and_protocol_models(tmp_p
     from wow_helper.api_client import gateway_models_for_protocol, supports_api_web_research
 
     assert default_api_config("gateway")["protocol"] == "openai"
-    assert default_api_config("gateway")["main_model"] == "gpt-4.1-mini"
-    assert default_api_config("gateway")["kickoff_model"] == "gpt-4.1-nano"
-    assert gateway_models_for_protocol("openai")["main_model"] == "gpt-4.1-mini"
+    assert default_api_config("gateway")["main_model"] == "gpt-5.4-mini"
+    assert default_api_config("gateway")["kickoff_model"] == "gpt-6-luna"
+    assert normalize_api_config({"preset": "gateway", "kickoff_model": "gpt-4.1-nano"})["kickoff_model"] == "gpt-6-luna"
+    # Existing v0.1.5 sponsored tester configs auto-upgrade main_model to gpt-5.4-mini; BYOK stays respected.
+    assert normalize_api_config({"preset": "gateway", "protocol": "openai", "main_model": "gpt-4.1-mini"})["main_model"] == "gpt-5.4-mini"
+    assert normalize_api_config({"preset": "openai", "protocol": "openai", "main_model": "gpt-4.1-mini"})["main_model"] == "gpt-4.1-mini"
+    assert gateway_models_for_protocol("openai")["main_model"] == "gpt-5.4-mini"
+    assert gateway_models_for_protocol("openai")["kickoff_model"] == "gpt-6-luna"
     assert gateway_models_for_protocol("anthropic")["main_model"] == "claude-sonnet-5-5"
     assert supports_api_web_research(default_api_config("gateway"), access_mode="sponsored") is True
     assert supports_api_web_research(default_api_config("openai"), access_mode="byok") is True
@@ -658,7 +663,7 @@ def test_openai_gateway_web_lookup_multiround_cost_sum_and_protocol_models(tmp_p
         tool_runtime=tool_rt,
     )
     assert "Eastvale" in res["text"]
-    assert res["model"] == "gpt-4.1-mini"
+    assert res["model"] == "gpt-5.4-mini"
     assert calls[0]["url"] == f"{SYNTH_GW_URL}/v1/chat/completions"
     assert any(t["function"]["name"] == "web_lookup" for t in calls[0]["body"]["tools"])
     assert calls[1]["url"] == f"{SYNTH_GW_URL}/v1/responses"
@@ -773,12 +778,13 @@ def test_engine_sponsored_api_loop_usage_review_and_402_auto_pause(tmp_path):
     assert check_info["remaining_usd"] == 4.62
     assert "$4.62 left" in engine.api_status_summary()
 
-    # Kickoff runs via OpenAI gateway on gpt-4.1-nano
+    # Kickoff runs via OpenAI gateway on gpt-6-luna
     engine.run_kickoff()
     evts = _drain(engine, expect_kinds={"message"})
     assert any(e.get("role") == "kickoff" and "Welcome tester" in e.get("text", "") for e in evts)
     kickoff_call = next(c for c in calls if c["headers"].get("X-WFH-Tier") == "kickoff")
-    assert kickoff_call["body"]["model"] == "gpt-4.1-nano"
+    assert kickoff_call["body"]["model"] == "gpt-6-luna"
+    assert "max_completion_tokens" in kickoff_call["body"]
 
     # Visual tick 1 succeeds with inline image (no local Windows path leaked in prompt!)
     # and triggers OpenAI Responses API scout with native web_search!
@@ -837,8 +843,8 @@ def test_api_cli_subcommands(tmp_path, capsys):
     assert cfg_out["label"] == "tester-02"
     assert SYNTH_GW_KEY not in json.dumps(cfg_out)
     saved_cfg = load_active_config(cfg_path)
-    assert saved_cfg["api"]["main_model"] == "gpt-4.1-mini"
-    assert saved_cfg["api"]["kickoff_model"] == "gpt-4.1-nano"
+    assert saved_cfg["api"]["main_model"] == "gpt-5.4-mini"
+    assert saved_cfg["api"]["kickoff_model"] == "gpt-6-luna"
 
     # 3. status --check with fake gateway transport
     def fake_transport(method, url, headers, body, timeout):
@@ -909,8 +915,8 @@ def test_ai_access_dialog_onboarding_byok_byos_and_review_ui(desktop, tmp_path):
         assert detected is not None and detected["kind"] == "invite"
         assert dlg.mode_var.get() == "sponsored"
         assert dlg.protocol_var.get() == "openai"
-        assert dlg.main_model_var.get() == "gpt-4.1-mini"
-        assert dlg.kickoff_model_var.get() == "gpt-4.1-nano"
+        assert dlg.main_model_var.get() == "gpt-5.4-mini"
+        assert dlg.kickoff_model_var.get() == "gpt-6-luna"
         assert dlg.base_url_var.get() == SYNTH_GW_URL
         assert dlg.label_var.get() == "tester-ui"
 
@@ -949,3 +955,112 @@ def test_ai_access_dialog_onboarding_byok_byos_and_review_ui(desktop, tmp_path):
         assert win._api_access_dialog is None
     finally:
         manager.close()
+
+
+def test_world_fact_queries_force_round0_web_lookup_and_skip_local_queries(tmp_path):
+    from wow_helper.api_client import WEB_LOOKUP_TOOL_NAME, _needs_world_web_lookup
+
+    # Real WoW questions (locations, UI settings, follow-ups, strategy) default to mandatory Round-0 web verification.
+    for q in (
+        "where's the weapon trainer in stormwind",
+        "how can i add back my healthbar near the center of the screen below my character model?",
+        "yeah no didnt work",
+        "whats the command to set my tomtom waypoint to the entrance to westfall",
+        "who teaches polearms in classic",
+        "give me /way for the dungeon entrance",
+        "PLAYER CONTEXT: {}\n\nPLAYER MESSAGE:\nWhere is the flight master in Testvale?",
+    ):
+        assert _needs_world_web_lookup(q) is True, f"Expected web lookup for {q!r}"
+
+    # Purely local companion / personal state / short acks keep tool_choice='auto'.
+    for q in (
+        "where in the companion is the slash commands to change wow settings",
+        "how is my gear durability looking?",
+        "what should I focus on in my quests next?",
+        "check my bags and gold",
+        "thanks!",
+        "ok",
+    ):
+        assert _needs_world_web_lookup(q) is False, f"Did not expect forced web lookup for {q!r}"
+
+    # Verify _run_openai actually sends tool_choice=web_lookup on Round 0 and switches back to 'auto' on Round 1!
+    seen_bodies = []
+    responses = [
+        (
+            200,
+            {"x-wfh-remaining-usd": "9.9990", "x-wfh-turn-cost-usd": "0.0004"},
+            json.dumps({
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "call_wl_1",
+                            "type": "function",
+                            "function": {
+                                "name": WEB_LOOKUP_TOOL_NAME,
+                                "arguments": json.dumps({"query": "Classic WoW Stormwind weapon trainer NPC coordinates"}),
+                            },
+                        }],
+                    },
+                }],
+                "usage": {"prompt_tokens": 300, "completion_tokens": 25},
+            }).encode("utf-8"),
+        ),
+        (
+            200,
+            {"x-wfh-remaining-usd": "9.9885", "x-wfh-turn-cost-usd": "0.0105"},
+            json.dumps({
+                "id": "resp_wl_1",
+                "status": "completed",
+                "output": [
+                    {"id": "ws_1", "type": "web_search_call", "status": "completed"},
+                    {
+                        "id": "msg_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{
+                            "type": "output_text",
+                            "text": "Synthetic Master Example is in the Trade District at (57.1, 57.7).",
+                            "annotations": [{"type": "url_citation", "url": "https://www.wowhead.com/classic/npc=11867"}],
+                        }],
+                    },
+                ],
+                "usage": {"input_tokens": 500, "output_tokens": 45},
+            }).encode("utf-8"),
+        ),
+        (
+            200,
+            {"x-wfh-remaining-usd": "9.9880", "x-wfh-turn-cost-usd": "0.0005"},
+            json.dumps({
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "Talk to Synthetic Master Example at `/way Stormwind City 57.1 57.7`."},
+                }],
+                "usage": {"prompt_tokens": 550, "completion_tokens": 30},
+            }).encode("utf-8"),
+        ),
+    ]
+
+    def fake_transport(method, url, headers, body, timeout):
+        seen_bodies.append((url, json.loads(body.decode("utf-8"))))
+        return responses.pop(0)
+
+    cfg = default_api_config("gateway")
+    cfg["base_url"] = SYNTH_GW_URL
+    runner = DirectAPIRunner(credential_store=CredentialStore(tmp_path / "creds.json"), transport=fake_transport)
+    out = runner.run_api_turn(
+        api_config=cfg,
+        api_key=SYNTH_GW_KEY,
+        access_mode="sponsored",
+        tier="main",
+        prompt="PLAYER MESSAGE:\nwhere's the weapon trainer in stormwind",
+        web_research=True,
+    )
+    assert len(seen_bodies) == 3
+    assert seen_bodies[0][1]["tool_choice"] == {"type": "function", "function": {"name": WEB_LOOKUP_TOOL_NAME}}
+    assert seen_bodies[1][0].endswith("/v1/responses")
+    assert seen_bodies[2][1]["tool_choice"] == "auto"
+    assert out["usage"]["web_searches"] == 1
+    assert "57.1 57.7" in out["text"]

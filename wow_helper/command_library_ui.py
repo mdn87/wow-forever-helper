@@ -179,6 +179,23 @@ class CommandLibraryDialog:
         self.notice.set('Opened web results in your browser.' if opened else 'Could not open your browser.')
 
     def research(self, _event=None):
+        if getattr(self.window, "kind", None) == "active_companion":
+            question = self.query.get().strip()
+            prompt = (
+                f"Find the verified WoW slash command or /console CVar for: {question}"
+                if question else
+                "What WoW /console setting or slash command can help with "
+            )
+            try:
+                self.window.editor.delete("1.0", "end")
+                self.window.editor.insert("1.0", prompt)
+                self.window._resize_editor()
+                self.window.root.lift()
+                self.window.editor.focus_set()
+                self.notice.set("Drafted question in companion chat — review and press Send.")
+            except Exception:
+                self.notice.set("Ask your question directly in the companion chat window.")
+            return "break"
         opening = self.research_dialog is None or self.research_dialog.view.closed
         if opening:
             from .command_research_ui import CommandResearchDialog

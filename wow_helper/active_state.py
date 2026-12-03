@@ -20,7 +20,7 @@ from .activities import FLAVORS, current_flavor
 from .api_client import ACCESS_MODES, default_api_config, normalize_api_config
 from .chat import CHAT_STATE, ChatError, ROOT, identifier, read_json, write_json
 from .markdown_text import valid_http_url
-from .quests import _age as snapshot_age
+from .quests import _age as snapshot_age, gray_level
 from .runtime_paths import runtime_root
 
 ACTIVE_ROOT = runtime_root() / "active-sessions"
@@ -29,7 +29,29 @@ ACTIVE_CONFIG_PATH = runtime_root() / "active-companion.json"
 ACTIVE_MIN_WIDTH, ACTIVE_MIN_HEIGHT = 420, 560
 ACTIVE_MINIMUM = (ACTIVE_MIN_WIDTH, ACTIVE_MIN_HEIGHT)
 ACTIVE_DEFAULT_BOUNDS = {"x": 48, "y": 40, "width": 600, "height": 840}
+SCOUTS_MIN_WIDTH, SCOUTS_MIN_HEIGHT = 300, 260
+SCOUTS_MINIMUM = (SCOUTS_MIN_WIDTH, SCOUTS_MIN_HEIGHT)
+SCOUTS_DEFAULT_SIZE = (400, 560)
+SCOUT_MAX_LEVEL_ABOVE = 5
 BEGINNER_SCOUT_SOFT_CAP = 10
+
+# Authentic WoW quest-difficulty palette tuned for legibility on Classic obsidian and Modern Synth surfaces.
+DIFFICULTY_COLORS = {
+    "classic": {
+        "gray": "#9a958b",
+        "green": "#4cd964",
+        "yellow": "#ffd100",
+        "orange": "#ff8b38",
+        "red": "#ff4d4d",
+    },
+    "modern": {
+        "gray": "#8b95a5",
+        "green": "#5ce07a",
+        "yellow": "#ffe066",
+        "orange": "#ffa057",
+        "red": "#ff6b6b",
+    },
+}
 COACH_MILESTONES = ("connect_wow", "start_observing", "ask_first_question", "use_smart_focus")
 ADVANCED_MODE_REFUSAL = "That requires Advanced mode. Say 'turn on advanced mode' or enable it in Settings."
 SIMPLE_THINKING_LEVELS = ("quick", "medium", "thinking")
@@ -126,6 +148,9 @@ def default_active_config():
         "combat_log_enabled": False,
         "topmost": True,
         "bounds": dict(ACTIVE_DEFAULT_BOUNDS),
+        "scouts_detached": False,
+        "scouts_bounds": None,
+        "scouts_hide_red": True,
         "privacy_masks": [],
         "active_session_id": None,
         "last_kickoff_at": 0.0,
@@ -196,12 +221,15 @@ def normalize_active_config(raw):
         cfg["frame_retention"] = raw["frame_retention"]
     if type(raw.get("max_session_frame_bytes")) is int and 1_000_000 <= raw["max_session_frame_bytes"] <= 2_000_000_000:
         cfg["max_session_frame_bytes"] = raw["max_session_frame_bytes"]
-    for key in ("combat_log_enabled", "topmost"):
+    for key in ("combat_log_enabled", "topmost", "scouts_detached", "scouts_hide_red"):
         if type(raw.get(key)) is bool:
             cfg[key] = raw[key]
     bounds = raw.get("bounds")
     if isinstance(bounds, dict) and all(type(bounds.get(k)) is int for k in ("x", "y", "width", "height")):
         cfg["bounds"] = {k: bounds[k] for k in ("x", "y", "width", "height")}
+    sbounds = raw.get("scouts_bounds")
+    if isinstance(sbounds, dict) and all(type(sbounds.get(k)) is int for k in ("x", "y", "width", "height")):
+        cfg["scouts_bounds"] = {k: sbounds[k] for k in ("x", "y", "width", "height")}
     masks = raw.get("privacy_masks")
     if isinstance(masks, list):
         valid = [_valid_mask(m) for m in masks[:MAX_PRIVACY_MASKS]]
@@ -759,6 +787,110 @@ def format_waypoint_command(items, *, mode="wpin", current_zone=None):
     return "/wpin " + " ; ".join(segments)
 
 
+_TITLE_LEVEL_RE = re.compile(
+    r"(?<!\bfor\s)(?<!\bat\s)(?<!\byour\s)(?<!\bfrom\s)\b(?:levels?|lvl|lv)\.?\s*(\d{1,2})(?:\s*[-–]\s*\d{1,2})?\b",
+    re.IGNORECASE,
+)
+_BODY_TARGET_LEVEL_RE = re.compile(
+    r"(?<!\bfor\s)(?<!\bat\s)(?<!\byour\s)(?<!\bfrom\s)\b(?:levels?|lvl|lv)\.?\s*(\d{1,2})(?:\s*[-–]\s*\d{1,2})?\s+"
+    r"(?:rare|elite|mob|boss|quest|chain|dungeon|spawn|npc|weapon|item|creature|enemy)\b",
+    re.IGNORECASE,
+)
+
+
+def _valid_level(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        lvl = int(round(float(value)))
+    except (TypeError, ValueError):
+        return None
+    return lvl if 1 <= lvl <= 100 else None
+
+
+def _extract_target_level_from_text(title="", subject="", why=""):
+    for text in (title, subject):
+        if not text:
+            continue
+        match = _TITLE_LEVEL_RE.search(str(text))
+        if match:
+            lvl = _valid_level(match.group(1))
+            if lvl is not None:
+                return lvl
+    if why:
+        match = _BODY_TARGET_LEVEL_RE.search(str(why))
+        if match:
+            return _valid_level(match.group(1))
+    return None
+
+
+def sanitize_target_level(raw):
+    """Return canonical integer target level (1..100) from structured target_level or safe title phrasing."""
+    if not isinstance(raw, dict):
+        return None
+    if "target_level" in raw and raw.get("target_level") is not None:
+        return _valid_level(raw.get("target_level"))
+    if "level" in raw and raw.get("level") is not None:
+        return _valid_level(raw.get("level"))
+    return _extract_target_level_from_text(
+        raw.get("title", ""), raw.get("subject", ""), raw.get("why_for_you", ""),
+    )
+
+
+def difficulty_color(tier, *, modern=False):
+    """Return WoW quest-log difficulty hex color for a tier, or None for unknown."""
+    table = DIFFICULTY_COLORS["modern" if modern else "classic"]
+    return table.get(str(tier or "").lower())
+
+
+def discovery_difficulty(item, player_level):
+    """Classify a discovery using WoW's quest/target difficulty tiers relative to the player's level."""
+    target = sanitize_target_level(item)
+    plevel = _valid_level(player_level)
+    if target is None or plevel is None:
+        return {
+            "level": target,
+            "tier": "unknown",
+            "delta": None,
+            "badge": f"Lv {target}" if target is not None else "",
+            "label": "Any level" if target is None else f"Level {target}",
+            "tooltip": f"Level {target}" if target is not None else "",
+            "out_of_range": False,
+            "sort_rank": 3,
+        }
+    delta = target - plevel
+    if target >= plevel + 5:
+        tier, label, out_of_range, sort_rank = "red", "Too high", True, 5
+    elif target >= plevel + 3:
+        tier, label, out_of_range, sort_rank = "orange", "Tough", False, 2
+    elif target >= plevel - 2:
+        tier, label, out_of_range, sort_rank = "yellow", "On-level", False, 0
+    elif target > gray_level(plevel):
+        tier, label, out_of_range, sort_rank = "green", "Easy", False, 1
+    else:
+        tier, label, out_of_range, sort_rank = "gray", "Trivial", False, 4
+    sign = f"+{delta}" if delta > 0 else str(delta)
+    return {
+        "level": target,
+        "tier": tier,
+        "delta": delta,
+        "badge": f"Lv {target}",
+        "label": label,
+        "tooltip": f"Level {target} ({label}, {sign} vs your Lvl {plevel})",
+        "out_of_range": out_of_range,
+        "sort_rank": sort_rank,
+    }
+
+
+def is_discovery_in_level_range(item, player_level, *, max_above=SCOUT_MAX_LEVEL_ABOVE):
+    """Reject wildly over-level incoming scouts (> max_above levels above player) before saving."""
+    plevel = _valid_level(player_level)
+    target = sanitize_target_level(item)
+    if plevel is None or target is None:
+        return True
+    return (target - plevel) <= int(max_above)
+
+
 def sanitize_discovery(raw, *, default_zone="", default_category="rares"):
     if not isinstance(raw, dict):
         return None
@@ -773,6 +905,7 @@ def sanitize_discovery(raw, *, default_zone="", default_category="rares"):
     subject = str(raw.get("subject") or "").strip()[:80]
     location = str(raw.get("location_hint") or "").strip()[:160]
     coords = sanitize_coords(raw)
+    target_level = sanitize_target_level(raw)
     confidence = str(raw.get("confidence") or "medium").strip().lower()
     if confidence not in ("high", "medium", "low"):
         confidence = "medium"
@@ -795,6 +928,7 @@ def sanitize_discovery(raw, *, default_zone="", default_category="rares"):
         "why_for_you": why,
         "location_hint": location,
         "coords": coords,
+        "target_level": target_level,
         "confidence": confidence,
         "sources": sources,
         "entity_keys": entity_keys,
@@ -836,6 +970,7 @@ class DiscoveryStore:
                 entry.setdefault("pinned_at", None)
                 entry.setdefault("subject", "")
                 entry["coords"] = sanitize_coords(entry)
+                entry["target_level"] = sanitize_target_level(entry)
                 if not isinstance(entry.get("entity_keys"), list):
                     entry["entity_keys"] = extract_entity_keys(entry.get("sources"), entry.get("subject", ""))
                 normalized.append(entry)

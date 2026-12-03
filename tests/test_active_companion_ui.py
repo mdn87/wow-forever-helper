@@ -768,3 +768,198 @@ def test_beginner_handsfree_voice_refusals_mode_switch_tooltips_and_bugfixes(des
         assert _say(manager, bridge_root, "go crazy")["status"] == "rejected"
     finally:
         manager.close()
+
+
+def test_scouts_popout_window_difficulty_colors_red_filter_and_narrow_layout(desktop, tmp_path):
+    from wow_helper.active_state import difficulty_color, sanitize_discovery
+
+    tk, parent = desktop
+    wow_root = tmp_path / "WoW"
+    sv_dir = wow_root / "_forever_" / "WTF" / "Account" / "000000000" / "SavedVariables"
+    sv_dir.mkdir(parents=True)
+    (sv_dir / "WoWCompanion.lua").write_text(FIXTURE_LUA.read_text(encoding="utf-8"), encoding="utf-8")
+    settings_path = tmp_path / "companion.json"
+    wtf.save_settings(settings_path, wow_root=str(wow_root))
+
+    root = tk.Toplevel(parent)
+    root.withdraw()
+    manager = ActiveCompanionManager(
+        root,
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=settings_path,
+        journal_storage=tmp_path / "chat",
+        runner=FakeRunner(),
+        roots_fn=lambda _c=None: [wow_root],
+        lock_path=tmp_path / "scouts-popout.lock",
+        run_kickoff=False,
+    )
+    win = manager.window
+    try:
+        _pump(win, steps=6)
+        win.engine.narrative.data["character"]["level"] = 13
+        win.engine.narrative.data["character"]["zone"] = "Testvale"
+
+        d_green = win.engine.discoveries.add(sanitize_discovery({
+            "category": "quest_synergy", "zone": "Testvale", "subject": "Easy Camp Quest",
+            "title": "Easy Camp Quest", "why_for_you": "Quick turn-in.", "target_level": 9,
+            "coord_x": 35.0, "coord_y": 40.0,
+        }))
+        d_yellow = win.engine.discoveries.add(sanitize_discovery({
+            "category": "rares", "zone": "Testvale", "subject": "On-Level Wolf",
+            "title": "On-Level Wolf", "why_for_you": "Right at your level.", "target_level": 13,
+            "coord_x": 45.0, "coord_y": 50.0,
+        }))
+        d_orange = win.engine.discoveries.add(sanitize_discovery({
+            "category": "class_loot", "zone": "Testvale", "subject": "Tough Shield Quest",
+            "title": "Tough Shield Quest", "why_for_you": "Hard but doable.", "target_level": 16,
+            "coord_x": 55.0, "coord_y": 60.0,
+        }))
+        d_red = win.engine.discoveries.add(sanitize_discovery({
+            "category": "rares", "zone": "Testvale", "subject": "Overlevel Drake",
+            "title": "Overlevel Drake (Level 18 Rare)", "why_for_you": "Too high right now.", "target_level": 18,
+            "coord_x": 65.0, "coord_y": 70.0,
+        }))
+
+        win._render_discoveries(preserve_scroll=False)
+        win.root.update()
+
+        # 1. Red (+5) card is hidden by default with 1-click Show all bar; Yellow/Green/Orange color-coded!
+        assert win._hidden_red_count == 1
+        assert len(win._discovery_widgets) == 3
+        assert d_red["id"] not in win._discovery_order
+        assert win._scouts_red_footer is not None
+        assert "1 red hidden" in win._cards_header_var.get()
+        title_colors = {lbl.cget("text"): lbl.cget("fg") for lbl in win._discovery_title_labels}
+        assert any("[Lv 13]" in t and fg == difficulty_color("yellow") for t, fg in title_colors.items())
+        assert any("[Lv 9]" in t and fg == difficulty_color("green") for t, fg in title_colors.items())
+        assert any("[Lv 16]" in t and fg == difficulty_color("orange") for t, fg in title_colors.items())
+
+        # Narrow-width safety: title label stays strictly to the left of right-side action buttons!
+        win.bounds = {"x": 60, "y": 60, "width": ACTIVE_MINIMUM[0], "height": ACTIVE_MINIMUM[1]}
+        win._place()
+        win.root.update()
+        for lbl in win._discovery_title_labels:
+            hdr = lbl.master
+            actions = next(ch for ch in hdr.winfo_children() if ch is not lbl)
+            assert lbl.winfo_x() + lbl.winfo_width() <= actions.winfo_x() + 1
+
+        # 2. Show all reveals Red card sorted last and colored Red!
+        win.set_scouts_hide_red(False)
+        win.root.update()
+        assert win._hidden_red_count == 0
+        assert len(win._discovery_widgets) == 4
+        assert win._discovery_order[-1] == d_red["id"]
+        assert any("[Lv 18]" in lbl.cget("text") and lbl.cget("fg") == difficulty_color("red") for lbl in win._discovery_title_labels)
+
+        # 3. Re-enabling hide_red then dinging to level 14 turns Lvl 18 from Red to Orange automatically!
+        win.set_scouts_hide_red(True)
+        win.root.update()
+        assert win._hidden_red_count == 1
+        win.engine.narrative.data["character"]["level"] = 14
+        win._handle_engine_event({"kind": "narrative_updated"})
+        win.root.update()
+        assert win._hidden_red_count == 0
+        assert len(win._discovery_widgets) == 4
+        assert any("[Lv 18]" in lbl.cget("text") and lbl.cget("fg") == difficulty_color("orange") for lbl in win._discovery_title_labels)
+
+        # 4. Pop out Scouts into separate ScoutsWindow -> main chat reclaims 100% space + toolbar button appears!
+        win.set_scouts_detached(True)
+        win.root.update()
+        assert win.engine.scouts_detached is True
+        assert not win.cards_frame.winfo_manager()
+        assert win.scouts_toggle_button.winfo_manager()
+        assert win._scouts_window is not None and win._scouts_window.visible is True
+        assert len(win._discovery_widgets) == 4
+        assert all(w.master is win._scouts_window.inner for w in win._discovery_widgets)
+
+        # Live theme switch updates ScoutsWindow cleanly; hide/toggle works; Simple Chat hides & restores it!
+        manager.preview_interface({"theme": "modern", "opacity": 92, "opaque_active": True})
+        win.root.update()
+        manager.preview_interface({"theme": "classic", "opacity": 100, "opaque_active": False})
+        win.root.update()
+
+        assert win.toggle_scouts_window() is False
+        assert win._scouts_window.visible is False
+        assert win.toggle_scouts_window() is True
+        assert win._scouts_window.visible is True
+
+        # 5. Dock back into main window -> closes ScoutsWindow and renders all 4 cards inline again!
+        # Scouts button stays visible on the Quick-Action bar so Scouts is always 1 click away!
+        win.set_scouts_detached(False)
+        win.root.update()
+        assert win._scouts_window is None
+        assert win.scouts_toggle_button.winfo_manager()
+        assert win.commands_button.winfo_manager()
+        assert win.sync_button.winfo_manager()
+        assert win.gear_button.winfo_manager()
+        assert win.cards_frame.winfo_manager()
+        assert len(win._discovery_widgets) == 4
+        assert all(w.master is win._cards_inner for w in win._discovery_widgets)
+
+        # 6. Pop out again, then verify Simple Chat hides ScoutsWindow & action_bar (keeping Commands in simple_bar) and restores them on exit!
+        win.set_scouts_detached(True)
+        win.root.update()
+        assert win._scouts_window is not None and win._scouts_window.visible is True
+        win.set_simple_mode(True)
+        win.root.update()
+        assert win._scouts_window.visible is False
+        assert not win.scouts_toggle_button.winfo_manager()
+        assert win.simple_commands_button.winfo_manager()
+        win.set_simple_mode(False)
+        win.root.update()
+        assert win._scouts_window.visible is True
+        assert win.scouts_toggle_button.winfo_manager()
+
+        # 6b. Even at 0 scouts while docked, clicking Scouts on the main bar reveals the Scouts panel with Scout now!
+        win.set_scouts_detached(False)
+        win.root.update()
+        assert len(win.engine.discoveries.active()) == 0
+        assert not win.cards_frame.winfo_manager()
+        assert win.toggle_scouts_panel() is True
+        win.root.update()
+        assert win.cards_frame.winfo_manager()
+        assert win._scouts_empty_label is not None
+        assert win.toggle_scouts_panel() is False
+        win.root.update()
+
+        # 7. Command library reachable from Settings menu AND `/commands <query>` in chat; Search online drafts cleanly!
+        assert "Command library…" in _menu_labels(win.options_menu)
+        assert win.send_text("/commands flicker") is True
+        _pump(win, steps=6)
+        dlg = manager._command_library_dialog
+        assert dlg is not None and dlg.root.winfo_exists()
+        assert dlg.query.get() == "flicker"
+        assert any(m.key == "ResampleSharpness" for m in dlg.matches)
+        dlg.research()
+        win.root.update()
+        assert "flicker" in win.editor.get("1.0", "end-1c").lower()
+        dlg.close()
+        assert manager._command_library_dialog is None
+
+        # 8. Collapsible Q&A turn cards: 2 turns -> Collapse older collapses Turn 1 (elide=True) & Ctrl+F auto-expands it!
+        win.send_text("First synthetic question about Testvale?")
+        _pump(win, steps=12)
+        win.send_text("Second synthetic question about gear?")
+        _pump(win, steps=12)
+        cards_with_body = [c for c in win._turn_cards if c["has_body"]]
+        assert len(cards_with_body) >= 2
+        assert win.collapse_turns_btn.winfo_manager()
+        assert str(win.collapse_turns_btn.cget("text")) == "Collapse older"
+        win.toggle_older_turns()
+        win.root.update()
+        older_card = cards_with_body[0]
+        latest_card = cards_with_body[-1]
+        assert older_card["collapsed"] is True
+        assert latest_card["collapsed"] is False
+        assert bool(int(win.transcript.tag_cget(older_card["body_tag"], "elide"))) is True
+        assert str(win.collapse_turns_btn.cget("text")) == "Expand all"
+        # Ctrl+F matching text inside a collapsed turn auto-expands it!
+        win.show_find()
+        win.find_query.set("Command library")
+        win.root.update()
+        assert older_card["collapsed"] is False
+        assert bool(int(win.transcript.tag_cget(older_card["body_tag"], "elide"))) is False
+        win.hide_find()
+    finally:
+        manager.close()

@@ -511,3 +511,55 @@ def test_player_coords_proximity_bearings_and_zone_clearing():
         "activity_summary": "Crossed border.", "confidence": "high",
     }, now=now + 30)
     assert nar.data["character"]["coords"] is None
+
+
+def test_discovery_difficulty_colors_level_extraction_and_range_gate(tmp_path):
+    from wow_helper.active_state import (
+        difficulty_color,
+        discovery_difficulty,
+        is_discovery_in_level_range,
+        sanitize_target_level,
+    )
+
+    # WoW quest difficulty tiers relative to a synthetic level 13 character:
+    assert discovery_difficulty({"target_level": 5}, 13)["tier"] == "gray"
+    assert discovery_difficulty({"target_level": 9}, 13)["tier"] == "green"
+    assert discovery_difficulty({"target_level": 13}, 13)["tier"] == "yellow"
+    assert discovery_difficulty({"target_level": 16}, 13)["tier"] == "orange"
+    red_diff = discovery_difficulty({"target_level": 18}, 13)
+    assert red_diff["tier"] == "red" and red_diff["out_of_range"] is True
+    assert red_diff["badge"] == "Lv 18"
+    assert difficulty_color("green") == "#4cd964"
+    assert difficulty_color("yellow") == "#ffd100"
+    assert difficulty_color("orange") == "#ff8b38"
+    assert difficulty_color("red") == "#ff4d4d"
+    assert difficulty_color("gray") == "#9a958b"
+    assert difficulty_color("unknown") is None
+
+    # Safe target_level extraction: structured wins, title fallback works, player phrasing in why_for_you is ignored!
+    assert sanitize_target_level({"target_level": 15, "title": "Synthetic Mob (Level 22 Rare)"}) == 15
+    assert sanitize_target_level({"title": "Synthetic Hound (Level 18 Rare)", "why_for_you": "Drops loot."}) == 18
+    assert sanitize_target_level({"title": "Synthetic Belt", "why_for_you": "Upgrade for level 24 Mage."}) is None
+    assert sanitize_target_level({"title": "Synthetic Chain", "why_for_you": "Level 20 quest starter in camp."}) == 20
+
+    # Incoming range guardrail drops > +5 above player level while keeping attainable and utility items.
+    assert is_discovery_in_level_range({"target_level": 16}, 13) is True
+    assert is_discovery_in_level_range({"target_level": 18}, 13) is True
+    assert is_discovery_in_level_range({"target_level": 19}, 13) is False
+    assert is_discovery_in_level_range({"target_level": 26}, 13) is False
+    assert is_discovery_in_level_range({"target_level": None}, 13) is True
+
+    # New Scouts window/filter config fields persist cleanly across save/load.
+    cfg_path = tmp_path / "scouts-cfg.json"
+    cfg = load_active_config(cfg_path)
+    assert cfg["scouts_detached"] is False
+    assert cfg["scouts_hide_red"] is True
+    assert cfg["scouts_bounds"] is None
+    cfg["scouts_detached"] = True
+    cfg["scouts_hide_red"] = False
+    cfg["scouts_bounds"] = {"x": 700, "y": 40, "width": 400, "height": 560}
+    save_active_config(cfg, cfg_path)
+    reloaded = load_active_config(cfg_path)
+    assert reloaded["scouts_detached"] is True
+    assert reloaded["scouts_hide_red"] is False
+    assert reloaded["scouts_bounds"] == {"x": 700, "y": 40, "width": 400, "height": 560}
