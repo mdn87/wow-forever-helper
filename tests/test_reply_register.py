@@ -456,10 +456,10 @@ def test_prompt_wiring_cli_new_resume_simple_and_schemas(tmp_path):
         build_vision_prompt,
     )
 
-    # Schemas stay unchanged (no extra fields added for register).
+    # Schemas stay explicit (no extra register-only fields added; target_level drives WoW difficulty colors).
     assert set(DISCOVERY_BATCH_SCHEMA["properties"]["discoveries"]["items"]["required"]) == {
         "category", "zone", "subject", "title", "why_for_you",
-        "location_hint", "coord_x", "coord_y", "confidence", "sources",
+        "location_hint", "coord_x", "coord_y", "target_level", "confidence", "sources",
     }
     assert set(VISION_DELTA_SCHEMA["required"]) == {
         "screen_type", "zone_hint", "subzone_hint", "player_coord_x", "player_coord_y",

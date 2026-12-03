@@ -623,3 +623,64 @@ def test_anti_spam_kickoff_cooldown_new_session_and_relog_gates(tmp_path):
         assert len(runner2.calls) == 1
     finally:
         engine2.close()
+
+
+def test_scout_prompt_level_band_and_overlevel_filter(tmp_path):
+    import json
+    from wow_helper.active_engine import build_scout_prompt
+
+    prompt = build_scout_prompt(
+        "rares",
+        {"edition": "Classic Forever", "character": {"level": 13, "player_class": "Paladin", "zone": "Testvale"}},
+    )
+    assert "Player is level 13" in prompt
+    assert "levels 10 and 16" in prompt
+    assert "level 18+" in prompt
+    assert "target_level" in prompt
+
+    runner = FakeRunner(discoveries=[[
+        {
+            "category": "rares", "zone": "Testvale", "subject": "Synthetic Attainable Rare",
+            "title": "Synthetic Attainable Rare", "why_for_you": "Good level 14 rare drop.",
+            "location_hint": "South road", "coord_x": 40.0, "coord_y": 50.0,
+            "target_level": 14, "confidence": "high",
+            "sources": ["https://www.wowhead.com/classic/npc=81001"],
+        },
+        {
+            "category": "rares", "zone": "Testvale", "subject": "Synthetic Skull Rare",
+            "title": "Synthetic Skull Rare (Level 26 Rare)", "why_for_you": "Way too high.",
+            "location_hint": "North keep", "coord_x": 70.0, "coord_y": 20.0,
+            "target_level": 26, "confidence": "high",
+            "sources": ["https://www.wowhead.com/classic/npc=81002"],
+        },
+        {
+            "category": "professions", "zone": "Testvale", "subject": "Synthetic Trainer",
+            "title": "Synthetic Trainer", "why_for_you": "Handy trainer in town.",
+            "location_hint": "Town square", "coord_x": 50.0, "coord_y": 50.0,
+            "target_level": None, "confidence": "high",
+            "sources": ["https://www.wowhead.com/classic/npc=81003"],
+        },
+    ]])
+    engine = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        runner=runner,
+        roots_fn=lambda _c=None: [],
+    )
+    try:
+        engine.narrative.data["character"]["level"] = 13
+        engine.narrative.data["character"]["zone"] = "Testvale"
+        engine.set_armed(True)
+        assert engine.poll_nearby(reason="manual", force=True) >= 1
+        _wait_idle(engine)
+        titles = [d["title"] for d in engine.discoveries.active()]
+        assert "Synthetic Attainable Rare" in titles
+        assert "Synthetic Trainer" in titles
+        assert not any("Skull" in t for t in titles)
+        trace_path = engine.store.session_dir(engine.meta["id"]) / "trace.jsonl"
+        events = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert any(e.get("kind") == "discovery_filtered_level" and e.get("target_level") == 26 for e in events)
+    finally:
+        engine.close()

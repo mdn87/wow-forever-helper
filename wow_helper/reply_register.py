@@ -104,7 +104,8 @@ ACTIVE_MAIN_SYSTEM_PROMPT = (
 
 SCOUT_CARD_REGISTER = (
     "Card language (glanceable while playing):\n"
-    "- `title`: identification-first short label with the canonical NPC, quest, or item name (no filler or hype).\n"
+    "- `title`: identification-first short label with the canonical NPC, quest, or item name (no filler, hype, or repeated level suffix).\n"
+    "- `target_level`: exact integer WoW mob, quest, or unlock level (e.g. 14), or null if level-agnostic (trainer, vendor, flight path).\n"
     "- `why_for_you`: 1 plain sentence with the payoff or action for this class/level, keeping exact names and noting Classic Era vs Classic Forever caveats instead of guessing.\n"
     "- `location_hint`: 1 brief landmark or subzone phrase; never invent coordinates."
 )
