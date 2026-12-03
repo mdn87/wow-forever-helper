@@ -9,8 +9,8 @@
 
 Open **Settings → AI access & API key…** inside the Active Companion (available in both Beginner and Advanced modes):
 
-1. **Tester / Sponsored Key (`sponsored`)** — Connects to the operator's thin Cloudflare Worker gateway. Your real provider API key stays strictly on the server; each tester gets one revocable, USD-capped key encoded into a single pasteable invite token (`wfh1:...`).
-2. **Bring Your Own Key (`byok`)** — Pay-per-token alternative to a monthly AI subscription. Built-in presets cover **Anthropic Direct**, **OpenRouter**, **OpenAI Direct**, **Google Gemini (OpenAI-compat)**, and **Custom HTTPS endpoints** in either `anthropic` or `openai` protocol.
+1. **Tester / Sponsored Key (`sponsored`)** — Connects to the operator's thin Cloudflare Worker gateway (OpenAI primary via `/v1/chat/completions` and `/v1/responses`; Anthropic retained as an optional, disabled provider with `ENABLE_ANTHROPIC = "false"` and zero automatic fallback). Your real provider API key stays strictly on the server; each tester gets one revocable, USD-capped key encoded into a single pasteable invite token (`wfh1:...`).
+2. **Bring Your Own Key (`byok`)** — Pay-per-token alternative to a monthly AI subscription. Built-in presets cover **OpenAI Direct** (default), **OpenRouter**, **Google Gemini (OpenAI-compat)**, **Custom HTTPS endpoints**, and optional **Anthropic Direct**.
 3. **Local Subscription CLI (`byos`)** — Uses an existing signed-in `claude` (Claude Code), `codex` (Codex CLI), or `agy` (Antigravity CLI) session on the machine with zero API billing.
 
 ---
@@ -22,8 +22,9 @@ Open **Settings → AI access & API key…** inside the Active Companion (availa
 - **No local paths in API prompts:** In API mode, screenshots are downscaled locally (default max width `1280px` JPEG) and sent inline as base64 image blocks—never via local file paths—and past screenshots are stripped before persisting local multi-turn history (`api_messages.json`).
 - **Zero-content gateway logging:** The Cloudflare Worker D1 schema ([schema.sql](../gateway/cloudflare-worker/schema.sql)) stores **only** SHA-256 key hashes, budget caps, and numeric usage metadata (`tier`, `model`, token counts, web-search count, microdollar estimate, HTTP status, latency). Prompts, screenshots, and replies are never logged or stored.
 - **Defense against runaway spend:**
-  - Server-side hard USD cap (`HTTP 402 budget_exceeded`), per-minute RPM limit, model allowlist, and output-token clamp.
-  - Client-side cost-saving tiered defaults (`claude-haiku-5-5` / `gpt-4.1-mini` / `gemini-2.5-flash` for Kickoff, 30s Vision, Scouts, and delegated `web_lookup` searches; flagship `claude-sonnet-5-5` / GPT-4.1 / Pro for Main Chat, with Anthropic ephemeral prompt caching across tools, system prompt, conversation history, and multi-round tool results).
+  - Server-side atomic pre-request credit reservation (`inflight_reservations` + `reserved_usd_micros` in D1) and atomic in-flight RPM slot gating before forwarding upstream, with post-response reconciliation and stale-reservation expiry — prevents concurrent request bursts from exceeding a key's USD cap or RPM limit (`HTTP 402` / `HTTP 429`).
+  - Hard output-token clamp, model allowlist, and zero cross-provider automatic fallback (`ENABLE_ANTHROPIC = "false"` by default).
+  - Client-side low-cost, low-latency OpenAI defaults (`gpt-4.1-mini` for Main Chat, 30s Vision, Scouts, and delegated `web_lookup` searches via `/v1/responses` with `store: false`; `gpt-4.1-nano` for Kickoff and Simple Chat `Quick`). Optional Anthropic path retains 4-breakpoint ephemeral prompt caching and Haiku-delegated `web_lookup`.
   - Client-side anti-spam & relog gates: persisted 3-minute AI kickoff cooldown (falls back to zero-token local baseline when triggered repeatedly or across restarts), empty-session reuse and 10-second button cooldown on New Session / New Chat, 45-second relog settle window deferring automatic scouts during rapid character switching, and manual lookup button debounces.
   - Automatic pause of the 30-second Visual Observer on `HTTP 402` / budget cap so capped keys never poll repeatedly.
   - One-click **Apply default WoW chat-box mask** inside the AI Access dialog to black out whispers/guild chat locally before capture upload.
@@ -50,13 +51,13 @@ Files live in `gateway/cloudflare-worker/`. Never commit `wrangler.toml` (it is 
    npx wrangler d1 execute wow-companion-gateway --remote --file=./schema.sql
    ```
 
-3. **Set Worker secrets (never committed to git):**
+3. **Set Worker secrets (never committed to git; prefer `glas run` → `wrangler secret bulk`):**
 
    ```console
    npx wrangler secret put ADMIN_TOKEN
-   npx wrangler secret put ANTHROPIC_API_KEY
-   # Optional if also forwarding OpenAI / OpenRouter / Gemini:
    npx wrangler secret put OPENAI_API_KEY
+   # Optional only if you explicitly set ENABLE_ANTHROPIC = "true":
+   npx wrangler secret put ANTHROPIC_API_KEY
    ```
 
 4. **Deploy:**
@@ -77,7 +78,7 @@ All admin routes require `Authorization: Bearer <ADMIN_TOKEN>`.
   curl -X POST https://your-gateway.example.workers.dev/admin/keys \
     -H "Authorization: Bearer $ADMIN_TOKEN" \
     -H "Content-Type: application/json" \
-    -d '{"label":"tester-01","budget_usd":5.0,"rpm_limit":30,"protocol":"anthropic","expires_days":30}'
+    -d '{"label":"tester-01","budget_usd":5.0,"rpm_limit":30,"protocol":"openai","expires_days":30}'
   ```
 
   Send **only** the returned `invite_token` (`wfh1:...`) privately to your tester. The raw key is hashed immediately and cannot be read back later.

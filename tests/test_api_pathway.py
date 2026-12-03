@@ -196,8 +196,7 @@ def test_anthropic_runner_tools_vision_downscale_history_and_errors(tmp_path):
     store = CredentialStore(tmp_path / "creds.json")
     store.save(SYNTH_GW_KEY)
     runner = DirectAPIRunner(credential_store=store, transport=transport)
-    cfg = default_api_config("gateway")
-    cfg["base_url"] = SYNTH_GW_URL
+    cfg = normalize_api_config({"preset": "gateway", "protocol": "anthropic", "base_url": SYNTH_GW_URL})
 
     # Build a synthetic ActiveToolRuntime
     engine = ActiveCompanionEngine(
@@ -265,6 +264,7 @@ def test_anthropic_runner_tools_vision_downscale_history_and_errors(tmp_path):
     # Retired Anthropic aliases auto-migrate cleanly during config normalization.
     migrated = normalize_api_config({
         "preset": "gateway",
+        "protocol": "anthropic",
         "main_model": "claude-sonnet-4-5",
         "kickoff_model": "claude-haiku-4-5",
         "vision_model": "claude-3-5-haiku-latest",
@@ -370,8 +370,7 @@ def test_anthropic_haiku_web_lookup_delegation_and_prompt_cache_breakpoints(tmp_
     store = CredentialStore(tmp_path / "creds.json")
     store.save(SYNTH_GW_KEY)
     runner = DirectAPIRunner(credential_store=store, transport=transport)
-    cfg = default_api_config("gateway")
-    cfg["base_url"] = SYNTH_GW_URL
+    cfg = normalize_api_config({"preset": "gateway", "protocol": "anthropic", "base_url": SYNTH_GW_URL})
 
     engine = ActiveCompanionEngine(
         session_root=tmp_path / "sessions",
@@ -539,6 +538,152 @@ def test_openai_compatible_openrouter_tools_web_plugin_and_usage_check(tmp_path)
     engine.close()
 
 
+def test_openai_gateway_web_lookup_multiround_cost_sum_and_protocol_models(tmp_path):
+    from wow_helper.api_client import gateway_models_for_protocol, supports_api_web_research
+
+    assert default_api_config("gateway")["protocol"] == "openai"
+    assert default_api_config("gateway")["main_model"] == "gpt-4.1-mini"
+    assert default_api_config("gateway")["kickoff_model"] == "gpt-4.1-nano"
+    assert gateway_models_for_protocol("openai")["main_model"] == "gpt-4.1-mini"
+    assert gateway_models_for_protocol("anthropic")["main_model"] == "claude-sonnet-5-5"
+    assert supports_api_web_research(default_api_config("gateway"), access_mode="sponsored") is True
+    assert supports_api_web_research(default_api_config("openai"), access_mode="byok") is True
+    assert supports_api_web_research(default_api_config("openrouter"), access_mode="byok") is True
+    assert supports_api_web_research(default_api_config("gemini"), access_mode="byok") is False
+
+    calls = []
+    responses = [
+        # Round 1: gpt-4.1-mini calls local command tool + web_lookup
+        (
+            200,
+            {"x-wfh-remaining-usd": "4.9995", "x-wfh-turn-cost-usd": "0.0005"},
+            json.dumps({
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_cmd",
+                                "type": "function",
+                                "function": {"name": "search_command_library", "arguments": json.dumps({"query": "flicker"})},
+                            },
+                            {
+                                "id": "call_web",
+                                "type": "function",
+                                "function": {"name": "web_lookup", "arguments": json.dumps({"query": "Classic Forever Red Linen Goods"})},
+                            },
+                        ],
+                    },
+                }],
+                "usage": {"prompt_tokens": 500, "completion_tokens": 40, "prompt_tokens_details": {"cached_tokens": 200}},
+            }).encode("utf-8"),
+        ),
+        # Delegated OpenAI Responses API web_search sub-call
+        (
+            200,
+            {"x-wfh-remaining-usd": "4.9893", "x-wfh-turn-cost-usd": "0.0102"},
+            json.dumps({
+                "id": "resp_web_1",
+                "status": "completed",
+                "output": [
+                    {"id": "ws_1", "type": "web_search_call", "status": "completed"},
+                    {
+                        "id": "msg_w1",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{
+                            "type": "output_text",
+                            "text": "Turn in Red Linen Goods at Eastvale Logging Camp.",
+                            "annotations": [{"type": "url_citation", "url": "https://www.wowhead.com/classic/quest=83"}],
+                        }],
+                    },
+                ],
+                "usage": {"input_tokens": 600, "input_tokens_details": {"cached_tokens": 100}, "output_tokens": 60},
+            }).encode("utf-8"),
+        ),
+        # Round 2: final gpt-4.1-mini reply
+        (
+            200,
+            {"x-wfh-remaining-usd": "4.9889", "x-wfh-turn-cost-usd": "0.0004"},
+            json.dumps({
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "Turn in Red Linen Goods at Eastvale Logging Camp."},
+                }],
+                "usage": {"prompt_tokens": 800, "completion_tokens": 35, "prompt_tokens_details": {"cached_tokens": 500}},
+            }).encode("utf-8"),
+        ),
+        # Extra call: verify gpt-5-mini uses max_completion_tokens instead of max_tokens
+        (
+            200,
+            {},
+            json.dumps({
+                "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "GPT-5 mini works."}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 15},
+            }).encode("utf-8"),
+        ),
+    ]
+
+    def transport(method, url, headers, body, timeout):
+        calls.append({"method": method, "url": url, "headers": dict(headers), "body": json.loads(body.decode("utf-8")) if body else None})
+        return responses.pop(0)
+
+    store = CredentialStore(tmp_path / "creds.json")
+    store.save(SYNTH_GW_KEY)
+    runner = DirectAPIRunner(credential_store=store, transport=transport)
+    cfg = default_api_config("gateway")
+    cfg["base_url"] = SYNTH_GW_URL
+
+    engine = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        credential_path=tmp_path / "creds.json",
+        roots_fn=lambda _c=None: [],
+    )
+    tool_rt = ActiveToolRuntime(
+        engine.store, engine.meta["id"],
+        settings_path=engine.settings_path, config_path=engine.config_path,
+        journal_storage=engine.journal_storage, roots_fn=lambda _c=None: [],
+    )
+    res = runner.run_api_turn(
+        api_config=cfg,
+        access_mode="sponsored",
+        tier="main",
+        prompt="Where do I turn in Red Linen Goods?",
+        web_research=True,
+        tool_runtime=tool_rt,
+    )
+    assert "Eastvale" in res["text"]
+    assert res["model"] == "gpt-4.1-mini"
+    assert calls[0]["url"] == f"{SYNTH_GW_URL}/v1/chat/completions"
+    assert any(t["function"]["name"] == "web_lookup" for t in calls[0]["body"]["tools"])
+    assert calls[1]["url"] == f"{SYNTH_GW_URL}/v1/responses"
+    assert calls[1]["body"]["store"] is False
+    assert calls[1]["body"]["tools"] == [{"type": "web_search"}]
+    # PR #51 P2: gateway turn cost sums across all HTTP rounds AND delegated web_lookup!
+    assert res["usage"]["web_searches"] == 1
+    assert res["gateway"]["turn_cost_usd"] == pytest.approx(0.0111)
+    assert res["usage"]["est_usd"] == pytest.approx(0.0111)
+    assert res["gateway"]["remaining_usd"] == 4.9889
+
+    g5 = runner.run_api_turn(
+        api_config=cfg,
+        access_mode="sponsored",
+        tier="main",
+        model_override="gpt-5-mini",
+        prompt="Quick check",
+        web_research=False,
+    )
+    assert g5["text"] == "GPT-5 mini works."
+    assert "max_completion_tokens" in calls[3]["body"]
+    assert "max_tokens" not in calls[3]["body"]
+    engine.close()
+
+
 def test_engine_sponsored_api_loop_usage_review_and_402_auto_pause(tmp_path):
     calls = []
 
@@ -551,43 +696,48 @@ def test_engine_sponsored_api_loop_usage_review_and_402_auto_pause(tmp_path):
             }).encode("utf-8")
         tier = headers.get("X-WFH-Tier")
         if tier == "kickoff":
-            return 200, {"x-wfh-remaining-usd": "4.61", "x-wfh-turn-cost-usd": "0.001"}, json.dumps({
-                "stop_reason": "end_turn",
-                "content": [{"type": "text", "text": "Welcome tester! Ready to observe your WoW session."}],
-                "usage": {"input_tokens": 120, "output_tokens": 20},
+            return 200, {"x-wfh-remaining-usd": "4.6199", "x-wfh-turn-cost-usd": "0.0001"}, json.dumps({
+                "choices": [{"message": {"role": "assistant", "content": "Welcome tester! Ready to observe your WoW session."}}],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 20},
             }).encode("utf-8")
         if tier == "vision" and len([c for c in calls if c["headers"].get("X-WFH-Tier") == "vision"]) == 1:
-            return 200, {"x-wfh-remaining-usd": "4.60", "x-wfh-turn-cost-usd": "0.003"}, json.dumps({
-                "stop_reason": "tool_use",
-                "content": [{
-                    "type": "tool_use",
-                    "id": "v1",
-                    "name": "submit_structured_output",
-                    "input": {
-                        "screen_type": "gameplay", "zone_hint": "Testvale", "subzone_hint": None,
-                        "player_coord_x": 50.0, "player_coord_y": 50.0,
-                        "character_hints": {"level": 24, "player_class": "Mage", "role": "dps"},
-                        "activity_summary": "Running along road in Testvale.",
-                        "visible_quests_or_targets": [], "confidence": "high", "needs_clarification": None,
+            return 200, {"x-wfh-remaining-usd": "4.619", "x-wfh-turn-cost-usd": "0.0009"}, json.dumps({
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": json.dumps({
+                            "screen_type": "gameplay", "zone_hint": "Testvale", "subzone_hint": None,
+                            "player_coord_x": 50.0, "player_coord_y": 50.0,
+                            "character_hints": {"level": 24, "player_class": "Mage", "role": "dps"},
+                            "activity_summary": "Running along road in Testvale.",
+                            "visible_quests_or_targets": [], "confidence": "high", "needs_clarification": None,
+                        }),
                     },
                 }],
-                "usage": {"input_tokens": 800, "output_tokens": 70},
+                "usage": {"prompt_tokens": 800, "completion_tokens": 70},
             }).encode("utf-8")
         if tier == "scout":
-            return 200, {"x-wfh-remaining-usd": "4.59", "x-wfh-turn-cost-usd": "0.01"}, json.dumps({
-                "stop_reason": "tool_use",
-                "content": [{
-                    "type": "tool_use",
-                    "id": "s1",
-                    "name": "submit_structured_output",
-                    "input": {"discoveries": [{
-                        "category": "rares", "zone": "Testvale", "subject": "Frostfang",
-                        "title": "Synthetic Frostfang", "why_for_you": "Drops cloth belt.",
-                        "location_hint": "North ridge", "coord_x": 52.0, "coord_y": 48.0,
-                        "confidence": "high", "sources": ["https://www.wowhead.com/classic/npc=91234"],
-                    }]},
-                }],
-                "usage": {"input_tokens": 700, "output_tokens": 90, "server_tool_use": {"web_search_requests": 1}},
+            return 200, {"x-wfh-remaining-usd": "4.608", "x-wfh-turn-cost-usd": "0.011"}, json.dumps({
+                "id": "resp_scout_1",
+                "status": "completed",
+                "output": [
+                    {"id": "ws_s1", "type": "web_search_call", "status": "completed"},
+                    {
+                        "id": "msg_s1",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{
+                            "type": "output_text",
+                            "text": json.dumps({"discoveries": [{
+                                "category": "rares", "zone": "Testvale", "subject": "Frostfang",
+                                "title": "Synthetic Frostfang", "why_for_you": "Drops cloth belt.",
+                                "location_hint": "North ridge", "coord_x": 52.0, "coord_y": 48.0,
+                                "confidence": "high", "sources": ["https://www.wowhead.com/classic/npc=91234"],
+                            }]}),
+                        }],
+                    },
+                ],
+                "usage": {"input_tokens": 700, "output_tokens": 90},
             }).encode("utf-8")
         # Second vision tick triggers hard budget cap -> HTTP 402!
         return 402, {"x-wfh-budget-usd": "5.0", "x-wfh-spent-usd": "5.0", "x-wfh-remaining-usd": "0.0"}, json.dumps({
@@ -623,21 +773,28 @@ def test_engine_sponsored_api_loop_usage_review_and_402_auto_pause(tmp_path):
     assert check_info["remaining_usd"] == 4.62
     assert "$4.62 left" in engine.api_status_summary()
 
-    # Kickoff runs via API
+    # Kickoff runs via OpenAI gateway on gpt-4.1-nano
     engine.run_kickoff()
     evts = _drain(engine, expect_kinds={"message"})
     assert any(e.get("role") == "kickoff" and "Welcome tester" in e.get("text", "") for e in evts)
+    kickoff_call = next(c for c in calls if c["headers"].get("X-WFH-Tier") == "kickoff")
+    assert kickoff_call["body"]["model"] == "gpt-4.1-nano"
 
     # Visual tick 1 succeeds with inline image (no local Windows path leaked in prompt!)
+    # and triggers OpenAI Responses API scout with native web_search!
     engine.set_armed(True)
     engine.trigger_visual_tick(force=True)
     evts = _drain(engine, expect_kinds={"narrative_updated"})
     time.sleep(0.25)  # allow triggered scout to finish
     _drain(engine, timeout=0.4)
     vision_call = next(c for c in calls if c["headers"].get("X-WFH-Tier") == "vision")
-    vision_prompt_text = vision_call["body"]["messages"][0]["content"][1]["text"]
+    assert vision_call["body"]["model"] == "gpt-4.1-mini"
+    vision_prompt_text = vision_call["body"]["messages"][1]["content"][0]["text"]
     assert "Inspect the attached game screenshot" in vision_prompt_text
     assert str(tmp_path) not in vision_prompt_text
+    scout_call = next(c for c in calls if c["headers"].get("X-WFH-Tier") == "scout")
+    assert scout_call["url"] == f"{SYNTH_GW_URL}/v1/responses"
+    assert scout_call["body"]["tools"] == [{"type": "web_search"}]
 
     # session_review aggregates API usage cleanly with zero secrets/paths.
     review = session_review(tmp_path / "sessions")
@@ -658,9 +815,9 @@ def test_api_cli_subcommands(tmp_path, capsys):
     cfg_path = tmp_path / "active-companion.json"
     cred_path = tmp_path / "api-credentials.json"
 
-    # 1. make-invite
+    # 1. make-invite (OpenAI default protocol -> configures OpenAI tier models automatically, fixing PR #51 P2!)
     rc = cli.api_cli(
-        SimpleNamespace(api_action="make-invite", url=SYNTH_GW_URL, protocol="anthropic", label="tester-02"),
+        SimpleNamespace(api_action="make-invite", url=SYNTH_GW_URL, protocol="openai", label="tester-02"),
         config_path=cfg_path, credential_path=cred_path, stdin_text=SYNTH_GW_KEY,
     )
     assert rc == 0
@@ -676,8 +833,12 @@ def test_api_cli_subcommands(tmp_path, capsys):
     assert rc == 0
     cfg_out = json.loads(capsys.readouterr().out)
     assert cfg_out["access_mode"] == "sponsored"
+    assert cfg_out["protocol"] == "openai"
     assert cfg_out["label"] == "tester-02"
     assert SYNTH_GW_KEY not in json.dumps(cfg_out)
+    saved_cfg = load_active_config(cfg_path)
+    assert saved_cfg["api"]["main_model"] == "gpt-4.1-mini"
+    assert saved_cfg["api"]["kickoff_model"] == "gpt-4.1-nano"
 
     # 3. status --check with fake gateway transport
     def fake_transport(method, url, headers, body, timeout):
@@ -707,10 +868,9 @@ def test_ai_access_dialog_onboarding_byok_byos_and_review_ui(desktop, tmp_path):
             return 200, {}, json.dumps({
                 "label": "tester-ui", "budget_usd": 5.0, "spent_usd": 0.38, "remaining_usd": 4.62,
             }).encode("utf-8")
-        return 200, {"x-wfh-remaining-usd": "4.60", "x-wfh-turn-cost-usd": "0.02"}, json.dumps({
-            "stop_reason": "end_turn",
-            "content": [{"type": "text", "text": "API companion reply works!"}],
-            "usage": {"input_tokens": 200, "output_tokens": 30},
+        return 200, {"x-wfh-remaining-usd": "4.618", "x-wfh-turn-cost-usd": "0.002"}, json.dumps({
+            "choices": [{"message": {"role": "assistant", "content": "API companion reply works!"}}],
+            "usage": {"prompt_tokens": 200, "completion_tokens": 30},
         }).encode("utf-8")
 
     root = tk.Toplevel(parent)
@@ -744,10 +904,13 @@ def test_ai_access_dialog_onboarding_byok_byos_and_review_ui(desktop, tmp_path):
         win.show_api_access()
         dlg = win._api_access_dialog
         assert dlg is not None
-        invite = encode_invite_token(SYNTH_GW_URL, SYNTH_GW_KEY, protocol="anthropic", label="tester-ui")
+        invite = encode_invite_token(SYNTH_GW_URL, SYNTH_GW_KEY, protocol="openai", label="tester-ui")
         detected = dlg.apply_pasted_text(invite)
         assert detected is not None and detected["kind"] == "invite"
         assert dlg.mode_var.get() == "sponsored"
+        assert dlg.protocol_var.get() == "openai"
+        assert dlg.main_model_var.get() == "gpt-4.1-mini"
+        assert dlg.kickoff_model_var.get() == "gpt-4.1-nano"
         assert dlg.base_url_var.get() == SYNTH_GW_URL
         assert dlg.label_var.get() == "tester-ui"
 

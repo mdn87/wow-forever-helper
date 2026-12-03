@@ -16,7 +16,7 @@ Mint one revocable, USD-capped tester key (for example a $5.00 cap, 30-day expir
 curl -X POST https://your-gateway.example.workers.dev/admin/keys \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"label":"tester-01","budget_usd":5.0,"rpm_limit":30,"protocol":"anthropic","expires_days":30}'
+  -d '{"label":"tester-01","budget_usd":5.0,"rpm_limit":30,"protocol":"openai","expires_days":30}'
 ```
 
 Save the returned:

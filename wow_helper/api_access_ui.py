@@ -4,14 +4,20 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 
-from .api_client import API_PRESETS, API_PROTOCOLS, default_api_config, normalize_api_config
+from .api_client import (
+    API_PRESETS,
+    API_PROTOCOLS,
+    default_api_config,
+    gateway_models_for_protocol,
+    normalize_api_config,
+)
 from .api_keys import detect_key_input, redact_secrets, validate_base_url, validate_label
 from .chat import ChatError
 from .journal_ui import JournalDialog
 from .theme import palette, scaled_px
 
 
-_BYOK_PRESET_KEYS = ("anthropic", "openrouter", "openai", "gemini", "custom")
+_BYOK_PRESET_KEYS = ("openai", "openrouter", "gemini", "custom", "anthropic")
 _BYOK_LABEL_TO_KEY = {API_PRESETS[k]["label"]: k for k in _BYOK_PRESET_KEYS}
 _BYOK_KEY_TO_LABEL = {k: API_PRESETS[k]["label"] for k in _BYOK_PRESET_KEYS}
 
@@ -48,7 +54,7 @@ class AIAccessDialog(JournalDialog):
             master=self.root,
             value=cfg.get("provider") if cfg.get("provider") in ("claude", "codex", "agy") else "claude",
         )
-        initial_byok_preset = api_cfg["preset"] if api_cfg["preset"] in _BYOK_PRESET_KEYS else "anthropic"
+        initial_byok_preset = api_cfg["preset"] if api_cfg["preset"] in _BYOK_PRESET_KEYS else "openai"
         self.preset_label_var = self.tk.StringVar(master=self.root, value=_BYOK_KEY_TO_LABEL[initial_byok_preset])
         self.protocol_var = self.tk.StringVar(master=self.root, value=api_cfg["protocol"])
         self.base_url_var = self.tk.StringVar(master=self.root, value=api_cfg["base_url"])
@@ -144,10 +150,10 @@ class AIAccessDialog(JournalDialog):
         self.label_entry = self.ttk.Entry(meta_row, textvariable=self.label_var, width=22)
         self.label_entry.pack(side="left", padx=(6, 0))
 
-        # Tiered models (keeps vision/scouts/web lookups cheap on Haiku/Flash/mini while chat uses Sonnet/Pro)
+        # Tiered models (low-cost OpenAI defaults: mini for chat/vision/scouts, nano for kickoff)
         models_box = self.frame(self.api_frame)
         models_box.pack(fill="x", pady=(6, 4))
-        self.label(models_box, "Tiered models (fast/cheap defaults for Kickoff, 30s Vision, Scouts & web lookups):").pack(anchor="w")
+        self.label(models_box, "Tiered models (low-cost OpenAI defaults for Chat, Kickoff, Vision & Scouts):").pack(anchor="w")
         grid = self.frame(models_box)
         grid.pack(fill="x", pady=(3, 0))
         grid.columnconfigure(1, weight=1)
@@ -261,6 +267,13 @@ class AIAccessDialog(JournalDialog):
         self.key_entry.configure(show="" if self._show_secret else "•")
         self.toggle_show_button.configure(text="Hide" if self._show_secret else "Show")
 
+    def _apply_gateway_protocol_models(self, protocol: str):
+        models = gateway_models_for_protocol(protocol)
+        self.main_model_var.set(models["main_model"])
+        self.kickoff_model_var.set(models["kickoff_model"])
+        self.vision_model_var.set(models["vision_model"])
+        self.scout_model_var.set(models["scout_model"])
+
     def apply_pasted_text(self, raw_text: str) -> dict | None:
         """Inspect a pasted invite token or API key and pre-fill mode/endpoint/preset cleanly."""
         cleaned = str(raw_text or "").strip()
@@ -277,6 +290,7 @@ class AIAccessDialog(JournalDialog):
             self.mode_var.set("sponsored")
             self.base_url_var.set(detected["base_url"])
             self.protocol_var.set(detected["protocol"])
+            self._apply_gateway_protocol_models(detected["protocol"])
             if detected.get("label"):
                 self.label_var.set(detected["label"])
             self.key_input_var.set(cleaned)
@@ -342,6 +356,8 @@ class AIAccessDialog(JournalDialog):
                 mode = "sponsored"
                 self.mode_var.set("sponsored")
                 self.base_url_var.set(detected["base_url"])
+                if self.protocol_var.get().strip().lower() != detected["protocol"]:
+                    self._apply_gateway_protocol_models(detected["protocol"])
                 self.protocol_var.set(detected["protocol"])
                 if detected.get("label"):
                     self.label_var.set(detected["label"])

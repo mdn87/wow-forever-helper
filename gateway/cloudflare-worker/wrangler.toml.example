@@ -9,11 +9,15 @@ database_name = "wow-companion-gateway"
 database_id = "00000000-0000-0000-0000-000000000000"
 
 [vars]
-# Optional comma-separated model allowlist (leave empty to use the built-in cost-safe defaults).
+# Optional comma-separated model allowlist (leave empty to use the built-in cost-safe OpenAI defaults).
 ALLOWED_MODELS = ""
-# Optional upstream OpenAI-compatible base URL (default: https://api.openai.com/v1; can also use https://openrouter.ai/api/v1).
+# Primary upstream OpenAI API base URL (Chat Completions + Responses API).
 OPENAI_UPSTREAM_BASE = "https://api.openai.com/v1"
-# Set secrets via `wrangler secret put`:
-#   wrangler secret put ADMIN_TOKEN
-#   wrangler secret put ANTHROPIC_API_KEY
-#   wrangler secret put OPENAI_API_KEY   (optional, if using OpenAI/OpenRouter protocol)
+# Optional explicit OpenAI Organization ID (non-secret header `OpenAI-Organization`) if a user key spans multiple orgs.
+OPENAI_ORG_ID = ""
+# Anthropic is retained as an optional, disabled provider. Never enables automatic fallback.
+ENABLE_ANTHROPIC = "false"
+# Set secrets via `wrangler secret put` or `glas run` -> `wrangler secret bulk`:
+#   ADMIN_TOKEN         (required for /admin/* endpoints)
+#   OPENAI_API_KEY      (required for OpenAI /v1/chat/completions and /v1/responses)
+#   ANTHROPIC_API_KEY   (optional; only used if ENABLE_ANTHROPIC = "true")

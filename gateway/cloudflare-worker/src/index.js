@@ -2,18 +2,39 @@
  * WoW Forever Helper — Thin Sponsored Tester & Prepaid-Credits API Gateway (Cloudflare Worker + D1)
  *
  * Security & privacy invariants:
- * - Real upstream keys (ANTHROPIC_API_KEY / OPENAI_API_KEY) live only in Worker secrets.
+ * - Primary upstream is OpenAI (`/v1/chat/completions` and `/v1/responses`).
+ * - Anthropic (`/v1/messages`) is retained as an optional, disabled provider (`ENABLE_ANTHROPIC = "false"`).
+ *   There is ZERO automatic fallback between providers.
+ * - Real upstream keys (`OPENAI_API_KEY`, optional `ANTHROPIC_API_KEY`) live only in Worker secrets.
  * - Tester keys (`wfh_live_...`) are stored only as SHA-256 hashes in D1.
- * - Prompts, screenshots, tool outputs, and AI replies are NEVER logged or stored.
- * - Every tester key enforces a hard USD microdollar cap, RPM limit, model allowlist,
- *   output-token clamp, optional expiry, and instant revocation.
+ * - Prompts, screenshots, tool outputs, and AI replies are NEVER logged or stored (`store: false` on Responses API).
+ * - Every tester key enforces atomic pre-request credit reservation and RPM slot gating in D1 before
+ *   forwarding upstream, plus post-response reconciliation so concurrent bursts cannot exceed budget or RPM caps.
  */
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MICROS_PER_USD = 1_000_000;
+const RESERVATION_TTL_SEC = 180;
 const ALLOWED_TIERS = new Set(["kickoff", "main", "vision", "scout"]);
 
-const DEFAULT_ALLOWED_MODELS = new Set([
+const DEFAULT_OPENAI_MODELS = new Set([
+  "gpt-4.1-mini",
+  "gpt-4.1-nano",
+  "gpt-5-mini",
+  "gpt-5-nano",
+  "gpt-4.1",
+  "gpt-4o-mini",
+  "gpt-4o",
+  "openai/gpt-4.1-mini",
+  "openai/gpt-4.1-nano",
+  "openai/gpt-5-mini",
+  "openai/gpt-5-nano",
+  "openai/gpt-4.1",
+  "gemini-2.5-flash",
+  "gemini-2.5-pro",
+]);
+
+const DEFAULT_ANTHROPIC_MODELS = new Set([
   "claude-haiku-5-5",
   "claude-sonnet-5-5",
   "claude-sonnet-5",
@@ -23,21 +44,9 @@ const DEFAULT_ALLOWED_MODELS = new Set([
   "claude-sonnet-4-5",
   "claude-3-5-haiku-latest",
   "claude-3-5-sonnet-latest",
-  "gpt-4.1-mini",
-  "gpt-4.1-nano",
-  "gpt-4.1",
-  "gpt-4o-mini",
-  "gpt-4o",
-  "gemini-2.5-flash",
-  "gemini-2.5-pro",
-  "anthropic/claude-haiku-5.5",
-  "anthropic/claude-sonnet-5.5",
-  "anthropic/claude-sonnet-4.6",
-  "anthropic/claude-haiku-4.5",
-  "anthropic/claude-sonnet-4.5",
 ]);
 
-// Map retired Anthropic aliases from older companion builds to active models transparently.
+// Map retired Anthropic aliases from older companion builds only when Anthropic is explicitly enabled.
 const ANTHROPIC_MODEL_ALIASES = {
   "claude-sonnet-4-5": "claude-sonnet-5-5",
   "claude-haiku-4-5": "claude-haiku-5-5",
@@ -46,10 +55,10 @@ const ANTHROPIC_MODEL_ALIASES = {
 };
 
 // Per-million-token pricing in USD: [input, output, cache_read, cache_write]
+// Ordered most-specific first so substring matching picks the exact tier.
 const PRICING_BANDS = [
-  ["haiku", [1.0, 5.0, 0.1, 1.25]],
-  ["sonnet", [3.0, 15.0, 0.3, 3.75]],
-  ["opus", [15.0, 75.0, 1.5, 18.75]],
+  ["gpt-5-nano", [0.05, 0.4, 0.005, 0.05]],
+  ["gpt-5-mini", [0.25, 2.0, 0.025, 0.25]],
   ["gpt-4.1-nano", [0.1, 0.4, 0.025, 0.1]],
   ["gpt-4.1-mini", [0.4, 1.6, 0.1, 0.4]],
   ["gpt-4.1", [2.0, 8.0, 0.5, 2.0]],
@@ -58,7 +67,25 @@ const PRICING_BANDS = [
   ["gemini-2.5-flash", [0.15, 0.6, 0.04, 0.15]],
   ["gemini-2.5-pro", [1.25, 10.0, 0.31, 1.25]],
   ["flash", [0.15, 0.6, 0.04, 0.15]],
+  ["haiku", [1.0, 5.0, 0.1, 1.25]],
+  ["sonnet", [3.0, 15.0, 0.3, 3.75]],
+  ["opus", [15.0, 75.0, 1.5, 18.75]],
 ];
+
+function isAnthropicEnabled(env) {
+  return String(env?.ENABLE_ANTHROPIC || "").trim().toLowerCase() === "true";
+}
+
+function usesMaxCompletionTokens(model) {
+  const low = String(model || "").toLowerCase();
+  const base = low.includes("/") ? low.split("/").pop() : low;
+  return (
+    base.startsWith("gpt-5") ||
+    base.startsWith("o1") ||
+    base.startsWith("o3") ||
+    base.startsWith("o4")
+  );
+}
 
 function jsonResponse(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
@@ -114,16 +141,19 @@ function extractBearerOrApiKey(request) {
   return "";
 }
 
-function estimateMicros(model, { inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, outputTokens = 0, webSearches = 0 }) {
+function pricingRatesFor(model) {
   const low = String(model || "").toLowerCase();
-  let rates = [3.0, 15.0, 0.3, 3.75];
   for (const [needle, band] of PRICING_BANDS) {
     if (low.includes(needle)) {
-      rates = band;
-      break;
+      return band;
     }
   }
-  const [inRate, outRate, crRate, cwRate] = rates;
+  // Conservative fallback if an unrecognized model is explicitly allowlisted.
+  return [2.0, 8.0, 0.5, 2.0];
+}
+
+function estimateMicros(model, { inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, outputTokens = 0, webSearches = 0 }) {
+  const [inRate, outRate, crRate, cwRate] = pricingRatesFor(model);
   const usd =
     (Math.max(0, inputTokens) * inRate +
       Math.max(0, cacheReadTokens) * crRate +
@@ -134,10 +164,103 @@ function estimateMicros(model, { inputTokens = 0, cacheReadTokens = 0, cacheWrit
   return Math.max(1, Math.round(usd * MICROS_PER_USD));
 }
 
+function countImageBlocks(payload) {
+  let count = 0;
+  const walk = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const t = node.type;
+    if (t === "image_url" || t === "image" || t === "input_image") {
+      count += 1;
+      return;
+    }
+    for (const val of Object.values(node)) {
+      if (val && typeof val === "object") walk(val);
+    }
+  };
+  walk(payload.messages);
+  walk(payload.input);
+  return count;
+}
+
+function estimateWebSearchCeiling(payload, request, protocol) {
+  const tools = Array.isArray(payload.tools) ? payload.tools : [];
+  for (const tool of tools) {
+    if (!tool || typeof tool !== "object") continue;
+    const t = String(tool.type || "").toLowerCase();
+    if (t === "web_search" || t.startsWith("web_search_")) {
+      const maxUses = Number(tool.max_uses);
+      return Number.isFinite(maxUses) && maxUses > 0 ? Math.min(3, Math.floor(maxUses)) : 1;
+    }
+  }
+  if (Array.isArray(payload.plugins) && payload.plugins.some((p) => p?.id === "web")) {
+    return 1;
+  }
+  if (protocol !== "openai_responses" && request.headers.get("x-wfh-web-research") === "1" && Array.isArray(payload.plugins)) {
+    return 1;
+  }
+  return 0;
+}
+
+function computeReservationAndTokenLimit({ model, rawBytes, payload, capTokens, availableMicros, request, protocol }) {
+  const imageCount = countImageBlocks(payload);
+  // Strip base64 payload bytes from text-token approximation so images aren't double-counted.
+  const approxTextChars = Math.max(0, rawBytes - imageCount * 60_000);
+  const estInputTokens = Math.max(64, Math.ceil(approxTextChars / 3)) + imageCount * 1500;
+  const estWebSearches = estimateWebSearchCeiling(payload, request, protocol);
+
+  const requestedOut =
+    protocol === "openai_responses"
+      ? payload.max_output_tokens
+      : (payload.max_completion_tokens ?? payload.max_tokens);
+  let effectiveOut =
+    typeof requestedOut === "number" && Number.isFinite(requestedOut)
+      ? Math.max(1, Math.min(capTokens, Math.floor(requestedOut)))
+      : capTokens;
+
+  const minFloorMicros = estimateMicros(model, {
+    inputTokens: estInputTokens,
+    outputTokens: Math.min(64, effectiveOut),
+    webSearches: estWebSearches,
+  });
+  if (availableMicros < minFloorMicros) {
+    return { allowed: false, reserveMicros: minFloorMicros, effectiveOut };
+  }
+
+  const worstCaseMicros = estimateMicros(model, {
+    inputTokens: estInputTokens,
+    outputTokens: effectiveOut,
+    webSearches: estWebSearches,
+  });
+  if (worstCaseMicros <= availableMicros) {
+    return { allowed: true, reserveMicros: worstCaseMicros, effectiveOut };
+  }
+
+  // Remaining budget covers input + minimum response, so tighten max output tokens to fit remaining balance
+  // and reserve ALL remaining credit to block concurrent requests from overspending.
+  const [, outRate] = pricingRatesFor(model);
+  const inputAndSearchMicros = estimateMicros(model, {
+    inputTokens: estInputTokens,
+    outputTokens: 0,
+    webSearches: estWebSearches,
+  });
+  const microsForOutput = Math.max(0, availableMicros - inputAndSearchMicros);
+  const affordableOut = outRate > 0 ? Math.floor((microsForOutput / MICROS_PER_USD) / (outRate / 1_000_000)) : effectiveOut;
+  effectiveOut = Math.max(Math.min(64, effectiveOut), Math.min(effectiveOut, affordableOut));
+  return { allowed: true, reserveMicros: availableMicros, effectiveOut };
+}
+
 function balanceHeaders(keyRow, turnMicros = null) {
   const budgetUsd = keyRow.budget_usd_micros / MICROS_PER_USD;
   const spentUsd = keyRow.spent_usd_micros / MICROS_PER_USD;
-  const remainingUsd = Math.max(0, (keyRow.budget_usd_micros - keyRow.spent_usd_micros) / MICROS_PER_USD);
+  const reservedMicros = Number(keyRow.reserved_usd_micros || 0);
+  const remainingUsd = Math.max(
+    0,
+    (keyRow.budget_usd_micros - keyRow.spent_usd_micros - reservedMicros) / MICROS_PER_USD
+  );
   const hdrs = {
     "X-WFH-Label": keyRow.label,
     "X-WFH-Budget-USD": budgetUsd.toFixed(6),
@@ -150,15 +273,20 @@ function balanceHeaders(keyRow, turnMicros = null) {
   return hdrs;
 }
 
-function allowedModelsFor(env) {
+function allowedModelsFor(env, protocol) {
   const raw = String(env.ALLOWED_MODELS || "").trim();
-  if (!raw) return DEFAULT_ALLOWED_MODELS;
-  return new Set(
-    raw
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
-  );
+  if (raw) {
+    return new Set(
+      raw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    );
+  }
+  if (protocol === "anthropic") {
+    return isAnthropicEnabled(env) ? DEFAULT_ANTHROPIC_MODELS : new Set();
+  }
+  return DEFAULT_OPENAI_MODELS;
 }
 
 function makeKeyHint(rawKey) {
@@ -219,7 +347,7 @@ async function readJsonBody(request) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return { error: errorResponse(400, "invalid_request", "JSON body must be an object.") };
     }
-    return { body: parsed };
+    return { body: parsed, rawBytes: text.length };
   } catch {
     return { error: errorResponse(400, "invalid_request", "Malformed JSON request body.") };
   }
@@ -261,12 +389,14 @@ async function handleTesterUsage(request, env) {
 
   const budgetUsd = row.budget_usd_micros / MICROS_PER_USD;
   const spentUsd = row.spent_usd_micros / MICROS_PER_USD;
-  const remainingUsd = Math.max(0, (row.budget_usd_micros - row.spent_usd_micros) / MICROS_PER_USD);
+  const reservedUsd = Number(row.reserved_usd_micros || 0) / MICROS_PER_USD;
+  const remainingUsd = Math.max(0, (row.budget_usd_micros - row.spent_usd_micros - Number(row.reserved_usd_micros || 0)) / MICROS_PER_USD);
   return jsonResponse(
     {
       label: row.label,
       budget_usd: Number(budgetUsd.toFixed(6)),
       spent_usd: Number(spentUsd.toFixed(6)),
+      reserved_usd: Number(reservedUsd.toFixed(6)),
       remaining_usd: Number(remainingUsd.toFixed(6)),
       expires_at: row.expires_at || null,
       revoked: Boolean(row.revoked_at),
@@ -277,38 +407,106 @@ async function handleTesterUsage(request, env) {
   );
 }
 
+async function reserveCreditAndRpmSlot(env, keyId, reserveMicros, now) {
+  const rand = new Uint8Array(12);
+  crypto.getRandomValues(rand);
+  const reservationId = "res_" + toBase64Url(rand);
+  const expiresAt = now + RESERVATION_TTL_SEC;
+
+  const batchRes = await env.DB.batch([
+    env.DB.prepare("DELETE FROM inflight_reservations WHERE key_id = ? AND expires_at <= ?").bind(keyId, now),
+    env.DB.prepare(
+      `INSERT INTO inflight_reservations (id, key_id, reserved_micros, created_at, expires_at)
+       SELECT ?, id, ?, ?, ?
+         FROM api_keys
+        WHERE id = ?
+          AND revoked_at IS NULL
+          AND (expires_at IS NULL OR expires_at > ?)
+          AND (
+            spent_usd_micros
+            + COALESCE((SELECT SUM(reserved_micros) FROM inflight_reservations WHERE key_id = ? AND expires_at > ?), 0)
+            + ?
+          ) <= budget_usd_micros
+          AND (
+            (SELECT COUNT(*) FROM usage_events WHERE key_id = ? AND created_at >= ?)
+            + (SELECT COUNT(*) FROM inflight_reservations WHERE key_id = ? AND expires_at > ?)
+          ) < rpm_limit`
+    ).bind(
+      reservationId,
+      reserveMicros,
+      now,
+      expiresAt,
+      keyId,
+      now,
+      keyId,
+      now,
+      reserveMicros,
+      keyId,
+      now - 60,
+      keyId,
+      now
+    ),
+    env.DB.prepare(
+      `UPDATE api_keys
+          SET reserved_usd_micros = COALESCE(
+            (SELECT SUM(reserved_micros) FROM inflight_reservations WHERE key_id = ? AND expires_at > ?),
+            0
+          )
+        WHERE id = ?`
+    ).bind(keyId, now, keyId),
+  ]);
+
+  const inserted = Number(batchRes?.[1]?.meta?.changes || 0) === 1;
+  return { inserted, reservationId };
+}
+
+async function diagnoseRejection(env, keyId, now) {
+  const [freshKey, recentRow, inflightRow] = await Promise.all([
+    env.DB.prepare("SELECT * FROM api_keys WHERE id = ? LIMIT 1").bind(keyId).first(),
+    env.DB.prepare("SELECT COUNT(*) AS cnt FROM usage_events WHERE key_id = ? AND created_at >= ?")
+      .bind(keyId, now - 60)
+      .first(),
+    env.DB.prepare("SELECT COUNT(*) AS cnt FROM inflight_reservations WHERE key_id = ? AND expires_at > ?")
+      .bind(keyId, now)
+      .first(),
+  ]);
+  if (!freshKey) {
+    return errorResponse(401, "authentication_error", "Invalid API key.");
+  }
+  if (freshKey.revoked_at) {
+    return errorResponse(403, "key_revoked", "This tester API key has been revoked.");
+  }
+  if (freshKey.expires_at && now >= freshKey.expires_at) {
+    return errorResponse(403, "key_expired", "This tester API key has expired.");
+  }
+  const activeCount = Number(recentRow?.cnt || 0) + Number(inflightRow?.cnt || 0);
+  if (activeCount >= Number(freshKey.rpm_limit || 30)) {
+    return errorResponse(429, "rate_limit_exceeded", "Per-minute request limit reached.", balanceHeaders(freshKey));
+  }
+  return errorResponse(402, "budget_exceeded", "Tester credit limit reached.", balanceHeaders(freshKey));
+}
+
 async function handleProxyTurn(request, env, protocol) {
+  if (protocol === "anthropic" && !isAnthropicEnabled(env)) {
+    return errorResponse(
+      403,
+      "provider_disabled",
+      "Anthropic inference is disabled on this gateway. Use the OpenAI protocol endpoint."
+    );
+  }
+
   const auth = await authenticateTesterKey(request, env);
   if (auth.error) return auth.error;
   const keyRow = auth.keyRow;
   const now = auth.now;
 
-  // Hard budget cap gate before forwarding.
-  if (keyRow.spent_usd_micros >= keyRow.budget_usd_micros) {
-    return errorResponse(
-      402,
-      "budget_exceeded",
-      "Tester credit limit reached.",
-      balanceHeaders(keyRow)
-    );
-  }
-
-  // Per-minute rate limit gate via D1.
-  const rpmRow = await env.DB.prepare(
-    "SELECT COUNT(*) AS cnt FROM usage_events WHERE key_id = ? AND created_at >= ?"
-  )
-    .bind(keyRow.id, now - 60)
-    .first();
-  if (Number(rpmRow?.cnt || 0) >= Number(keyRow.rpm_limit || 30)) {
-    return errorResponse(429, "rate_limit_exceeded", "Per-minute request limit reached.", balanceHeaders(keyRow));
-  }
-
   const parsed = await readJsonBody(request);
   if (parsed.error) return parsed.error;
   const payload = parsed.body;
+  const rawBytes = parsed.rawBytes;
 
   const requestedModel = String(payload.model || "").trim();
-  const allowed = allowedModelsFor(env);
+  const allowed = allowedModelsFor(env, protocol);
   if (!requestedModel || !allowed.has(requestedModel)) {
     return errorResponse(400, "model_not_allowed", "Requested model is not permitted on this tester gateway.");
   }
@@ -319,18 +517,16 @@ async function handleProxyTurn(request, env, protocol) {
   if (payload.stream === true) {
     payload.stream = false;
   }
-
-  // Clamp max output tokens to key policy.
-  const capTokens = Math.max(64, Math.min(4096, Number(keyRow.max_output_tokens || 2048)));
-  if (typeof payload.max_tokens === "number") {
-    payload.max_tokens = Math.max(1, Math.min(capTokens, Math.floor(payload.max_tokens)));
-  } else {
-    payload.max_tokens = capTokens;
+  if (protocol === "openai_responses") {
+    // Enforce zero server-side storage on OpenAI Responses API.
+    payload.store = false;
   }
 
+  const capTokens = Math.max(64, Math.min(4096, Number(keyRow.max_output_tokens || 2048)));
   const rawTier = String(request.headers.get("x-wfh-tier") || "main").trim().toLowerCase();
   const tier = ALLOWED_TIERS.has(rawTier) ? rawTier : "main";
 
+  // Resolve upstream credentials BEFORE reserving credit (zero automatic cross-provider fallback!).
   let upstreamUrl;
   let upstreamHeaders;
   if (protocol === "anthropic") {
@@ -347,100 +543,195 @@ async function handleProxyTurn(request, env, protocol) {
   } else {
     const upstreamKey = String(env.OPENAI_API_KEY || "");
     if (!upstreamKey) {
-      return errorResponse(503, "upstream_unconfigured", "OpenAI-compatible upstream key is not configured.");
+      return errorResponse(503, "upstream_unconfigured", "OpenAI upstream key is not configured.");
     }
     const base = String(env.OPENAI_UPSTREAM_BASE || "https://api.openai.com/v1").replace(/\/+$/g, "");
-    upstreamUrl = `${base}/chat/completions`;
+    upstreamUrl = protocol === "openai_responses" ? `${base}/responses` : `${base}/chat/completions`;
     upstreamHeaders = {
       "Content-Type": "application/json",
       Authorization: `Bearer ${upstreamKey}`,
     };
+    const orgId = String(env.OPENAI_ORG_ID || "").trim();
+    if (orgId) {
+      upstreamHeaders["OpenAI-Organization"] = orgId;
+    }
+  }
+
+  // First purge stale reservations cleanly and compute live available credit before reservation.
+  const activeResRow = await env.DB.prepare(
+    "SELECT COALESCE(SUM(reserved_micros), 0) AS total_reserved FROM inflight_reservations WHERE key_id = ? AND expires_at > ?"
+  )
+    .bind(keyRow.id, now)
+    .first();
+  const liveReserved = Number(activeResRow?.total_reserved || 0);
+  const availableMicros = Math.max(0, Number(keyRow.budget_usd_micros || 0) - Number(keyRow.spent_usd_micros || 0) - liveReserved);
+  if (availableMicros <= 0) {
+    return errorResponse(
+      402,
+      "budget_exceeded",
+      "Tester credit limit reached.",
+      balanceHeaders({ ...keyRow, reserved_usd_micros: liveReserved })
+    );
+  }
+
+  const plan = computeReservationAndTokenLimit({
+    model,
+    rawBytes,
+    payload,
+    capTokens,
+    availableMicros,
+    request,
+    protocol,
+  });
+  if (!plan.allowed) {
+    return errorResponse(
+      402,
+      "budget_exceeded",
+      "Tester credit limit reached.",
+      balanceHeaders({ ...keyRow, reserved_usd_micros: liveReserved })
+    );
+  }
+
+  // Apply the clamped output-token budget to the outgoing payload.
+  if (protocol === "openai_responses") {
+    payload.max_output_tokens = plan.effectiveOut;
+  } else if (protocol === "openai" && usesMaxCompletionTokens(model)) {
+    delete payload.max_tokens;
+    payload.max_completion_tokens = plan.effectiveOut;
+  } else {
+    payload.max_tokens = plan.effectiveOut;
+  }
+
+  // Atomically reserve credit and an in-flight RPM slot in D1 BEFORE forwarding upstream (PR #51 P1).
+  const reservation = await reserveCreditAndRpmSlot(env, keyRow.id, plan.reserveMicros, now);
+  if (!reservation.inserted) {
+    return diagnoseRejection(env, keyRow.id, now);
   }
 
   const startedAt = Date.now();
-  const upstreamResp = await fetch(upstreamUrl, {
-    method: "POST",
-    headers: upstreamHeaders,
-    body: JSON.stringify(payload),
-  });
-  const latencyMs = Math.max(0, Date.now() - startedAt);
-  const respText = await upstreamResp.text();
-
+  let upstreamResp = null;
+  let respText = "";
   let inputTokens = 0;
   let cacheReadTokens = 0;
   let cacheWriteTokens = 0;
   let outputTokens = 0;
   let webSearches = 0;
   let turnMicros = 0;
+  let reconciled = false;
 
-  if (upstreamResp.ok) {
-    try {
-      const respJson = JSON.parse(respText);
-      const usage = respJson?.usage || {};
-      if (protocol === "anthropic") {
-        inputTokens = Number(usage.input_tokens || 0);
-        cacheReadTokens = Number(usage.cache_read_input_tokens || 0);
-        cacheWriteTokens = Number(usage.cache_creation_input_tokens || 0);
-        outputTokens = Number(usage.output_tokens || 0);
-        webSearches = Number(usage.server_tool_use?.web_search_requests || 0);
-      } else {
-        const promptToks = Number(usage.prompt_tokens || 0);
-        cacheReadTokens = Number(usage.prompt_tokens_details?.cached_tokens || 0);
-        inputTokens = Math.max(0, promptToks - cacheReadTokens);
-        outputTokens = Number(usage.completion_tokens || 0);
-        if (request.headers.get("x-wfh-web-research") === "1") {
-          webSearches = 1;
+  try {
+    upstreamResp = await fetch(upstreamUrl, {
+      method: "POST",
+      headers: upstreamHeaders,
+      body: JSON.stringify(payload),
+    });
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    respText = await upstreamResp.text();
+
+    if (upstreamResp.ok) {
+      try {
+        const respJson = JSON.parse(respText);
+        const usage = respJson?.usage || {};
+        if (protocol === "anthropic") {
+          inputTokens = Number(usage.input_tokens || 0);
+          cacheReadTokens = Number(usage.cache_read_input_tokens || 0);
+          cacheWriteTokens = Number(usage.cache_creation_input_tokens || 0);
+          outputTokens = Number(usage.output_tokens || 0);
+          webSearches = Number(usage.server_tool_use?.web_search_requests || 0);
+        } else if (protocol === "openai_responses") {
+          const totalIn = Number(usage.input_tokens || 0);
+          cacheReadTokens = Number(usage.input_tokens_details?.cached_tokens || 0);
+          inputTokens = Math.max(0, totalIn - cacheReadTokens);
+          outputTokens = Number(usage.output_tokens || 0);
+          const outItems = Array.isArray(respJson?.output) ? respJson.output : [];
+          webSearches = outItems.filter((item) => item && item.type === "web_search_call").length;
+        } else {
+          const promptToks = Number(usage.prompt_tokens || 0);
+          cacheReadTokens = Number(usage.prompt_tokens_details?.cached_tokens || 0);
+          inputTokens = Math.max(0, promptToks - cacheReadTokens);
+          outputTokens = Number(usage.completion_tokens || 0);
+          if (Array.isArray(payload.plugins) && payload.plugins.some((p) => p?.id === "web")) {
+            webSearches = 1;
+          }
         }
+        turnMicros = estimateMicros(model, {
+          inputTokens,
+          cacheReadTokens,
+          cacheWriteTokens,
+          outputTokens,
+          webSearches,
+        });
+      } catch {
+        turnMicros = 0;
       }
-      turnMicros = estimateMicros(model, {
+    }
+
+    const doneAt = Math.floor(Date.now() / 1000);
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM inflight_reservations WHERE id = ?").bind(reservation.reservationId),
+      env.DB.prepare(
+        `INSERT INTO usage_events
+         (key_id, created_at, tier, protocol, model, input_tokens, cache_read_tokens, cache_write_tokens,
+          output_tokens, web_searches, est_usd_micros, status_code, latency_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        keyRow.id,
+        now,
+        tier,
+        protocol,
+        model,
         inputTokens,
         cacheReadTokens,
         cacheWriteTokens,
         outputTokens,
         webSearches,
-      });
-    } catch {
-      turnMicros = 0;
+        turnMicros,
+        upstreamResp.status,
+        latencyMs
+      ),
+      env.DB.prepare(
+        `UPDATE api_keys
+            SET spent_usd_micros = spent_usd_micros + ?,
+                reserved_usd_micros = COALESCE(
+                  (SELECT SUM(reserved_micros) FROM inflight_reservations WHERE key_id = ? AND expires_at > ?),
+                  0
+                ),
+                last_used_at = ?
+          WHERE id = ?`
+      ).bind(turnMicros, keyRow.id, doneAt, doneAt, keyRow.id),
+    ]);
+    reconciled = true;
+
+    const latestKey =
+      (await env.DB.prepare("SELECT * FROM api_keys WHERE id = ? LIMIT 1").bind(keyRow.id).first()) || {
+        ...keyRow,
+        spent_usd_micros: Number(keyRow.spent_usd_micros || 0) + turnMicros,
+        reserved_usd_micros: 0,
+      };
+    return new Response(respText, {
+      status: upstreamResp.status,
+      headers: {
+        "Content-Type": upstreamResp.headers.get("content-type") || "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        ...balanceHeaders(latestKey, turnMicros),
+      },
+    });
+  } finally {
+    if (!reconciled) {
+      const doneAt = Math.floor(Date.now() / 1000);
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM inflight_reservations WHERE id = ?").bind(reservation.reservationId),
+        env.DB.prepare(
+          `UPDATE api_keys
+              SET reserved_usd_micros = COALESCE(
+                (SELECT SUM(reserved_micros) FROM inflight_reservations WHERE key_id = ? AND expires_at > ?),
+                0
+              )
+            WHERE id = ?`
+        ).bind(keyRow.id, doneAt, keyRow.id),
+      ]);
     }
   }
-
-  // Record metadata-only usage ledger and update tester spend atomically.
-  const newSpent = Number(keyRow.spent_usd_micros || 0) + turnMicros;
-  await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO usage_events
-       (key_id, created_at, tier, protocol, model, input_tokens, cache_read_tokens, cache_write_tokens,
-        output_tokens, web_searches, est_usd_micros, status_code, latency_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(
-      keyRow.id,
-      now,
-      tier,
-      protocol,
-      model,
-      inputTokens,
-      cacheReadTokens,
-      cacheWriteTokens,
-      outputTokens,
-      webSearches,
-      turnMicros,
-      upstreamResp.status,
-      latencyMs
-    ),
-    env.DB.prepare(
-      "UPDATE api_keys SET spent_usd_micros = spent_usd_micros + ?, last_used_at = ? WHERE id = ?"
-    ).bind(turnMicros, now, keyRow.id),
-  ]);
-
-  const updatedRow = { ...keyRow, spent_usd_micros: newSpent };
-  return new Response(respText, {
-    status: upstreamResp.status,
-    headers: {
-      "Content-Type": upstreamResp.headers.get("content-type") || "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
-      ...balanceHeaders(updatedRow, turnMicros),
-    },
-  });
 }
 
 async function handleAdminCreateKey(request, env, url) {
@@ -460,7 +751,18 @@ async function handleAdminCreateKey(request, env, url) {
   }
   const rpmLimit = Math.max(1, Math.min(120, Math.floor(Number(body.rpm_limit ?? 30))));
   const maxOut = Math.max(256, Math.min(4096, Math.floor(Number(body.max_output_tokens ?? 2048))));
-  const protocol = body.protocol === "openai" ? "openai" : "anthropic";
+  const rawProto = body.protocol ? String(body.protocol).trim().toLowerCase() : "openai";
+  if (rawProto !== "openai" && rawProto !== "anthropic") {
+    return errorResponse(400, "invalid_request", "protocol must be 'openai' or 'anthropic'.");
+  }
+  if (rawProto === "anthropic" && !isAnthropicEnabled(env)) {
+    return errorResponse(
+      400,
+      "provider_disabled",
+      "Anthropic inference is disabled on this gateway. Mint an 'openai' key or explicitly enable ENABLE_ANTHROPIC."
+    );
+  }
+  const protocol = rawProto;
   const now = Math.floor(Date.now() / 1000);
   const expiresDays = body.expires_days ? Number(body.expires_days) : null;
   const expiresAt =
@@ -480,8 +782,8 @@ async function handleAdminCreateKey(request, env, url) {
 
   await env.DB.prepare(
     `INSERT INTO api_keys
-     (id, key_hash, key_hint, label, budget_usd_micros, spent_usd_micros, rpm_limit, max_output_tokens, created_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
+     (id, key_hash, key_hint, label, budget_usd_micros, spent_usd_micros, reserved_usd_micros, rpm_limit, max_output_tokens, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`
   )
     .bind(keyId, keyHash, keyHint, label, budgetMicros, rpmLimit, maxOut, now, expiresAt)
     .run();
@@ -509,7 +811,7 @@ async function handleAdminUsage(request, env) {
   if (denied) return denied;
 
   const keys = await env.DB.prepare(
-    "SELECT id, key_hint, label, budget_usd_micros, spent_usd_micros, rpm_limit, created_at, expires_at, revoked_at, last_used_at FROM api_keys ORDER BY created_at DESC"
+    "SELECT id, key_hint, label, budget_usd_micros, spent_usd_micros, reserved_usd_micros, rpm_limit, created_at, expires_at, revoked_at, last_used_at FROM api_keys ORDER BY created_at DESC"
   ).all();
 
   const tiers = await env.DB.prepare(
@@ -542,13 +844,15 @@ async function handleAdminUsage(request, env) {
   let totalSpentMicros = 0;
   const testers = (keys.results || []).map((k) => {
     totalSpentMicros += Number(k.spent_usd_micros || 0);
+    const reserved = Number(k.reserved_usd_micros || 0);
     return {
       id: k.id,
       label: k.label,
       key_hint: k.key_hint,
       budget_usd: Number((k.budget_usd_micros / MICROS_PER_USD).toFixed(4)),
       spent_usd: Number((k.spent_usd_micros / MICROS_PER_USD).toFixed(4)),
-      remaining_usd: Number(Math.max(0, (k.budget_usd_micros - k.spent_usd_micros) / MICROS_PER_USD).toFixed(4)),
+      reserved_usd: Number((reserved / MICROS_PER_USD).toFixed(4)),
+      remaining_usd: Number(Math.max(0, (k.budget_usd_micros - k.spent_usd_micros - reserved) / MICROS_PER_USD).toFixed(4)),
       rpm_limit: k.rpm_limit,
       created_at: k.created_at,
       expires_at: k.expires_at,
@@ -590,7 +894,7 @@ async function handleAdminUpdateBudget(request, env, keyId) {
     return errorResponse(400, "invalid_request", "Provide numeric budget_usd or positive add_usd.");
   }
   const updated = await env.DB.prepare(
-    "SELECT id, label, budget_usd_micros, spent_usd_micros FROM api_keys WHERE id = ?"
+    "SELECT id, label, budget_usd_micros, spent_usd_micros, reserved_usd_micros FROM api_keys WHERE id = ?"
   )
     .bind(keyId)
     .first();
@@ -599,6 +903,7 @@ async function handleAdminUpdateBudget(request, env, keyId) {
     label: updated.label,
     budget_usd: Number((updated.budget_usd_micros / MICROS_PER_USD).toFixed(4)),
     spent_usd: Number((updated.spent_usd_micros / MICROS_PER_USD).toFixed(4)),
+    reserved_usd: Number((Number(updated.reserved_usd_micros || 0) / MICROS_PER_USD).toFixed(4)),
   });
 }
 
@@ -618,16 +923,27 @@ export default {
     const method = request.method.toUpperCase();
 
     if (method === "GET" && path === "/health") {
-      return jsonResponse({ ok: true, service: "wow-companion-gateway" });
+      return jsonResponse({
+        ok: true,
+        service: "wow-companion-gateway",
+        default_protocol: "openai",
+        providers: {
+          openai: Boolean(env.OPENAI_API_KEY),
+          anthropic: isAnthropicEnabled(env) && Boolean(env.ANTHROPIC_API_KEY),
+        },
+      });
     }
     if (method === "GET" && path === "/v1/usage") {
       return handleTesterUsage(request, env);
     }
-    if (method === "POST" && path === "/v1/messages") {
-      return handleProxyTurn(request, env, "anthropic");
-    }
     if (method === "POST" && path === "/v1/chat/completions") {
       return handleProxyTurn(request, env, "openai");
+    }
+    if (method === "POST" && path === "/v1/responses") {
+      return handleProxyTurn(request, env, "openai_responses");
+    }
+    if (method === "POST" && path === "/v1/messages") {
+      return handleProxyTurn(request, env, "anthropic");
     }
     if (method === "POST" && path === "/admin/keys") {
       return handleAdminCreateKey(request, env, url);

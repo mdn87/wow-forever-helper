@@ -57,6 +57,7 @@ from .api_client import (
     DirectAPIRunner,
     check_api_access,
     normalize_api_config,
+    supports_api_web_research,
 )
 from .api_keys import CredentialStore
 from .chat import CHAT_STATE, ChatError, ROOT, write_json
@@ -1755,6 +1756,10 @@ class ActiveCompanionEngine:
         """Dispatch read-only research subagents for nearby rares, class/role loot, and quest hooks."""
         if self._closed or self.simple_mode or (not self._armed and not force):
             return 0
+        if self.is_api_mode and not supports_api_web_research(self.api_config, access_mode=self.access_mode):
+            if self.meta is not None:
+                self.store.append_trace(self.meta["id"], "scout_web_research_unsupported")
+            return 0
         if not force and self.beginner_scout_cap_reached():
             if self.meta is not None:
                 self.store.append_trace(self.meta["id"], "beginner_soft_cap_paused", cap=BEGINNER_SCOUT_SOFT_CAP)
@@ -1797,6 +1802,10 @@ class ActiveCompanionEngine:
     def poll_local_nearby(self, *, reason="coords", force=False):
         """In Go Crazy mode, dispatch a focused local micro-scout when entering a new 20x20 map grid cell."""
         if self._closed or self.simple_mode or (not self._armed and not force):
+            return 0
+        if self.is_api_mode and not supports_api_web_research(self.api_config, access_mode=self.access_mode):
+            if self.meta is not None:
+                self.store.append_trace(self.meta["id"], "scout_web_research_unsupported")
             return 0
         preset = self.preset()
         if not force and not preset.get("local_micro_scout"):

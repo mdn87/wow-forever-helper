@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
     label TEXT NOT NULL,
     budget_usd_micros INTEGER NOT NULL,
     spent_usd_micros INTEGER NOT NULL DEFAULT 0,
+    reserved_usd_micros INTEGER NOT NULL DEFAULT 0,
     rpm_limit INTEGER NOT NULL DEFAULT 30,
     max_output_tokens INTEGER NOT NULL DEFAULT 2048,
     created_at INTEGER NOT NULL,
@@ -18,6 +19,17 @@ CREATE TABLE IF NOT EXISTS api_keys (
 );
 
 CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
+
+CREATE TABLE IF NOT EXISTS inflight_reservations (
+    id TEXT PRIMARY KEY,
+    key_id TEXT NOT NULL,
+    reserved_micros INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    FOREIGN KEY (key_id) REFERENCES api_keys(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_inflight_key_exp ON inflight_reservations(key_id, expires_at);
 
 CREATE TABLE IF NOT EXISTS usage_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -180,7 +180,7 @@ def main(argv=None):
     api_actions.add_parser("clear-key", help="Remove the locally saved encrypted API key")
     api_inv = api_actions.add_parser("make-invite", help="Encode a single-paste wfh1: tester invite token (reads raw key from stdin)")
     api_inv.add_argument("--url", required=True, help="HTTPS URL of your deployed Cloudflare Worker gateway")
-    api_inv.add_argument("--protocol", choices=("anthropic", "openai"), default="anthropic")
+    api_inv.add_argument("--protocol", choices=("anthropic", "openai"), default="openai")
     api_inv.add_argument("--label", default="", help="Safe tester display label (e.g. tester-01)")
     args = parser.parse_args(argv)
     if args.command == "api":
@@ -477,7 +477,13 @@ def api_cli(args, *, config_path=None, credential_path=None, stdin_text=None, tr
     """CLI handler for Sponsored Tester Key, BYOK, and BYOS configuration (never prints secrets or paths)."""
     import sys
     from .active_state import ACTIVE_CONFIG_PATH, load_active_config, save_active_config
-    from .api_client import API_PRESETS, check_api_access, default_api_config, normalize_api_config
+    from .api_client import (
+        API_PRESETS,
+        check_api_access,
+        default_api_config,
+        gateway_models_for_protocol,
+        normalize_api_config,
+    )
     from .api_keys import CredentialStore, detect_key_input, encode_invite_token, redact_secrets
     from .chat import ChatError
 
@@ -537,9 +543,10 @@ def api_cli(args, *, config_path=None, credential_path=None, stdin_text=None, tr
                 api_cfg = default_api_config("gateway")
                 api_cfg["base_url"] = detected["base_url"]
                 api_cfg["protocol"] = detected["protocol"]
+                api_cfg.update(gateway_models_for_protocol(detected["protocol"]))
                 api_cfg["label"] = args.label or detected.get("label", "")
             else:
-                preset = args.preset or detected.get("preset") or "anthropic"
+                preset = args.preset or detected.get("preset") or "openai"
                 mode = "sponsored" if preset == "gateway" else "byok"
                 api_cfg = default_api_config(preset)
                 if args.base_url:

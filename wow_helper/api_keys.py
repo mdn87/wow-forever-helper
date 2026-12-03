@@ -119,11 +119,11 @@ def redact_secrets(text: str, *, extra_secrets: tuple[str, ...] | list[str] = ()
     return out
 
 
-def encode_invite_token(base_url: str, api_key: str, *, protocol: str = "anthropic", label: str = "") -> str:
+def encode_invite_token(base_url: str, api_key: str, *, protocol: str = "openai", label: str = "") -> str:
     """Encode a single copy-pasteable tester invite string (`wfh1:...`) carrying URL, protocol, and key."""
     url = validate_base_url(base_url)
     key = sanitize_key(api_key)
-    proto = str(protocol or "anthropic").strip().lower()
+    proto = str(protocol or "openai").strip().lower()
     if proto not in ("anthropic", "openai"):
         raise ChatError("Invite protocol must be 'anthropic' or 'openai'.")
     clean_label = validate_label(label)
@@ -153,7 +153,7 @@ def parse_invite_token(raw: str) -> dict:
         raise ChatError("Invite token could not be decoded. Check that the entire token was pasted.") from None
     if not isinstance(data, dict) or data.get("v") != 1:
         raise ChatError("Unsupported invite token version.")
-    proto = str(data.get("p") or "anthropic").strip().lower()
+    proto = str(data.get("p") or "openai").strip().lower()
     if proto not in ("anthropic", "openai"):
         raise ChatError("Invite token specifies an unsupported API protocol.")
     return {
