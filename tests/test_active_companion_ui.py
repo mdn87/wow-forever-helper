@@ -885,15 +885,19 @@ def test_scouts_popout_window_difficulty_colors_red_filter_and_narrow_layout(des
         assert win._scouts_window.visible is True
 
         # 5. Dock back into main window -> closes ScoutsWindow and renders all 4 cards inline again!
+        # Scouts button stays visible on the Quick-Action bar so Scouts is always 1 click away!
         win.set_scouts_detached(False)
         win.root.update()
         assert win._scouts_window is None
-        assert not win.scouts_toggle_button.winfo_manager()
+        assert win.scouts_toggle_button.winfo_manager()
+        assert win.commands_button.winfo_manager()
+        assert win.sync_button.winfo_manager()
+        assert win.gear_button.winfo_manager()
         assert win.cards_frame.winfo_manager()
         assert len(win._discovery_widgets) == 4
         assert all(w.master is win._cards_inner for w in win._discovery_widgets)
 
-        # 6. Pop out again, then verify Simple Chat hides ScoutsWindow & toolbar button and restores them on exit!
+        # 6. Pop out again, then verify Simple Chat hides ScoutsWindow & action_bar (keeping Commands in simple_bar) and restores them on exit!
         win.set_scouts_detached(True)
         win.root.update()
         assert win._scouts_window is not None and win._scouts_window.visible is True
@@ -901,10 +905,23 @@ def test_scouts_popout_window_difficulty_colors_red_filter_and_narrow_layout(des
         win.root.update()
         assert win._scouts_window.visible is False
         assert not win.scouts_toggle_button.winfo_manager()
+        assert win.simple_commands_button.winfo_manager()
         win.set_simple_mode(False)
         win.root.update()
         assert win._scouts_window.visible is True
         assert win.scouts_toggle_button.winfo_manager()
+
+        # 6b. Even at 0 scouts while docked, clicking Scouts on the main bar reveals the Scouts panel with Scout now!
+        win.set_scouts_detached(False)
+        win.root.update()
+        assert len(win.engine.discoveries.active()) == 0
+        assert not win.cards_frame.winfo_manager()
+        assert win.toggle_scouts_panel() is True
+        win.root.update()
+        assert win.cards_frame.winfo_manager()
+        assert win._scouts_empty_label is not None
+        assert win.toggle_scouts_panel() is False
+        win.root.update()
 
         # 7. Command library reachable from Settings menu AND `/commands <query>` in chat; Search online drafts cleanly!
         assert "Command library…" in _menu_labels(win.options_menu)
@@ -919,5 +936,30 @@ def test_scouts_popout_window_difficulty_colors_red_filter_and_narrow_layout(des
         assert "flicker" in win.editor.get("1.0", "end-1c").lower()
         dlg.close()
         assert manager._command_library_dialog is None
+
+        # 8. Collapsible Q&A turn cards: 2 turns -> Collapse older collapses Turn 1 (elide=True) & Ctrl+F auto-expands it!
+        win.send_text("First synthetic question about Testvale?")
+        _pump(win, steps=12)
+        win.send_text("Second synthetic question about gear?")
+        _pump(win, steps=12)
+        cards_with_body = [c for c in win._turn_cards if c["has_body"]]
+        assert len(cards_with_body) >= 2
+        assert win.collapse_turns_btn.winfo_manager()
+        assert str(win.collapse_turns_btn.cget("text")) == "Collapse older"
+        win.toggle_older_turns()
+        win.root.update()
+        older_card = cards_with_body[0]
+        latest_card = cards_with_body[-1]
+        assert older_card["collapsed"] is True
+        assert latest_card["collapsed"] is False
+        assert bool(int(win.transcript.tag_cget(older_card["body_tag"], "elide"))) is True
+        assert str(win.collapse_turns_btn.cget("text")) == "Expand all"
+        # Ctrl+F matching text inside a collapsed turn auto-expands it!
+        win.show_find()
+        win.find_query.set("Command library")
+        win.root.update()
+        assert older_card["collapsed"] is False
+        assert bool(int(win.transcript.tag_cget(older_card["body_tag"], "elide"))) is False
+        win.hide_find()
     finally:
         manager.close()
