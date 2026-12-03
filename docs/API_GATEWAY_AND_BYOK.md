@@ -24,7 +24,7 @@ Open **Settings → AI access & API key…** inside the Active Companion (availa
 - **Defense against runaway spend:**
   - Server-side atomic pre-request credit reservation (`inflight_reservations` + `reserved_usd_micros` in D1) and atomic in-flight RPM slot gating before forwarding upstream, with post-response reconciliation and stale-reservation expiry — prevents concurrent request bursts from exceeding a key's USD cap or RPM limit (`HTTP 402` / `HTTP 429`).
   - Hard output-token clamp, model allowlist, and zero cross-provider automatic fallback (`ENABLE_ANTHROPIC = "false"` by default).
-  - Client-side low-cost, low-latency OpenAI defaults (`gpt-4.1-mini` for Main Chat, 30s Vision, Scouts, and delegated `web_lookup` searches via `/v1/responses` with `store: false`; `gpt-6-luna` for Kickoff and Simple Chat `Quick`). Optional Anthropic path retains 4-breakpoint ephemeral prompt caching and Haiku-delegated `web_lookup`.
+  - Client-side low-cost, low-latency OpenAI defaults (`gpt-5.4-mini` for Main Chat with default-on web verification; `gpt-4.1-mini` for 30s Vision, Scouts, and delegated `web_lookup` searches via `/v1/responses` with `store: false`; `gpt-6-luna` for Kickoff and Simple Chat `Quick`). Optional Anthropic path retains 4-breakpoint ephemeral prompt caching and Haiku-delegated `web_lookup`.
   - Client-side anti-spam & relog gates: persisted 3-minute AI kickoff cooldown (falls back to zero-token local baseline when triggered repeatedly or across restarts), empty-session reuse and 10-second button cooldown on New Session / New Chat, 45-second relog settle window deferring automatic scouts during rapid character switching, and manual lookup button debounces.
   - Automatic pause of the 30-second Visual Observer on `HTTP 402` / budget cap so capped keys never poll repeatedly.
   - One-click **Apply default WoW chat-box mask** inside the AI Access dialog to black out whispers/guild chat locally before capture upload.
@@ -110,7 +110,7 @@ All admin routes require `Authorization: Bearer <ADMIN_TOKEN>`.
 
 ## 5. Tester Setup Flow
 
-1. Launch the Active Companion (`WoWCompanion-Setup-v0.1.5.exe` per-user Windows installer, portable `WoWCompanion-win64-v0.1.5.zip`, or `python -m wow_helper chat` from source). See [docs/TESTER_HANDOFF_RUNBOOK.md](TESTER_HANDOFF_RUNBOOK.md) for the full operator and first-tester walkthrough.
+1. Launch the Active Companion (`WoWCompanion-Setup-v0.1.6.exe` per-user Windows installer, portable `WoWCompanion-win64-v0.1.6.zip`, or `python -m wow_helper chat` from source). See [docs/TESTER_HANDOFF_RUNBOOK.md](TESTER_HANDOFF_RUNBOOK.md) for the full operator and first-tester walkthrough.
 2. Open **Settings → AI access & API key…**
 3. Paste the `wfh1:...` invite token (or a BYOK key such as `sk-ant-...` / `sk-or-...` / `sk-...` / `AIza...`) into the single input box—mode, endpoint, and protocol fill automatically.
 4. Click **Apply default WoW chat-box mask**, check the API screenshot privacy confirmation, and click **Save & Activate**.

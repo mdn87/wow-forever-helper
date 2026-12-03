@@ -545,6 +545,9 @@ def test_openai_gateway_web_lookup_multiround_cost_sum_and_protocol_models(tmp_p
     assert default_api_config("gateway")["main_model"] == "gpt-5.4-mini"
     assert default_api_config("gateway")["kickoff_model"] == "gpt-6-luna"
     assert normalize_api_config({"preset": "gateway", "kickoff_model": "gpt-4.1-nano"})["kickoff_model"] == "gpt-6-luna"
+    # Existing v0.1.5 sponsored tester configs auto-upgrade main_model to gpt-5.4-mini; BYOK stays respected.
+    assert normalize_api_config({"preset": "gateway", "protocol": "openai", "main_model": "gpt-4.1-mini"})["main_model"] == "gpt-5.4-mini"
+    assert normalize_api_config({"preset": "openai", "protocol": "openai", "main_model": "gpt-4.1-mini"})["main_model"] == "gpt-4.1-mini"
     assert gateway_models_for_protocol("openai")["main_model"] == "gpt-5.4-mini"
     assert gateway_models_for_protocol("openai")["kickoff_model"] == "gpt-6-luna"
     assert gateway_models_for_protocol("anthropic")["main_model"] == "claude-sonnet-5-5"

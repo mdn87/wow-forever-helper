@@ -317,6 +317,9 @@ def normalize_api_config(raw: dict | None) -> dict:
         if isinstance(val, str) and _MODEL_NAME_RE.fullmatch(val.strip()):
             cleaned = val.strip()
             cfg[field] = RETIRED_MODEL_MIGRATIONS.get(cleaned, cleaned)
+    # Auto-upgrade sponsored tester configs from the superseded v0.1.5 main_model default (gpt-4.1-mini -> gpt-5.4-mini).
+    if preset == "gateway" and cfg["protocol"] == "openai" and cfg["main_model"] == "gpt-4.1-mini":
+        cfg["main_model"] = API_PRESETS["gateway"]["main_model"]
     width = raw.get("vision_max_width")
     if type(width) is int and 640 <= width <= 2560:
         cfg["vision_max_width"] = width
