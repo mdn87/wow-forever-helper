@@ -31,6 +31,7 @@ from .active_state import (
     discovery_difficulty,
     discovery_proximity,
     format_waypoint_command,
+    load_active_config,
     session_review,
 )
 from .activities import FLAVORS, ActivityService
@@ -938,6 +939,13 @@ class ActiveCompanionWindow:
         self._main_busy = False
         self._ai_setup_dismissed = False
         self._coach_step_id = None
+        self._transcript_stick_bottom = True
+        self._transcript_auto_scrolling = False
+        self._transcript_preserving_scroll = False
+        self._scroll_bottom_after_id = None
+        self._scroll_bottom_retries = 0
+        self._scroll_bottom_settled_yview = None
+        self._transcript_last_top_index = "1.0"
 
         # Saved bounds are in 100%-display pixels; a scaled display places them at its own scale.
         self.bounds = window_bounds(
@@ -1303,8 +1311,13 @@ class ActiveCompanionWindow:
         self._wire_selectable_text(self.transcript)
         self.transcript.bind("<Return>", self._on_transcript_activate_fold, add="+")
         self.transcript.bind("<space>", self._on_transcript_activate_fold, add="+")
-        tscroll = ttk.Scrollbar(tframe, command=self.transcript.yview)
-        self.transcript.configure(yscrollcommand=tscroll.set)
+        self.transcript.bind("<Configure>", self._on_transcript_configure, add="+")
+        self.transcript.bind("<MouseWheel>", self._on_transcript_mousewheel, add="+")
+        self.transcript.bind("<Button-4>", self._on_transcript_wheel_up, add="+")
+        self.transcript.bind("<Button-5>", self._on_transcript_wheel_down, add="+")
+        self.transcript.bind("<KeyPress>", self._on_transcript_keypress, add="+")
+        tscroll = self._transcript_scrollbar = ttk.Scrollbar(tframe, command=self._on_transcript_scrollbar)
+        self.transcript.configure(yscrollcommand=self._on_transcript_yscroll)
         tscroll.pack(side="right", fill="y")
         self.transcript.pack(side="left", fill="both", expand=True)
 
@@ -2090,16 +2103,22 @@ class ActiveCompanionWindow:
         if new_collapsed == rec["collapsed"]:
             return new_collapsed
         y_top = self.transcript.yview()[0]
-        rec["collapsed"] = new_collapsed
-        self.transcript.tag_configure(rec["body_tag"], elide=new_collapsed)
-        cmark = rec["chevron_mark"]
-        if cmark in set(self.transcript.mark_names()):
-            pos = self.transcript.index(cmark)
-            self.transcript.configure(state="normal")
-            self.transcript.delete(pos, f"{pos}+1c")
-            self.transcript.insert(pos, "▸" if new_collapsed else "▾", ("turn_hdr", "turn_hdr_chevron", rec["toggle_tag"]))
-            self.transcript.configure(state="disabled")
-        self.transcript.yview_moveto(y_top)
+        self._cancel_scroll_bottom()
+        self._transcript_preserving_scroll = True
+        try:
+            rec["collapsed"] = new_collapsed
+            self.transcript.tag_configure(rec["body_tag"], elide=new_collapsed)
+            cmark = rec["chevron_mark"]
+            if cmark in set(self.transcript.mark_names()):
+                pos = self.transcript.index(cmark)
+                self.transcript.configure(state="normal")
+                self.transcript.delete(pos, f"{pos}+1c")
+                self.transcript.insert(pos, "▸" if new_collapsed else "▾", ("turn_hdr", "turn_hdr_chevron", rec["toggle_tag"]))
+                self.transcript.configure(state="disabled")
+            self.transcript.yview_moveto(y_top)
+        finally:
+            self._transcript_preserving_scroll = False
+            self._sync_stick_bottom_from_viewport()
         self._sync_collapse_turns_button()
         return new_collapsed
 
@@ -2239,44 +2258,50 @@ class ActiveCompanionWindow:
                     pass
         rec["detail_link_tags"] = []
 
-        self.transcript.configure(state="normal")
-        self.transcript.delete(start_mark, end_mark)
-        self.transcript.mark_gravity(end_mark, "right")
-        extra_card = ("turn_body", rec["turn_body_tag"]) if rec.get("turn_body_tag") else ("turn_body",)
-        if new_expanded:
-            self.transcript.insert(end_mark, "\n", ("body", "assistant", *extra_card))
-            rec["detail_link_tags"] = insert_markdown(
-                self.transcript,
-                rec["fold"].detail,
-                "assistant",
-                index=end_mark,
-                on_link=self._open_link,
-            )
-            self.transcript.insert(end_mark, "\n", ("body", "assistant", *extra_card))
-            self.transcript.insert(
-                end_mark,
-                fold_toggle_label(rec["fold"], expanded=True),
-                ("body", "assistant", "md_more", rec["toggle_tag"], *extra_card),
-            )
-        else:
-            self.transcript.insert(end_mark, "\n", ("body", "assistant", *extra_card))
-            self.transcript.insert(
-                end_mark,
-                fold_toggle_label(rec["fold"], expanded=False),
-                ("body", "assistant", "md_more", rec["toggle_tag"], *extra_card),
-            )
-        self.transcript.tag_add("turn_body", start_mark, end_mark)
-        if rec.get("turn_body_tag"):
-            self.transcript.tag_add(rec["turn_body_tag"], start_mark, end_mark)
-        self.transcript.mark_gravity(end_mark, "left")
-        self.transcript.configure(state="disabled")
-        rec["expanded"] = new_expanded
+        self._cancel_scroll_bottom()
+        self._transcript_preserving_scroll = True
+        try:
+            self.transcript.configure(state="normal")
+            self.transcript.delete(start_mark, end_mark)
+            self.transcript.mark_gravity(end_mark, "right")
+            extra_card = ("turn_body", rec["turn_body_tag"]) if rec.get("turn_body_tag") else ("turn_body",)
+            if new_expanded:
+                self.transcript.insert(end_mark, "\n", ("body", "assistant", *extra_card))
+                rec["detail_link_tags"] = insert_markdown(
+                    self.transcript,
+                    rec["fold"].detail,
+                    "assistant",
+                    index=end_mark,
+                    on_link=self._open_link,
+                )
+                self.transcript.insert(end_mark, "\n", ("body", "assistant", *extra_card))
+                self.transcript.insert(
+                    end_mark,
+                    fold_toggle_label(rec["fold"], expanded=True),
+                    ("body", "assistant", "md_more", rec["toggle_tag"], *extra_card),
+                )
+            else:
+                self.transcript.insert(end_mark, "\n", ("body", "assistant", *extra_card))
+                self.transcript.insert(
+                    end_mark,
+                    fold_toggle_label(rec["fold"], expanded=False),
+                    ("body", "assistant", "md_more", rec["toggle_tag"], *extra_card),
+                )
+            self.transcript.tag_add("turn_body", start_mark, end_mark)
+            if rec.get("turn_body_tag"):
+                self.transcript.tag_add(rec["turn_body_tag"], start_mark, end_mark)
+            self.transcript.mark_gravity(end_mark, "left")
+            self.transcript.configure(state="disabled")
+            rec["expanded"] = new_expanded
 
-        if fold_id == self._latest_reply_fold_id:
-            self.more_reply_btn.configure(text="Less" if new_expanded else "More")
-        if refresh_find and self._find_bar.winfo_manager():
-            self._update_find()
-        self.transcript.yview_moveto(y_top)
+            if fold_id == self._latest_reply_fold_id:
+                self.more_reply_btn.configure(text="Less" if new_expanded else "More")
+            if refresh_find and self._find_bar.winfo_manager():
+                self._update_find()
+            self.transcript.yview_moveto(y_top)
+        finally:
+            self._transcript_preserving_scroll = False
+            self._sync_stick_bottom_from_viewport()
         return new_expanded
 
     def toggle_last_reply_detail(self):
@@ -2284,106 +2309,270 @@ class ActiveCompanionWindow:
             return self.toggle_reply_detail(self._latest_reply_fold_id)
         return None
 
-    def _append_chat_line(self, role, text):
-        self.transcript.configure(state="normal")
-        if role == "user":
-            self._turn_card_counter += 1
-            tid = f"turn-{self._turn_card_counter}"
-            toggle_tag = f"turn-toggle-{tid}"
-            body_tag = f"turn-body-{tid}"
-            chevron_mark = f"turn-chev-{tid}"
-            if self.transcript.index("end-1c") != "1.0":
-                self.transcript.insert("end", "\n\n", ("turn_gap",))
-            self.transcript.mark_set(chevron_mark, "end-1c")
-            self.transcript.mark_gravity(chevron_mark, "left")
-            hdr_start = self.transcript.index("end-1c")
-            self.transcript.insert("end", "▾ ", ("turn_hdr", "turn_hdr_chevron", toggle_tag))
-            insert_markdown(self.transcript, text, "user", index="end", on_link=self._open_link)
-            hdr_end = self.transcript.index("end-1c")
-            self.transcript.tag_add("turn_hdr", hdr_start, hdr_end)
-            self.transcript.tag_add(toggle_tag, hdr_start, hdr_end)
-            self.transcript.tag_configure(body_tag, elide=False)
-            self._bind_turn_header(toggle_tag, tid)
-            rec = {
-                "id": tid,
-                "toggle_tag": toggle_tag,
-                "body_tag": body_tag,
-                "chevron_mark": chevron_mark,
-                "collapsed": False,
-                "has_body": False,
-                "question": text,
-            }
-            self._turn_cards.append(rec)
-            self._turn_card_map[tid] = rec
-            self._active_turn_card = rec
-        elif role == "assistant":
-            parent_turn = self._active_turn_card if (self._active_turn_card and not self._active_turn_card["has_body"]) else None
-            body_tag = parent_turn["body_tag"] if parent_turn else None
-            body_range_start = self.transcript.index("end-1c")
-            if self.transcript.index("end-1c") != "1.0":
-                self.transcript.insert("end", "\n", ("turn_body", body_tag) if body_tag else ("turn_body",))
-            body_start = self.transcript.index("end-1c")
-            fold = split_reply_fold(text)
-            if fold is not None and fold.has_detail:
-                insert_markdown(self.transcript, fold.lead, "assistant", index="end", on_link=self._open_link)
-                rec = self._attach_reply_fold(
-                    fold, reply_index=len(self._reply_messages), turn_start=body_start, turn_body_tag=body_tag,
-                )
-                self._latest_reply_fold_id = rec["id"]
-            else:
-                insert_markdown(self.transcript, text, "assistant", index="end", on_link=self._open_link)
-                self._latest_reply_fold_id = None
-            body_end = self.transcript.index("end-1c")
-            self.transcript.tag_add("turn_body", body_range_start, body_end)
-            if body_tag:
-                self.transcript.tag_add(body_tag, body_range_start, body_end)
-            if parent_turn is not None:
-                parent_turn["has_body"] = True
-                self._active_turn_card = None
-            self._reply_messages.append(text)
-            self.view.history_cache[self.view.selection_key] = [
-                Message(str(i), "assistant", m, 0.0) for i, m in enumerate(self._reply_messages)
-            ]
-            self._refresh_reply_bar(text)
-            self._sync_collapse_turns_button()
-        else:
-            labels = {
-                "kickoff": "KICKOFF",
-                "companion_note": "COMPANION NOTE",
-                "question": "QUICK CHECK",
-                "system": "SESSION",
-            }
-            tag = role if role in ("kickoff", "system", "companion_note") else "kickoff"
-            parent_turn = (
-                self._active_turn_card
-                if role == "system" and self._active_turn_card and not self._active_turn_card["has_body"]
-                else None
-            )
-            if parent_turn is not None:
-                btag = parent_turn["body_tag"]
-                start = self.transcript.index("end-1c")
-                self.transcript.insert("end", f"\n{text}", (tag, "turn_note", btag))
-                self.transcript.tag_add(btag, start, "end-1c")
-                parent_turn["has_body"] = True
-                self._active_turn_card = None
-                self._sync_collapse_turns_button()
-            else:
+    # -- Sticky-to-bottom transcript scrolling ----------------------------------------------------
+
+    def _is_transcript_at_bottom(self, tolerance=0.02):
+        if self.closed or not self.transcript.winfo_exists():
+            return True
+        try:
+            _first, last = self.transcript.yview()
+            return float(last) >= (1.0 - tolerance)
+        except Exception:
+            return True
+
+    def _cancel_scroll_bottom(self):
+        if self._scroll_bottom_after_id is not None:
+            try:
+                self.root.after_cancel(self._scroll_bottom_after_id)
+            except Exception:
+                pass
+            self._scroll_bottom_after_id = None
+
+    def _sync_transcript_layout(self):
+        try:
+            self.transcript.tk.call(self.transcript._w, "sync")
+        except Exception:
+            pass
+
+    def _sync_stick_bottom_from_viewport(self):
+        if self.closed or not self.transcript.winfo_exists():
+            return
+        self._transcript_stick_bottom = self._is_transcript_at_bottom()
+        try:
+            self._transcript_last_top_index = str(self.transcript.index("@0,0"))
+        except Exception:
+            pass
+
+    def _apply_scroll_bottom_now(self):
+        if self.closed or not self.transcript.winfo_exists():
+            return
+        self._transcript_auto_scrolling = True
+        try:
+            self._sync_transcript_layout()
+            self.transcript.see("end")
+            self.transcript.yview_moveto(1.0)
+            try:
+                self._scroll_bottom_settled_yview = tuple(float(v) for v in self.transcript.yview())
+            except Exception:
+                self._scroll_bottom_settled_yview = None
+            try:
+                self._transcript_last_top_index = str(self.transcript.index("@0,0"))
+            except Exception:
+                pass
+        finally:
+            self._transcript_auto_scrolling = False
+
+    def _schedule_scroll_bottom(self, *, reset_retries=False):
+        if reset_retries:
+            self._scroll_bottom_retries = 0
+            self._scroll_bottom_settled_yview = None
+        if self.closed or not self.transcript.winfo_exists() or not self._transcript_stick_bottom:
+            return
+        if self._scroll_bottom_after_id is None:
+            self._scroll_bottom_after_id = self.root.after_idle(self._flush_scroll_bottom)
+
+    def _flush_scroll_bottom(self):
+        self._scroll_bottom_after_id = None
+        if self.closed or not self.transcript.winfo_exists() or not self._transcript_stick_bottom:
+            return
+        self._apply_scroll_bottom_now()
+
+    def _scroll_transcript_to_bottom(self, *, force=False):
+        if force:
+            self._transcript_stick_bottom = True
+        if not self._transcript_stick_bottom:
+            return
+        self._scroll_bottom_retries = 0
+        self._scroll_bottom_settled_yview = None
+        self._apply_scroll_bottom_now()
+        self._schedule_scroll_bottom(reset_retries=False)
+
+    def _on_transcript_scrollbar(self, *args):
+        self._cancel_scroll_bottom()
+        self.transcript.yview(*args)
+        self._sync_stick_bottom_from_viewport()
+
+    def _on_transcript_mousewheel(self, event):
+        delta = getattr(event, "delta", 0) or 0
+        if delta > 0:
+            self._transcript_stick_bottom = False
+            self._cancel_scroll_bottom()
+        elif delta < 0:
+            self.root.after_idle(self._sync_stick_bottom_from_viewport)
+
+    def _on_transcript_wheel_up(self, _event):
+        self._transcript_stick_bottom = False
+        self._cancel_scroll_bottom()
+
+    def _on_transcript_wheel_down(self, _event):
+        self.root.after_idle(self._sync_stick_bottom_from_viewport)
+
+    def _on_transcript_keypress(self, event):
+        key = getattr(event, "keysym", "")
+        if key in ("Up", "Prior", "Home"):
+            self._transcript_stick_bottom = False
+            self._cancel_scroll_bottom()
+        elif key in ("Down", "Next", "End"):
+            self.root.after_idle(self._sync_stick_bottom_from_viewport)
+
+    def _on_transcript_configure(self, _event=None):
+        if self._transcript_stick_bottom and not self._transcript_preserving_scroll:
+            self._schedule_scroll_bottom(reset_retries=True)
+
+    def _on_transcript_yscroll(self, first, last):
+        self._transcript_scrollbar.set(first, last)
+        if self.closed or not self.transcript.winfo_exists():
+            return
+        try:
+            f_val, l_val = float(first), float(last)
+        except (TypeError, ValueError):
+            return
+        if self._transcript_auto_scrolling or self._transcript_preserving_scroll:
+            try:
+                self._transcript_last_top_index = str(self.transcript.index("@0,0"))
+            except Exception:
+                pass
+            return
+        try:
+            cur_top = str(self.transcript.index("@0,0"))
+        except Exception:
+            cur_top = self._transcript_last_top_index
+        moved_up = False
+        try:
+            moved_up = bool(self.transcript.compare(cur_top, "<", self._transcript_last_top_index))
+        except Exception:
+            moved_up = False
+        self._transcript_last_top_index = cur_top
+        if l_val >= 0.995:
+            self._transcript_stick_bottom = True
+            return
+        if moved_up:
+            self._transcript_stick_bottom = False
+            self._cancel_scroll_bottom()
+            return
+        if self._transcript_stick_bottom and self.transcript.winfo_height() > 20:
+            cur_pair = (f_val, l_val)
+            if cur_pair != self._scroll_bottom_settled_yview and self._scroll_bottom_retries < 4:
+                self._scroll_bottom_retries += 1
+                self._schedule_scroll_bottom(reset_retries=False)
+
+    def _append_chat_line(self, role, text, *, scroll=True):
+        should_stick = (role == "user") or self._transcript_stick_bottom or self._is_transcript_at_bottom()
+        prev_auto = self._transcript_auto_scrolling
+        self._transcript_auto_scrolling = True
+        try:
+            self.transcript.configure(state="normal")
+            if role == "user":
+                self._turn_card_counter += 1
+                tid = f"turn-{self._turn_card_counter}"
+                toggle_tag = f"turn-toggle-{tid}"
+                body_tag = f"turn-body-{tid}"
+                chevron_mark = f"turn-chev-{tid}"
                 if self.transcript.index("end-1c") != "1.0":
                     self.transcript.insert("end", "\n\n", ("turn_gap",))
-                self.transcript.insert("end", f"[{labels.get(role, role.upper())}]\n{text}", (tag, "turn_note"))
-        self.transcript.configure(state="disabled")
-        self.transcript.see("end")
+                self.transcript.mark_set(chevron_mark, "end-1c")
+                self.transcript.mark_gravity(chevron_mark, "left")
+                hdr_start = self.transcript.index("end-1c")
+                self.transcript.insert("end", "▾ ", ("turn_hdr", "turn_hdr_chevron", toggle_tag))
+                insert_markdown(self.transcript, text, "user", index="end", on_link=self._open_link)
+                hdr_end = self.transcript.index("end-1c")
+                self.transcript.tag_add("turn_hdr", hdr_start, hdr_end)
+                self.transcript.tag_add(toggle_tag, hdr_start, hdr_end)
+                self.transcript.tag_configure(body_tag, elide=False)
+                self._bind_turn_header(toggle_tag, tid)
+                rec = {
+                    "id": tid,
+                    "toggle_tag": toggle_tag,
+                    "body_tag": body_tag,
+                    "chevron_mark": chevron_mark,
+                    "collapsed": False,
+                    "has_body": False,
+                    "question": text,
+                }
+                self._turn_cards.append(rec)
+                self._turn_card_map[tid] = rec
+                self._active_turn_card = rec
+            elif role == "assistant":
+                parent_turn = self._active_turn_card if (self._active_turn_card and not self._active_turn_card["has_body"]) else None
+                body_tag = parent_turn["body_tag"] if parent_turn else None
+                body_range_start = self.transcript.index("end-1c")
+                if self.transcript.index("end-1c") != "1.0":
+                    self.transcript.insert("end", "\n", ("turn_body", body_tag) if body_tag else ("turn_body",))
+                body_start = self.transcript.index("end-1c")
+                fold = split_reply_fold(text)
+                if fold is not None and fold.has_detail:
+                    insert_markdown(self.transcript, fold.lead, "assistant", index="end", on_link=self._open_link)
+                    rec = self._attach_reply_fold(
+                        fold, reply_index=len(self._reply_messages), turn_start=body_start, turn_body_tag=body_tag,
+                    )
+                    self._latest_reply_fold_id = rec["id"]
+                else:
+                    insert_markdown(self.transcript, text, "assistant", index="end", on_link=self._open_link)
+                    self._latest_reply_fold_id = None
+                body_end = self.transcript.index("end-1c")
+                self.transcript.tag_add("turn_body", body_range_start, body_end)
+                if body_tag:
+                    self.transcript.tag_add(body_tag, body_range_start, body_end)
+                if parent_turn is not None:
+                    parent_turn["has_body"] = True
+                    self._active_turn_card = None
+                self._reply_messages.append(text)
+                self.view.history_cache[self.view.selection_key] = [
+                    Message(str(i), "assistant", m, 0.0) for i, m in enumerate(self._reply_messages)
+                ]
+                self._refresh_reply_bar(text)
+                self._sync_collapse_turns_button()
+            else:
+                labels = {
+                    "kickoff": "KICKOFF",
+                    "companion_note": "COMPANION NOTE",
+                    "question": "QUICK CHECK",
+                    "system": "SESSION",
+                }
+                tag = role if role in ("kickoff", "system", "companion_note") else "kickoff"
+                parent_turn = (
+                    self._active_turn_card
+                    if role == "system" and self._active_turn_card and not self._active_turn_card["has_body"]
+                    else None
+                )
+                if parent_turn is not None:
+                    btag = parent_turn["body_tag"]
+                    start = self.transcript.index("end-1c")
+                    self.transcript.insert("end", f"\n{text}", (tag, "turn_note", btag))
+                    self.transcript.tag_add(btag, start, "end-1c")
+                    parent_turn["has_body"] = True
+                    self._active_turn_card = None
+                    self._sync_collapse_turns_button()
+                else:
+                    if self.transcript.index("end-1c") != "1.0":
+                        self.transcript.insert("end", "\n\n", ("turn_gap",))
+                    self.transcript.insert("end", f"[{labels.get(role, role.upper())}]\n{text}", (tag, "turn_note"))
+            self.transcript.configure(state="disabled")
+        finally:
+            self._transcript_auto_scrolling = prev_auto
+        if scroll:
+            if should_stick:
+                self._scroll_transcript_to_bottom(force=(role == "user"))
+            else:
+                self._sync_stick_bottom_from_viewport()
 
     def _render_session_history(self):
         self._clear_reply_folds()
         self._clear_turn_cards()
-        self.transcript.configure(state="normal")
-        self.transcript.delete("1.0", "end")
-        self.transcript._md_links = {}
-        self.transcript.configure(state="disabled")
-        self._reply_messages.clear()
-        for entry in self.engine.meta.get("transcript", []):
-            self._append_chat_line(entry.get("role", "system"), entry.get("text", ""))
+        self._cancel_scroll_bottom()
+        self._transcript_stick_bottom = True
+        self._transcript_last_top_index = "1.0"
+        self._transcript_auto_scrolling = True
+        try:
+            self.transcript.configure(state="normal")
+            self.transcript.delete("1.0", "end")
+            self.transcript._md_links = {}
+            self.transcript.configure(state="disabled")
+            self._reply_messages.clear()
+            for entry in self.engine.meta.get("transcript", []):
+                self._append_chat_line(entry.get("role", "system"), entry.get("text", ""), scroll=False)
+        finally:
+            self._transcript_auto_scrolling = False
         if not self._reply_messages:
             for btn in self._cmd_buttons:
                 btn.destroy()
@@ -2395,6 +2584,7 @@ class ActiveCompanionWindow:
             if self.reply_bar.winfo_manager():
                 self.reply_bar.pack_forget()
         self._sync_collapse_turns_button()
+        self._scroll_transcript_to_bottom(force=True)
         self.caption = f"WoW Companion · {self.engine.meta['name']}"
         self.root.title(self.caption)
         self.chrome.caption.set(self.caption)
@@ -3448,7 +3638,11 @@ class ActiveCompanionWindow:
 
     def _resize_editor(self):
         lines = int(self.editor.index("end-1c").split(".")[0])
-        self.editor.configure(height=max(2, min(6, lines)))
+        new_h = max(2, min(6, lines))
+        if str(self.editor.cget("height")) != str(new_h):
+            self.editor.configure(height=new_h)
+            if self._transcript_stick_bottom:
+                self._schedule_scroll_bottom(reset_retries=True)
 
     def send_composer(self):
         text = self.editor.get("1.0", "end-1c").strip()
@@ -3462,9 +3656,12 @@ class ActiveCompanionWindow:
             return False
         self._clear_clarifying_card()
         ok = self.engine.send_user_message(raw)
-        if ok and clear_draft:
-            self.editor.delete("1.0", "end")
-            self._resize_editor()
+        if ok:
+            self._transcript_stick_bottom = True
+            self._schedule_scroll_bottom(reset_retries=True)
+            if clear_draft:
+                self.editor.delete("1.0", "end")
+                self._resize_editor()
         return ok
 
     def show_find(self):
@@ -3620,6 +3817,8 @@ class ActiveCompanionWindow:
                 )
             else:
                 self.status.set(self._ready_status_text())
+            if self._transcript_stick_bottom:
+                self._schedule_scroll_bottom(reset_retries=True)
         elif kind == "notice":
             self.set_notice(evt.get("text", ""))
 
@@ -3660,6 +3859,7 @@ class ActiveCompanionWindow:
     def dispose(self):
         if self.closed:
             return
+        self._cancel_scroll_bottom()
         self._clear_reply_folds()
         self._clear_turn_cards()
         self.closed = True
@@ -3691,7 +3891,7 @@ class ActiveCompanionManager:
                  credential_path=None, api_transport=None,
                  runner=None, capture_fn=None, roots_fn=None, clock=time.time,
                  handsfree_factory=None, legacy_launcher=None, force_simple=False,
-                 run_kickoff=True, lock_path=None):
+                 force_byos=None, run_kickoff=True, lock_path=None):
         import tkinter as tk
         self.tk = tk
         self.root = root
@@ -3734,6 +3934,10 @@ class ActiveCompanionManager:
         )
         if force_simple and not self.engine.simple_mode:
             self.engine.set_simple_mode(True, fresh_session=True)
+        if force_byos:
+            provider = None if force_byos == "auto" else force_byos
+            if self.engine.access_mode != "byos" or (provider and self.engine.config.get("provider") != provider):
+                self.engine.set_access_settings(access_mode="byos", provider=provider)
         self.handsfree = handsfree_factory(self) if handsfree_factory else HandsFree(self)
         self.window = ActiveCompanionWindow(self, self.engine, run_kickoff=run_kickoff)
         self.windows = [self.window]
@@ -3951,10 +4155,20 @@ class ActiveCompanionManager:
             self.root.destroy()
 
 
-def launch_active(*, hotkey="H", restart=False, simple=False):
+def launch_active(*, hotkey="H", restart=False, simple=False, byos=None):
     """Default entrypoint for `python -m wow_helper chat`: opens the single-window Active Companion."""
     if restart:
         restart_existing(ACTIVE_LAYOUT_LOCK)
+    elif byos:
+        cur_cfg = load_active_config(ACTIVE_CONFIG_PATH)
+        cur_mode = cur_cfg.get("access_mode", "byos")
+        cur_provider = cur_cfg.get("provider", "claude")
+        already_matches = (cur_mode == "byos") and (byos == "auto" or cur_provider == byos)
+        if already_matches:
+            if signal_existing(ACTIVE_LAYOUT_LOCK):
+                return
+        else:
+            restart_existing(ACTIVE_LAYOUT_LOCK)
     elif signal_existing(ACTIVE_LAYOUT_LOCK):
         return
     # Before Tk's first window: on a 125% or larger display, draw sharp text instead of a
@@ -3970,7 +4184,7 @@ def launch_active(*, hotkey="H", restart=False, simple=False):
         raise ChatError("The companion window could not open on this desktop.") from None
     manager = access = None
     try:
-        manager = ActiveCompanionManager(root, force_simple=simple)
+        manager = ActiveCompanionManager(root, force_simple=simple, force_byos=byos)
         access = WindowAccess(ACTIVE_LAYOUT_LOCK, hotkey=hotkey)
         manager.enable_reopening(access)
         root.mainloop()

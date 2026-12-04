@@ -963,3 +963,136 @@ def test_scouts_popout_window_difficulty_colors_red_filter_and_narrow_layout(des
         win.hide_find()
     finally:
         manager.close()
+
+
+def test_transcript_sticky_bottom_and_force_byos(desktop, tmp_path):
+    from wow_helper.active_state import load_active_config, save_active_config
+
+    tk, parent = desktop
+    wow_root = tmp_path / "WoW"
+    sv_dir = wow_root / "_forever_" / "WTF" / "Account" / "000000000" / "SavedVariables"
+    sv_dir.mkdir(parents=True)
+    (sv_dir / "WoWCompanion.lua").write_text(FIXTURE_LUA.read_text(encoding="utf-8"), encoding="utf-8")
+    settings_path = tmp_path / "companion.json"
+    wtf.save_settings(settings_path, wow_root=str(wow_root))
+
+    # 1. Start from a saved sponsored config and confirm force_byos="auto" switches cleanly to BYOS (claude).
+    cfg_path = tmp_path / "active-companion.json"
+    cfg = load_active_config(cfg_path)
+    cfg["access_mode"] = "sponsored"
+    cfg["provider"] = "api"
+    save_active_config(cfg, cfg_path)
+
+    long_reply = (
+        "Head east across Testvale Ridge and check the marked camp near the bridge.\n\n"
+        "- Turn in the first quest at Synthetic Outpost before grabbing the follow-up.\n"
+        "- Keep a spare bag slot open for the wrapped reward line that stretches across several lines in a narrow pane.\n"
+        "- Final bottom line marker: STICKY_BOTTOM_SENTINEL."
+    )
+    class LongReplyRunner(FakeRunner):
+        def run_turn(self, **kwargs):
+            prompt = kwargs.get("prompt", "")
+            if "final question" in prompt.lower():
+                return {
+                    "native_id": "00000000-0000-0000-0000-000000000000",
+                    "text": "Short confirmed answer at the very end.\n\nSecond wrapped paragraph ending with FINAL_SENTINEL.",
+                    "structured": None,
+                }
+            if "long wrapped" in prompt.lower():
+                return {
+                    "native_id": "00000000-0000-0000-0000-000000000000",
+                    "text": long_reply,
+                    "structured": None,
+                }
+            return super().run_turn(**kwargs)
+
+    runner = LongReplyRunner()
+    root = tk.Toplevel(parent)
+    root.withdraw()
+    manager = ActiveCompanionManager(
+        root,
+        session_root=tmp_path / "sessions",
+        config_path=cfg_path,
+        settings_path=settings_path,
+        journal_storage=tmp_path / "chat",
+        runner=runner,
+        roots_fn=lambda _c=None: [wow_root],
+        lock_path=tmp_path / "sticky-scroll.lock",
+        force_byos="auto",
+        run_kickoff=False,
+    )
+    win = manager.window
+    try:
+        assert win.engine.access_mode == "byos"
+        assert win.engine.config["provider"] == "claude"
+
+        # Use a compact height so several wrapped turns genuinely overflow the viewport.
+        win.bounds = {"x": 60, "y": 60, "width": 440, "height": 420}
+        win._place()
+        _pump(win, steps=6)
+
+        for idx in range(5):
+            assert win.send_text(f"Question {idx}: give me a long wrapped route through Testvale Ridge?") is True
+            _pump(win, steps=12)
+
+        first, last = win.transcript.yview()
+        assert first > 0.0, "Expected transcript to overflow viewport vertically"
+        assert last >= 0.99, f"Expected transcript pinned to bottom after wrapped replies, got {(first, last)}"
+
+        # Shrinking transcript via busy_bar + multi-line editor growth keeps bottom pinned!
+        win._handle_engine_event({"kind": "main_busy", "busy": True})
+        win.editor.insert("1.0", "line 1\nline 2\nline 3\nline 4\nline 5")
+        win._resize_editor()
+        win.root.update()
+        _pump(win, steps=4)
+        _, last_shrunk = win.transcript.yview()
+        assert last_shrunk >= 0.99, f"Expected sticky bottom after busy_bar + editor growth, got {win.transcript.yview()}"
+        win._handle_engine_event({"kind": "main_busy", "busy": False})
+        win.editor.delete("1.0", "end")
+        win._resize_editor()
+        _pump(win, steps=4)
+
+        # User scrolls up -> unsticks; background note must NOT yank them back to the bottom!
+        win._on_transcript_scrollbar("moveto", "0.0")
+        win.root.update()
+        assert win._transcript_stick_bottom is False
+        assert win.transcript.yview()[0] == 0.0
+        win._append_chat_line("companion_note", "Background note while reading older history.")
+        win.root.update()
+        assert win.transcript.yview()[0] == 0.0
+        assert win._transcript_stick_bottom is False
+
+        # Submitting a new question re-engages sticky-bottom and shows the new question + reply at bottom!
+        assert win.send_text("My final question with extra wrapped words so it spans multiple visual lines in chat?") is True
+        _pump(win, steps=12)
+        assert win._transcript_stick_bottom is True
+        _, last_after = win.transcript.yview()
+        assert last_after >= 0.99, f"Expected re-pinned bottom after new question, got {win.transcript.yview()}"
+        assert "FINAL_SENTINEL" in win.transcript.get("1.0", "end-1c")
+    finally:
+        manager.close()
+
+    # 2. force_byos="auto" preserves an explicit non-claude BYOS provider (e.g. codex).
+    cfg2 = load_active_config(cfg_path)
+    cfg2["access_mode"] = "byos"
+    cfg2["provider"] = "codex"
+    save_active_config(cfg2, cfg_path)
+    root2 = tk.Toplevel(parent)
+    root2.withdraw()
+    manager2 = ActiveCompanionManager(
+        root2,
+        session_root=tmp_path / "sessions2",
+        config_path=cfg_path,
+        settings_path=settings_path,
+        journal_storage=tmp_path / "chat2",
+        runner=FakeRunner(),
+        roots_fn=lambda _c=None: [wow_root],
+        lock_path=tmp_path / "sticky-scroll-2.lock",
+        force_byos="auto",
+        run_kickoff=False,
+    )
+    try:
+        assert manager2.engine.access_mode == "byos"
+        assert manager2.engine.config["provider"] == "codex"
+    finally:
+        manager2.close()
