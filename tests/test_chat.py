@@ -258,6 +258,10 @@ def test_cli_chat_does_not_initialize_assistive_input(monkeypatch):
     assert calls[-1] == {"hotkey": "H", "restart": True, "simple": False}
     assert cli.main(["chat", "--simple"]) == 0
     assert calls[-1] == {"hotkey": "H", "restart": False, "simple": True}
+    assert cli.main(["chat", "--byos"]) == 0
+    assert calls[-1] == {"hotkey": "H", "restart": False, "simple": False, "byos": "auto"}
+    assert cli.main(["chat", "--byos", "codex"]) == 0
+    assert calls[-1] == {"hotkey": "H", "restart": False, "simple": False, "byos": "codex"}
     assert cli.main(["chat", "--legacy"]) == 0
     assert legacy_calls == [{"hotkey": "H", "restart": False}]
 

@@ -263,12 +263,15 @@ def main(argv=None):
                     launch(hotkey=args.hotkey, restart=args.restart)
                 else:
                     from .active_window import launch_active
-                    launch_active(
-                        hotkey=args.hotkey,
-                        restart=args.restart,
-                        simple=getattr(args, "simple", False),
-                        byos=getattr(args, "byos", None),
-                    )
+                    launch_kwargs = {
+                        "hotkey": args.hotkey,
+                        "restart": args.restart,
+                        "simple": getattr(args, "simple", False),
+                    }
+                    byos_arg = getattr(args, "byos", None)
+                    if byos_arg is not None:
+                        launch_kwargs["byos"] = byos_arg
+                    launch_active(**launch_kwargs)
             elif args.command == "chat-poll":
                 print(json.dumps(poll_claude(args.session, wait=args.wait, provider=args.provider)))
             else:

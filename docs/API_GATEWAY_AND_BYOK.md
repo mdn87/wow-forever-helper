@@ -110,7 +110,7 @@ All admin routes require `Authorization: Bearer <ADMIN_TOKEN>`.
 
 ## 5. Tester Setup Flow
 
-1. Launch the Active Companion (`WoWCompanion-Setup-v0.1.6.exe` per-user Windows installer, portable `WoWCompanion-win64-v0.1.6.zip`, or `python -m wow_helper chat` from source). See [docs/TESTER_HANDOFF_RUNBOOK.md](TESTER_HANDOFF_RUNBOOK.md) for the full operator and first-tester walkthrough.
+1. Launch the Active Companion (`WoWCompanion-Setup-v0.1.7.exe` per-user Windows installer, portable `WoWCompanion-win64-v0.1.7.zip`, or `python -m wow_helper chat` from source). See [docs/TESTER_HANDOFF_RUNBOOK.md](TESTER_HANDOFF_RUNBOOK.md) for the full operator and first-tester walkthrough.
 2. Open **Settings → AI access & API key…**
 3. Paste the `wfh1:...` invite token (or a BYOK key such as `sk-ant-...` / `sk-or-...` / `sk-...` / `AIza...`) into the single input box—mode, endpoint, and protocol fill automatically.
 4. Click **Apply default WoW chat-box mask**, check the API screenshot privacy confirmation, and click **Save & Activate**.
