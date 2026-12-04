@@ -151,6 +151,8 @@ def default_active_config():
         "scouts_detached": False,
         "scouts_bounds": None,
         "scouts_hide_red": True,
+        "agent_workspace_dir": "",
+        "scout_memory_auto_save": True,
         "privacy_masks": [],
         "active_session_id": None,
         "last_kickoff_at": 0.0,
@@ -221,9 +223,12 @@ def normalize_active_config(raw):
         cfg["frame_retention"] = raw["frame_retention"]
     if type(raw.get("max_session_frame_bytes")) is int and 1_000_000 <= raw["max_session_frame_bytes"] <= 2_000_000_000:
         cfg["max_session_frame_bytes"] = raw["max_session_frame_bytes"]
-    for key in ("combat_log_enabled", "topmost", "scouts_detached", "scouts_hide_red"):
+    for key in ("combat_log_enabled", "topmost", "scouts_detached", "scouts_hide_red", "scout_memory_auto_save"):
         if type(raw.get(key)) is bool:
             cfg[key] = raw[key]
+    ws_dir = raw.get("agent_workspace_dir")
+    if isinstance(ws_dir, str) and len(ws_dir.strip()) <= 400:
+        cfg["agent_workspace_dir"] = ws_dir.strip()
     bounds = raw.get("bounds")
     if isinstance(bounds, dict) and all(type(bounds.get(k)) is int for k in ("x", "y", "width", "height")):
         cfg["bounds"] = {k: bounds[k] for k in ("x", "y", "width", "height")}

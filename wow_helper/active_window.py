@@ -1382,6 +1382,9 @@ class ActiveCompanionWindow:
              "command": self.show_api_access, "advanced_only": False, "simple_visible": True},
             {"kind": "command", "label": "Command library…",
              "command": lambda: self.manager.show_command_library(self), "advanced_only": False, "simple_visible": True},
+            {"kind": "command", "label": "Instructions & Memory…",
+             "command": lambda: self.manager.show_agent_memory(self), "advanced_only": False, "simple_visible": True,
+             "voice_aliases": ("instructions", "memory", "instructions and memory", "memory library", "agent instructions")},
             {"kind": "cascade", "label": "Game edition", "menu": self.edition_menu,
              "advanced_only": False, "simple_visible": True},
             {"kind": "command", "label": "New chat",
@@ -3731,6 +3734,7 @@ class ActiveCompanionWindow:
         if (now - self._last_snapshot_poll_at) >= 3.0:
             self._last_snapshot_poll_at = now
             self.engine.poll_snapshot_if_changed()
+            self.engine.poll_workspace_if_changed()
 
         self._schedule_tick()
 
@@ -3786,6 +3790,14 @@ class ActiveCompanionWindow:
             self._render_discoveries(preserve_scroll=True)
         elif kind == "open_command_library":
             self.manager.show_command_library(self, query=evt.get("query", ""))
+        elif kind == "open_agent_memory":
+            self.manager.show_agent_memory(
+                self, tab=evt.get("tab", "instructions"), query=evt.get("query", ""),
+            )
+        elif kind == "workspace_changed":
+            dlg = getattr(self.manager, "_agent_memory_dialog", None)
+            if dlg is not None and not dlg.closed and dlg.root.winfo_exists():
+                dlg.refresh_all(force_reload_instructions=False)
         elif kind in ("discoveries_added", "discoveries_updated"):
             self._render_discoveries()
             self._render_coach()
@@ -3911,6 +3923,7 @@ class ActiveCompanionManager:
         self._interface_dialog = None
         self._setup_health_dialog = None
         self._command_library_dialog = None
+        self._agent_memory_dialog = None
         self._interface_preview = None
 
         ui_prefs = read_json(self.session_root / "ui-prefs.json")
@@ -3997,6 +4010,21 @@ class ActiveCompanionManager:
         if q:
             self._command_library_dialog.query.set(q)
         return self._command_library_dialog
+
+    def show_agent_memory(self, window, *, tab="instructions", query=""):
+        from .agent_memory_ui import AgentMemoryDialog
+        if (
+            self._agent_memory_dialog is None
+            or self._agent_memory_dialog.closed
+            or not self._agent_memory_dialog.root.winfo_exists()
+        ):
+            self._agent_memory_dialog = AgentMemoryDialog(self, window, tab=tab, query=query)
+        else:
+            self._agent_memory_dialog.refresh_all(force_reload_instructions=False)
+            self._agent_memory_dialog.select_tab(tab, query=query)
+            self._agent_memory_dialog.root.deiconify()
+            self._agent_memory_dialog.root.lift()
+        return self._agent_memory_dialog
 
     def show_voice_input(self, window):
         from .voice_ui import VoiceDialog
@@ -4135,7 +4163,7 @@ class ActiveCompanionManager:
         self.closed = True
         for dlg in (
             self._voice_dialog, self._handsfree_dialog, self._setup_health_dialog,
-            self._interface_dialog, self._command_library_dialog,
+            self._interface_dialog, self._command_library_dialog, self._agent_memory_dialog,
         ):
             if dlg is not None:
                 try:

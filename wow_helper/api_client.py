@@ -174,7 +174,11 @@ _WEB_LOOKUP_SYSTEM_PROMPT = (
 
 _LOCAL_ONLY_QUERY_RE = re.compile(
     r"\b(?:in\s+the\s+companion|in\s+settings|companion\s+window|"
-    r"my\s+(?:bags?|bag\s+space|gear|durability|gold|money|rested(?:\s+xp)?|quests?|quest\s+log|character\s+(?:summary|stats|snapshot)|snapshot|scouts?|discoveries|notes?|journal|combat\s+log|last\s+fight))\b",
+    r"my\s+(?:bags?|bag\s+space|gear|durability|gold|money|rested(?:\s+xp)?|quests?|quest\s+log|"
+    r"character\s+(?:summary|stats|snapshot)|snapshot|scouts?|discoveries|notes?|journal|combat\s+log|last\s+fight)|"
+    r"(?:update|change|edit|add\s+to|remove\s+from|show|read)\s+(?:your\s+|the\s+|my\s+)?(?:agent\s+|companion\s+)?instructions?|"
+    r"instructions\.md|remember\s+that|save\s+(?:this\s+|that\s+)?to\s+(?:your\s+)?memory|"
+    r"forget\s+(?:that|about|my\s+memory)|(?:what(?:'s|\s+is)\s+in\s+|list\s+|search\s+)?(?:your\s+)?memory(?:\s+library)?)\b",
     re.IGNORECASE,
 )
 _TRIVIAL_ACK_RE = re.compile(
