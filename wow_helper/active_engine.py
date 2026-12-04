@@ -39,6 +39,7 @@ from .active_state import (
     ActiveSessionStore,
     DiscoveryStore,
     NarrativeState,
+    discovery_falloff_reason,
     effective_preset,
     effective_preset_key,
     is_discovery_in_level_range,
@@ -1161,6 +1162,7 @@ class ActiveCompanionEngine:
             )
             self._last_snapshot_sig = self.snapshot_signature()
             self._persist_session()
+            self._reconcile_discoveries(character_switched=relogged, now=now)
             self._emit("narrative_updated", ribbon=self.narrative.context_ribbon_text(now=now), transitions=transitions)
             if relogged:
                 # Hold automatic scouts during the relog settle window so rapid alt-hopping never burns lookups.
@@ -1894,6 +1896,7 @@ class ActiveCompanionEngine:
                     diff=round(diff, 4),
                     transitions=[t["kind"] for t in transitions],
                 )
+                self._reconcile_discoveries(now=now)
                 self._emit(
                     "narrative_updated",
                     ribbon=self.narrative.context_ribbon_text(now=now),
@@ -1994,7 +1997,10 @@ class ActiveCompanionEngine:
                 raw_list = payload.get("discoveries") if isinstance(payload, dict) else []
                 added = []
                 if isinstance(raw_list, list) and not self._closed and self.meta["id"] == sid:
-                    player_level = self.narrative.data["character"].get("level")
+                    char_now = self.narrative.data["character"]
+                    player_level = char_now.get("level")
+                    player_zone = char_now.get("zone")
+                    player_coords = char_now.get("coords")
                     for raw in raw_list[:3]:
                         clean = sanitize_discovery(raw, default_zone=z, default_category=category)
                         if not clean or clean.get("confidence") == "low":
@@ -2006,6 +2012,20 @@ class ActiveCompanionEngine:
                                 category=clean["category"],
                                 target_level=clean.get("target_level"),
                                 player_level=player_level,
+                            )
+                            continue
+                        stale_reason = discovery_falloff_reason(
+                            clean,
+                            player_zone=player_zone,
+                            player_coords=player_coords,
+                            player_level=player_level,
+                        )
+                        if stale_reason is not None:
+                            self.store.append_trace(
+                                sid,
+                                "discovery_filtered_stale",
+                                category=clean["category"],
+                                reason=stale_reason,
                             )
                             continue
                         saved = self.discoveries.add(clean) if self.discoveries else None
@@ -2159,6 +2179,36 @@ class ActiveCompanionEngine:
             self.send_user_message(q)
             return target
         return target
+
+    def _reconcile_discoveries(self, *, character_switched=False, now=None):
+        """Auto-expire unpinned scouts that are out-of-zone, far away, or trivial; revive on return."""
+        if not self.discoveries or not self.meta:
+            return {"expired": [], "revived": []}
+        char = self.narrative.data["character"]
+        if character_switched:
+            self._researched_scopes.clear()
+        res = self.discoveries.reconcile_location(
+            player_zone=char.get("zone"),
+            player_coords=char.get("coords"),
+            player_level=char.get("level"),
+            character_switched=character_switched,
+            now=self.clock() if now is None else now,
+        )
+        if res["expired"]:
+            reasons = {}
+            for entry in res["expired"]:
+                r = entry.get("reason", "stale")
+                reasons[r] = reasons.get(r, 0) + 1
+            self.store.append_trace(
+                self.meta["id"], "discoveries_auto_expired", count=len(res["expired"]), reasons=reasons,
+            )
+        if res["revived"]:
+            self.store.append_trace(
+                self.meta["id"], "discoveries_revived", count=len(res["revived"]),
+            )
+        if res["expired"] or res["revived"]:
+            self._emit("discoveries_updated", items=self.discoveries.active())
+        return res
 
     def clear_unpinned_discoveries(self):
         """Bulk-dismiss all active unpinned discoveries while keeping pinned finds and suppressing repeats."""

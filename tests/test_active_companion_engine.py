@@ -712,3 +712,76 @@ def test_local_help_and_command_library_meta_commands(tmp_path):
         assert [e.get("query") for e in open_evts] == ["", "flicker", "grass"]
     finally:
         engine.close()
+
+
+def test_engine_auto_expires_scouts_on_zone_change_and_rejects_late_stale_scouts(tmp_path):
+    from PIL import Image
+    from wow_helper.active_state import BEGINNER_SCOUT_SOFT_CAP, sanitize_discovery
+
+    frames = [Image.new("RGB", (160, 90), (90, 40, 140))]
+    runner = FakeRunner(
+        vision_deltas=[{
+            "screen_type": "gameplay", "zone_hint": "Dusk Hollow", "subzone_hint": "Town Square",
+            "player_coord_x": 50.0, "player_coord_y": 50.0,
+            "character_hints": {"level": 18, "player_class": "Paladin", "role": None},
+            "activity_summary": "Arrived in Dusk Hollow.", "visible_quests_or_targets": [],
+            "confidence": "high", "needs_clarification": None,
+        }],
+        discoveries=[
+            [
+                # Late/wrong-zone discovery must be filtered out; matching Dusk Hollow discovery surfaces!
+                {
+                    "category": "rares", "zone": "Testvale", "subject": "Old Zone Straggler",
+                    "title": "Old Zone Straggler", "why_for_you": "Stale old zone find.",
+                    "coord_x": 40.0, "coord_y": 40.0, "target_level": 18, "confidence": "high",
+                    "sources": ["https://www.wowhead.com/classic/npc=88001"],
+                },
+                {
+                    "category": "rares", "zone": "Dusk Hollow", "subject": "Dusk Stalker",
+                    "title": "Dusk Stalker", "why_for_you": "Fresh local rare in Dusk Hollow.",
+                    "coord_x": 54.0, "coord_y": 48.0, "target_level": 18, "confidence": "high",
+                    "sources": ["https://www.wowhead.com/classic/npc=88002"],
+                },
+            ],
+        ],
+    )
+    engine = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        runner=runner,
+        capture_fn=lambda _flavor: frames.pop(0),
+        roots_fn=lambda _c=None: [],
+    )
+    try:
+        engine.narrative.data["character"]["zone"] = "Testvale"
+        engine.narrative.data["character"]["level"] = 18
+        # Fill Beginner soft cap in Testvale (+ 1 starred/pinned card).
+        for idx in range(BEGINNER_SCOUT_SOFT_CAP):
+            engine.discoveries.add(sanitize_discovery({
+                "category": "rares", "zone": "Testvale", "subject": f"Old Rare {idx}",
+                "title": f"Old Rare {idx}", "why_for_you": "Old zone.",
+                "coord_x": 30.0 + idx, "coord_y": 30.0, "target_level": 18,
+            }))
+        starred = engine.discoveries.add(sanitize_discovery({
+            "category": "class_loot", "zone": "Testvale", "subject": "Starred Keeper",
+            "title": "Starred Keeper", "why_for_you": "Pinned by player.",
+            "coord_x": 20.0, "coord_y": 20.0, "target_level": 18,
+        }))
+        engine.discoveries.toggle_pin(starred["id"])
+        assert engine.beginner_scout_cap_reached() is True
+
+        # Vision tick moves player to Dusk Hollow -> unpinned Testvale scouts fall off automatically,
+        # freeing Beginner soft cap so Dusk Hollow scouts run immediately, while Starred Keeper stays!
+        engine.set_armed(True)
+        engine.trigger_visual_tick(force=True)
+        _wait_idle(engine)
+
+        active_subjects = {d["subject"] for d in engine.discoveries.active()}
+        assert "Starred Keeper" in active_subjects
+        assert "Dusk Stalker" in active_subjects
+        assert "Old Zone Straggler" not in active_subjects
+        assert not any(s.startswith("Old Rare") for s in active_subjects)
+    finally:
+        engine.close()

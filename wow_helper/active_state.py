@@ -74,6 +74,11 @@ MAX_PRIVACY_MASKS = 8
 ZONE_CATEGORIES = ("rares", "class_loot", "prep_keep", "quest_synergy", "dungeon_prep", "professions")
 ALL_CATEGORIES = ZONE_CATEGORIES + ("local_nearby",)
 NEARBY_RADIUS = 12.0
+SCOUT_LOCAL_FALLOFF_RADIUS = 32.0
+SCOUT_LOCAL_REVIVE_RADIUS = 22.0
+SCOUT_FAR_FALLOFF_RADIUS = 45.0
+SCOUT_FAR_REVIVE_RADIUS = 32.0
+SCOUT_REVIVE_MAX_AGE_SEC = 3600.0
 LOCAL_SCOUT_GRID = 20
 WAYPOINT_MODES = ("wpin", "tomtom")
 WAYPOINT_MODE_LABELS = {
@@ -896,6 +901,78 @@ def is_discovery_in_level_range(item, player_level, *, max_above=SCOUT_MAX_LEVEL
     return (target - plevel) <= int(max_above)
 
 
+def discovery_falloff_reason(
+    item,
+    *,
+    player_zone=None,
+    player_coords=None,
+    player_level=None,
+    local_radius=SCOUT_LOCAL_FALLOFF_RADIUS,
+    far_radius=SCOUT_FAR_FALLOFF_RADIUS,
+):
+    """Return why an unpinned scout should automatically fall off, or None if still relevant.
+
+    Pinned (starred) discoveries never fall off automatically.
+    """
+    if not isinstance(item, dict) or item.get("pinned"):
+        return None
+    pzone = str(player_zone or "").strip()
+    izone = str(item.get("zone") or "").strip()
+    if pzone and izone and not _zone_matches(izone, pzone):
+        return "zone_changed"
+    pcoords = sanitize_coords({"coords": player_coords}) if isinstance(player_coords, dict) else None
+    icoords = sanitize_coords(item)
+    if pcoords and icoords and (not izone or not pzone or _zone_matches(izone, pzone)):
+        dist = math.hypot(icoords["x"] - pcoords["x"], icoords["y"] - pcoords["y"])
+        limit = float(local_radius if item.get("category") == "local_nearby" else far_radius)
+        if dist > limit:
+            return "out_of_range"
+    plevel = _valid_level(player_level)
+    target = sanitize_target_level(item)
+    if plevel is not None and target is not None and target <= gray_level(plevel):
+        return "trivial_level"
+    return None
+
+
+def discovery_can_revive(
+    item,
+    *,
+    player_zone=None,
+    player_coords=None,
+    player_level=None,
+    now=None,
+    local_radius=SCOUT_LOCAL_REVIVE_RADIUS,
+    far_radius=SCOUT_FAR_REVIVE_RADIUS,
+    max_age_sec=SCOUT_REVIVE_MAX_AGE_SEC,
+):
+    """Return True if a location-expired scout can quietly re-surface on return (with hysteresis)."""
+    if not isinstance(item, dict) or item.get("status") != "expired":
+        return False
+    if item.get("expired_reason") not in ("zone_changed", "out_of_range"):
+        return False
+    ts_now = time.time() if now is None else float(now)
+    created = float(item.get("created_at") or 0.0)
+    if created > 0.0 and (ts_now - created) > float(max_age_sec):
+        return False
+    pzone = str(player_zone or "").strip()
+    izone = str(item.get("zone") or "").strip()
+    if izone and (not pzone or not _zone_matches(izone, pzone)):
+        return False
+    plevel = _valid_level(player_level)
+    target = sanitize_target_level(item)
+    if plevel is not None and target is not None:
+        if target <= gray_level(plevel) or (target - plevel) > SCOUT_MAX_LEVEL_ABOVE:
+            return False
+    pcoords = sanitize_coords({"coords": player_coords}) if isinstance(player_coords, dict) else None
+    icoords = sanitize_coords(item)
+    if pcoords and icoords:
+        dist = math.hypot(icoords["x"] - pcoords["x"], icoords["y"] - pcoords["y"])
+        limit = float(local_radius if item.get("category") == "local_nearby" else far_radius)
+        if dist > limit:
+            return False
+    return True
+
+
 def sanitize_discovery(raw, *, default_zone="", default_category="rares"):
     if not isinstance(raw, dict):
         return None
@@ -988,7 +1065,12 @@ class DiscoveryStore:
 
     def _trim(self):
         while len(self.items) > MAX_DISCOVERIES:
-            drop_idx = next((i for i, item in enumerate(self.items) if not item.get("pinned")), 0)
+            drop_idx = next(
+                (i for i, item in enumerate(self.items) if item.get("status") == "expired" and not item.get("pinned")),
+                None,
+            )
+            if drop_idx is None:
+                drop_idx = next((i for i, item in enumerate(self.items) if not item.get("pinned")), 0)
             del self.items[drop_idx]
 
     def _save(self):
@@ -1015,12 +1097,29 @@ class DiscoveryStore:
             cand_cat = candidate.get("category")
             cand_title = candidate.get("title", "")
             for existing in self.items:
-                if existing.get("dedupe_key") == key:
-                    return None
-                if cand_ekeys and (cand_ekeys & set(self._item_entity_keys(existing))):
-                    return None
-                if existing.get("category") == cand_cat and _titles_overlap(cand_title, existing.get("title", "")):
-                    return None
+                is_dup = (
+                    existing.get("dedupe_key") == key
+                    or (cand_ekeys and bool(cand_ekeys & set(self._item_entity_keys(existing))))
+                    or (existing.get("category") == cand_cat and _titles_overlap(cand_title, existing.get("title", "")))
+                )
+                if not is_dup:
+                    continue
+                if existing.get("status") == "expired":
+                    existing["status"] = "new"
+                    existing.pop("expired_reason", None)
+                    existing.pop("expired_at", None)
+                    existing["created_at"] = candidate.get("created_at") or time.time()
+                    if candidate.get("coords"):
+                        existing["coords"] = candidate["coords"]
+                    if candidate.get("target_level") is not None:
+                        existing["target_level"] = candidate["target_level"]
+                    if candidate.get("why_for_you"):
+                        existing["why_for_you"] = candidate["why_for_you"]
+                    if candidate.get("sources"):
+                        existing["sources"] = list(candidate["sources"])
+                    self._save()
+                    return deepcopy(existing)
+                return None
             entry = deepcopy(candidate)
             entry["pinned"] = bool(entry.get("pinned", False))
             entry.setdefault("pinned_at", None)
@@ -1032,7 +1131,61 @@ class DiscoveryStore:
 
     def active(self):
         with self._lock:
-            return [deepcopy(item) for item in self.items if item.get("status") not in ("dismissed",)]
+            return [deepcopy(item) for item in self.items if item.get("status") not in ("dismissed", "expired")]
+
+    def reconcile_location(
+        self,
+        *,
+        player_zone=None,
+        player_coords=None,
+        player_level=None,
+        character_switched=False,
+        now=None,
+    ):
+        """Auto-expire unpinned scouts that are out-of-zone, way out-of-range, or trivial; revive on return."""
+        ts_now = time.time() if now is None else float(now)
+        expired = []
+        revived = []
+        with self._lock:
+            if character_switched:
+                for item in self.items:
+                    if item.get("status") not in ("dismissed", "expired") and not item.get("pinned"):
+                        item["status"] = "expired"
+                        item["expired_reason"] = "character_switched"
+                        item["expired_at"] = ts_now
+                        expired.append({"id": item.get("id"), "reason": "character_switched"})
+            else:
+                for item in self.items:
+                    st = item.get("status")
+                    if st == "dismissed":
+                        continue
+                    if st == "expired":
+                        if discovery_can_revive(
+                            item,
+                            player_zone=player_zone,
+                            player_coords=player_coords,
+                            player_level=player_level,
+                            now=ts_now,
+                        ):
+                            item["status"] = "new"
+                            item.pop("expired_reason", None)
+                            item.pop("expired_at", None)
+                            revived.append({"id": item.get("id")})
+                    else:
+                        reason = discovery_falloff_reason(
+                            item,
+                            player_zone=player_zone,
+                            player_coords=player_coords,
+                            player_level=player_level,
+                        )
+                        if reason is not None:
+                            item["status"] = "expired"
+                            item["expired_reason"] = reason
+                            item["expired_at"] = ts_now
+                            expired.append({"id": item.get("id"), "reason": reason})
+            if expired or revived:
+                self._save()
+        return {"expired": expired, "revived": revived}
 
     def known_titles(self, category=None, *, limit=25):
         """Return compact list of already-discovered/dismissed topics in this session so scouts avoid repeats."""
@@ -1081,7 +1234,7 @@ class DiscoveryStore:
         with self._lock:
             cleared = 0
             for item in self.items:
-                if item.get("status") != "dismissed" and not item.get("pinned"):
+                if item.get("status") not in ("dismissed", "expired") and not item.get("pinned"):
                     item["status"] = "dismissed"
                     self._record_dismissal_keys(item)
                     cleared += 1

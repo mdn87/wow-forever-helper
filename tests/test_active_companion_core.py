@@ -563,3 +563,75 @@ def test_discovery_difficulty_colors_level_extraction_and_range_gate(tmp_path):
     assert reloaded["scouts_detached"] is True
     assert reloaded["scouts_hide_red"] is False
     assert reloaded["scouts_bounds"] == {"x": 700, "y": 40, "width": 400, "height": 560}
+
+
+def test_discovery_auto_falloff_zone_distance_hysteresis_trivial_and_relog(tmp_path):
+    sdir = tmp_path / "sessions" / "00000000-0000-0000-0000-000000000009"
+    sdir.mkdir(parents=True)
+    store = DiscoveryStore(sdir, tmp_path / "sessions")
+    now = 1_700_000_000.0
+
+    local_card = store.add(sanitize_discovery({
+        "category": "local_nearby", "zone": "Testvale", "subject": "Camp Chest",
+        "title": "Camp Chest", "why_for_you": "Close chest.", "coord_x": 20.0, "coord_y": 20.0,
+        "target_level": 12,
+    }))
+    zone_card = store.add(sanitize_discovery({
+        "category": "rares", "zone": "Testvale", "subject": "Ridge Wolf",
+        "title": "Ridge Wolf", "why_for_you": "Drops leather belt.", "coord_x": 20.0, "coord_y": 20.0,
+        "target_level": 12,
+    }))
+    low_card = store.add(sanitize_discovery({
+        "category": "quest_synergy", "zone": "Testvale", "subject": "Starter Boar",
+        "title": "Starter Boar", "why_for_you": "Early quest.", "coord_x": 22.0, "coord_y": 22.0,
+        "target_level": 7,
+    }))
+    pinned_card = store.add(sanitize_discovery({
+        "category": "class_loot", "zone": "Testvale", "subject": "Starred Shield",
+        "title": "Starred Shield", "why_for_you": "Keep across zones.", "coord_x": 10.0, "coord_y": 10.0,
+        "target_level": 12,
+    }))
+    store.toggle_pin(pinned_card["id"])
+    for item in store.items:
+        item["created_at"] = now
+
+    # 1. Moving 40 units away (> 32 local falloff, <= 45 zone falloff): local_card falls off, zone_card stays!
+    r1 = store.reconcile_location(player_zone="Testvale", player_coords={"x": 60.0, "y": 20.0}, player_level=12, now=now + 60)
+    assert [e["id"] for e in r1["expired"]] == [local_card["id"]]
+    assert r1["expired"][0]["reason"] == "out_of_range"
+    active_ids = {d["id"] for d in store.active()}
+    assert local_card["id"] not in active_ids
+    assert zone_card["id"] in active_ids and pinned_card["id"] in active_ids
+    assert not store.dismissed  # Auto-expired cards are NOT permanently blacklisted!
+
+    # 2. Moving 55 units away (> 45 zone falloff): zone_card falls off too; pinned stays!
+    r2 = store.reconcile_location(player_zone="Testvale", player_coords={"x": 75.0, "y": 20.0}, player_level=12, now=now + 120)
+    assert zone_card["id"] in {e["id"] for e in r2["expired"]}
+    assert pinned_card["id"] in {d["id"] for d in store.active()}
+
+    # 3. Hysteresis: walking back to distance 28 (> 22 local revive, <= 32 zone revive) revives zone cards only!
+    r3 = store.reconcile_location(player_zone="Testvale", player_coords={"x": 48.0, "y": 20.0}, player_level=12, now=now + 180)
+    assert {r["id"] for r in r3["revived"]} == {zone_card["id"], low_card["id"]}
+    assert local_card["id"] not in {d["id"] for d in store.active()}
+
+    # Walking back to distance 15 (<= 22) revives local_card cleanly!
+    r4 = store.reconcile_location(player_zone="Testvale", player_coords={"x": 35.0, "y": 20.0}, player_level=12, now=now + 200)
+    assert local_card["id"] in {r["id"] for r in r4["revived"]}
+
+    # 4. Changing zones expires all unpinned Testvale cards while keeping starred/pinned card!
+    r5 = store.reconcile_location(player_zone="Synthetic City", player_coords={"x": 50.0, "y": 50.0}, player_level=12, now=now + 300)
+    assert {d["id"] for d in store.active()} == {pinned_card["id"]}
+    assert all(e["reason"] == "zone_changed" for e in r5["expired"])
+
+    # Returning to Testvale within 1 hour revives them, EXCEPT trivial Gray level-7 card when player is level 15!
+    r6 = store.reconcile_location(player_zone="Testvale", player_coords={"x": 25.0, "y": 20.0}, player_level=15, now=now + 400)
+    revived_ids = {r["id"] for r in r6["revived"]}
+    assert local_card["id"] in revived_ids and zone_card["id"] in revived_ids
+    assert low_card["id"] not in revived_ids  # Level 7 is Gray at level 15 -> stays expired!
+
+    # 5. Character switch expires unpinned cards permanently (never revived on return)!
+    r7 = store.reconcile_location(player_zone="Testvale", player_coords={"x": 25.0, "y": 20.0}, player_level=15, character_switched=True, now=now + 500)
+    assert {d["id"] for d in store.active()} == {pinned_card["id"]}
+    assert all(e["reason"] == "character_switched" for e in r7["expired"])
+    r8 = store.reconcile_location(player_zone="Testvale", player_coords={"x": 25.0, "y": 20.0}, player_level=15, now=now + 520)
+    assert r8["revived"] == []
