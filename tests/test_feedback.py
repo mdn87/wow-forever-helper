@@ -655,3 +655,79 @@ def test_chat_excerpts_are_left_out_when_no_install_is_found(tmp_path):
     assert all("excerpt" not in turn and turn["excerpt_omitted"] for turn in ctx["recent_turns"])
     assert "Testchar" not in str(ctx)
 
+
+def test_format_markdown_report_removes_the_players_names():
+    record = {"local_id": "draft", "category": "bug", "feature_area": "chat",
+              "message": "Testchar on ExampleRealm saw a wrong reply",
+              "behavioral": {"note": "Testchar asked about ExampleRealm"}}
+    report = format_markdown_report(record, identity_terms=("Testchar", "ExampleRealm"))
+    assert "Testchar" not in report and "ExampleRealm" not in report
+    assert "[redacted] on [redacted] saw a wrong reply" in report
+
+
+def test_dialog_copies_a_clean_draft_and_keeps_text_typed_while_sending(desktop, tmp_path, monkeypatch):
+    import threading
+    import wow_helper.feedback as feedback_mod
+
+    monkeypatch.setattr(feedback_mod, "local_identity_terms",
+                        lambda install_roots=None, *, narrative=None: ("Testchar", "ExampleRealm"))
+    tk, parent = desktop
+    release = threading.Event()
+    sent_payloads = []
+
+    def gated_transport(method, url, headers, body, timeout):
+        release.wait(5)
+        sent_payloads.append(json.loads(body.decode("utf-8")))
+        return 201, {"content-type": "application/json"}, json.dumps({"ok": True, "id": "fb_ui_43", "status": "new"}).encode("utf-8")
+
+    root = tk.Toplevel(parent)
+    root.withdraw()
+    manager = ActiveCompanionManager(
+        root,
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        credential_path=tmp_path / "creds.json",
+        api_transport=gated_transport,
+        runner=RecordingRunner(),
+        roots_fn=lambda _c=None: [],
+        lock_path=tmp_path / "fb-ui2.lock",
+        run_kickoff=False,
+    )
+    win = manager.window
+    try:
+        api_cfg = default_api_config("gateway")
+        api_cfg["base_url"] = SYNTH_GW_URL
+        api_cfg["privacy_acknowledged"] = True
+        win.engine.set_access_settings(access_mode="sponsored", api_config=api_cfg, api_key=SYNTH_API_KEY)
+        _pump(win, steps=6)
+        win.send_text("/feedback")
+        _pump(win, steps=8)
+        dlg = manager._feedback_dialog
+
+        # Copy Clean Report drops the player's names from the draft message.
+        dlg.message_text.insert("1.0", "Testchar on ExampleRealm lost the quest card")
+        dlg.copy_current_report()
+        clip = dlg.root.clipboard_get()
+        assert "Testchar" not in clip and "ExampleRealm" not in clip
+        assert "lost the quest card" in clip
+
+        # Text typed while the send is pending survives the send's completion.
+        dlg.submit_now()
+        dlg.root.update()
+        dlg.message_text.delete("1.0", "end")
+        dlg.message_text.insert("1.0", "A second report I am still writing")
+        release.set()
+        for _ in range(60):
+            dlg.root.update()
+            win._tick()
+            if sent_payloads and not dlg._busy:
+                break
+            time.sleep(0.03)
+        assert len(sent_payloads) == 1
+        assert "Testchar" not in json.dumps(sent_payloads[0])
+        assert dlg.message_text.get("1.0", "end-1c").strip() == "A second report I am still writing"
+    finally:
+        release.set()
+        manager.close()

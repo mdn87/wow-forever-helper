@@ -1069,9 +1069,16 @@ def can_upload_to_gateway(
     return True, "Connected to Tester Gateway (0 AI credit used)."
 
 
-def format_markdown_report(record: dict) -> str:
-    """Format one feedback record as a clean, leak-free Markdown block safe to paste into DM or Discord."""
+def format_markdown_report(record: dict, *, identity_terms=None, install_roots=None) -> str:
+    """Format one feedback record as a clean, leak-free Markdown block safe to paste into DM or Discord.
+
+    The player's character, realm and account names (from `local_identity_terms` unless given) are
+    removed from the message and the attached context, so a draft or an older stored report copies
+    as cleanly as a new submission.
+    """
     rec = record if isinstance(record, dict) else {}
+    terms = identity_terms if identity_terms is not None else local_identity_terms(install_roots)
+    terms = tuple(terms or ())
     ref = rec.get("remote_id") or rec.get("local_id") or "local"
     cat = FEEDBACK_CATEGORY_LABELS.get(rec.get("category"), str(rec.get("category") or "Other"))
     area = FEATURE_AREA_LABELS.get(rec.get("feature_area"), str(rec.get("feature_area") or "General"))
@@ -1092,9 +1099,11 @@ def format_markdown_report(record: dict) -> str:
     lines.extend([
         "",
         "**Feedback:**",
-        sanitize_feedback_text(rec.get("message") or "", max_len=MAX_MESSAGE_CHARS),
+        sanitize_feedback_text(rec.get("message") or "", max_len=MAX_MESSAGE_CHARS, extra_redact_terms=terms),
     ])
     behavioral = rec.get("behavioral")
+    if isinstance(behavioral, dict) and behavioral and terms:
+        behavioral = sanitize_feedback_value(behavioral, extra_redact_terms=terms)
     if isinstance(behavioral, dict) and behavioral:
         lines.extend([
             "",

@@ -443,8 +443,11 @@ class TesterFeedbackDialog:
             if kind == "ok":
                 action, saved = payload
                 if action == "submit":
-                    self.message_text.delete("1.0", "end")
-                    self._turns_user_override = False
+                    # The box stays editable while sending: clear it only if it still holds what was sent.
+                    current = self.message_text.get("1.0", "end-1c").strip()
+                    if current == getattr(self, "_submitted_text", None):
+                        self.message_text.delete("1.0", "end")
+                        self._turns_user_override = False
                     self.refresh_preview()
                 self.refresh_history(select_id=saved.get("local_id"))
                 status = saved.get("delivery_status")
@@ -469,6 +472,7 @@ class TesterFeedbackDialog:
         if self._busy:
             return
         raw_msg = self.message_text.get("1.0", "end-1c").strip()
+        self._submitted_text = raw_msg
         if not raw_msg:
             self.notice_var.set("Write a short feedback note before sending.")
             self.message_text.focus_set()
