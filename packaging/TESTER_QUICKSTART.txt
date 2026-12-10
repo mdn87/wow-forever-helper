@@ -46,6 +46,12 @@ WoW Companion — Tester Quickstart (Windows v0.1.7)
   browse the persistent on-disk memory library, or point to a synced folder
   (with coordinated `AGENTS.md` and `CLAUDE.md` pointers). You can also ask the
   companion in chat to update its instructions or remember/forget preferences.
+- Settings -> Send feedback... (or `/feedback <note>`, `/bug <note>`, or plain
+  language in chat like "send feedback that scouts didn't clear when I left the
+  zone"): sends your note straight to the tester host at zero AI credit cost
+  (or saves locally with 1-click Copy Clean Report if using BYOK/BYOS/offline).
+  Automatically attaches sanitized behavioral tracking for the feature you
+  mention (never screenshots, local paths, API keys, or character names).
 - Click any "Copy: /wpin ..." or command button to copy map pins or slash
   commands in one click.
 - Press Ctrl+Alt+H to hide or restore the companion while playing (use WoW in

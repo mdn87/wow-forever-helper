@@ -16,6 +16,23 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MICROS_PER_USD = 1_000_000;
 const RESERVATION_TTL_SEC = 180;
 const ALLOWED_TIERS = new Set(["kickoff", "main", "vision", "scout"]);
+const FEEDBACK_CATEGORIES = new Set(["bug", "wrong_info", "ux", "idea", "other"]);
+const FEEDBACK_FEATURE_AREAS = new Set([
+  "scouts",
+  "chat",
+  "observer",
+  "ui",
+  "addon",
+  "commands",
+  "memory",
+  "setup",
+  "general",
+]);
+const FEEDBACK_SOURCES = new Set(["dialog", "chat_command", "chat_agent", "cli"]);
+const FEEDBACK_STATUSES = new Set(["new", "triaged", "resolved", "archived"]);
+const MAX_FEEDBACK_MESSAGE_CHARS = 4000;
+const MAX_FEEDBACK_BEHAVIORAL_BYTES = 16_384;
+const MAX_FEEDBACK_PER_HOUR = 12;
 
 const DEFAULT_OPENAI_MODELS = new Set([
   "gpt-4.1-mini",
@@ -933,6 +950,276 @@ async function handleAdminRevoke(request, env, keyId) {
   return jsonResponse({ id: keyId, revoked: true, revoked_at: now });
 }
 
+function scrubFeedbackString(text, maxLen = 4000) {
+  let out = String(text ?? "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim();
+  if (!out) return "";
+  out = out
+    .replace(/wfh1:[A-Za-z0-9_-]{8,}/g, "[redacted]")
+    .replace(/wfh_(?:live|test)_[A-Za-z0-9_-]{8,}/g, "[redacted]")
+    .replace(/sk-ant-[A-Za-z0-9_-]{8,}/g, "[redacted]")
+    .replace(/sk-or-v1-[A-Za-z0-9_-]{8,}/g, "[redacted]")
+    .replace(/sk-[A-Za-z0-9_-]{12,}/g, "[redacted]")
+    .replace(/AIza[A-Za-z0-9_-]{16,}/g, "[redacted]")
+    .replace(/(authorization\s*[:=]\s*bearer\s+)[^\s"',;]+/gi, "$1[redacted]")
+    .replace(/(x-api-key\s*[:=]\s*)[^\s"',;]+/gi, "$1[redacted]")
+    .replace(/[A-Za-z]:[\\/]+Users[\\/]+[^\s"',;)\]}]+/gi, "[path]")
+    .replace(/(?:\/c\/Users|\/home|\/Users)\/[^\s"',;)\]}]+/gi, "[path]")
+    .replace(/WTF[\\/]+Account[\\/]+\d+/gi, "WTF/Account/[redacted]")
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[email]")
+    .replace(/\b[A-Za-z][A-Za-z0-9]{2,11}#[0-9]{4,5}\b/g, "[battletag]");
+  return out.slice(0, maxLen).trim();
+}
+
+function scrubFeedbackValue(value, depth = 0) {
+  if (depth > 6) return null;
+  if (value === null || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string") return scrubFeedbackString(value, 600);
+  if (Array.isArray(value)) {
+    return value.slice(0, 40).map((item) => scrubFeedbackValue(item, depth + 1));
+  }
+  if (typeof value === "object") {
+    const clean = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(value)) {
+      if (count >= 50) break;
+      const key = String(k || "").trim().slice(0, 64);
+      if (!key) continue;
+      clean[key] = scrubFeedbackValue(v, depth + 1);
+      count += 1;
+    }
+    return clean;
+  }
+  return null;
+}
+
+async function handleSubmitFeedback(request, env) {
+  const auth = await authenticateTesterKey(request, env);
+  if (auth.error) return auth.error;
+  const keyRow = auth.keyRow;
+  const now = auth.now;
+
+  const parsed = await readJsonBody(request);
+  if (parsed.error) return parsed.error;
+  const body = parsed.body;
+
+  const message = scrubFeedbackString(body.message, MAX_FEEDBACK_MESSAGE_CHARS);
+  if (!message) {
+    return errorResponse(400, "invalid_request", "Feedback message is required.");
+  }
+
+  const rawCategory = String(body.category || "other").trim().toLowerCase();
+  const category = FEEDBACK_CATEGORIES.has(rawCategory) ? rawCategory : "other";
+
+  const rawArea = String(body.feature_area || "general").trim().toLowerCase();
+  const featureArea = FEEDBACK_FEATURE_AREAS.has(rawArea) ? rawArea : "general";
+
+  const rawSource = String(body.source || "dialog").trim().toLowerCase();
+  const source = FEEDBACK_SOURCES.has(rawSource) ? rawSource : "dialog";
+
+  const appVersion = scrubFeedbackString(body.app_version || "", 32);
+  const uiMode = scrubFeedbackString(body.ui_mode || "", 32);
+  const edition = scrubFeedbackString(body.edition || "", 48);
+
+  let behavioralObj = {};
+  if (body.behavioral && typeof body.behavioral === "object" && !Array.isArray(body.behavioral)) {
+    behavioralObj = scrubFeedbackValue(body.behavioral, 0) || {};
+  }
+  let behavioralJson = JSON.stringify(behavioralObj);
+  if (behavioralJson.length > MAX_FEEDBACK_BEHAVIORAL_BYTES) {
+    behavioralJson = JSON.stringify({
+      truncated: true,
+      environment: behavioralObj.environment || {},
+      feature_area: featureArea,
+    });
+  }
+
+  const idBytes = new Uint8Array(9);
+  crypto.getRandomValues(idBytes);
+  const feedbackId = "fb_" + toBase64Url(idBytes);
+
+  const insertRes = await env.DB.prepare(
+    `INSERT INTO feedback_submissions
+     (id, key_id, created_at, source, category, feature_area, message, app_version, ui_mode, edition, behavioral_json, status, operator_note, updated_at)
+     SELECT ?, id, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', '', NULL
+       FROM api_keys
+      WHERE id = ?
+        AND revoked_at IS NULL
+        AND (expires_at IS NULL OR expires_at > ?)
+        AND (SELECT COUNT(*) FROM feedback_submissions WHERE key_id = ? AND created_at >= ?) < ?`
+  )
+    .bind(
+      feedbackId,
+      now,
+      source,
+      category,
+      featureArea,
+      message,
+      appVersion,
+      uiMode,
+      edition,
+      behavioralJson,
+      keyRow.id,
+      now,
+      keyRow.id,
+      now - 3600,
+      MAX_FEEDBACK_PER_HOUR
+    )
+    .run();
+
+  if (Number(insertRes?.meta?.changes || 0) !== 1) {
+    return errorResponse(
+      429,
+      "feedback_rate_limited",
+      "Hourly tester feedback limit reached. Your note is saved locally — try again later."
+    );
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      id: feedbackId,
+      created_at: now,
+      status: "new",
+      label: keyRow.label,
+      category,
+      feature_area: featureArea,
+      source,
+    },
+    201,
+    balanceHeaders(keyRow)
+  );
+}
+
+async function handleAdminListFeedback(request, env, url) {
+  const denied = requireAdmin(request, env);
+  if (denied) return denied;
+
+  const rawStatus = String(url.searchParams.get("status") || "").trim().toLowerCase();
+  const keyId = String(url.searchParams.get("key_id") || "").trim();
+  const rawArea = String(url.searchParams.get("feature_area") || "").trim().toLowerCase();
+  const rawCategory = String(url.searchParams.get("category") || "").trim().toLowerCase();
+  const rawLimit = Number(url.searchParams.get("limit") || 50);
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 50;
+
+  const clauses = [];
+  const binds = [];
+  if (rawStatus && rawStatus !== "all") {
+    if (!FEEDBACK_STATUSES.has(rawStatus)) {
+      return errorResponse(400, "invalid_request", "status must be new, triaged, resolved, archived, or all.");
+    }
+    clauses.push("f.status = ?");
+    binds.push(rawStatus);
+  }
+  if (keyId) {
+    clauses.push("f.key_id = ?");
+    binds.push(keyId);
+  }
+  if (rawArea) {
+    if (!FEEDBACK_FEATURE_AREAS.has(rawArea)) {
+      return errorResponse(400, "invalid_request", "Unknown feature_area filter.");
+    }
+    clauses.push("f.feature_area = ?");
+    binds.push(rawArea);
+  }
+  if (rawCategory) {
+    if (!FEEDBACK_CATEGORIES.has(rawCategory)) {
+      return errorResponse(400, "invalid_request", "Unknown category filter.");
+    }
+    clauses.push("f.category = ?");
+    binds.push(rawCategory);
+  }
+
+  const whereSql = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const sql = `
+    SELECT f.id, f.key_id, k.label AS tester_label, k.key_hint AS key_hint,
+           f.created_at, f.source, f.category, f.feature_area, f.message,
+           f.app_version, f.ui_mode, f.edition, f.behavioral_json,
+           f.status, f.operator_note, f.updated_at
+      FROM feedback_submissions f
+      LEFT JOIN api_keys k ON k.id = f.key_id
+      ${whereSql}
+     ORDER BY f.created_at DESC
+     LIMIT ?`;
+  binds.push(limit);
+
+  const rows = await env.DB.prepare(sql).bind(...binds).all();
+  const items = (rows.results || []).map((row) => {
+    let behavioral = {};
+    try {
+      const parsed = JSON.parse(String(row.behavioral_json || "{}"));
+      if (parsed && typeof parsed === "object") behavioral = parsed;
+    } catch {
+      behavioral = {};
+    }
+    return {
+      id: row.id,
+      key_id: row.key_id,
+      tester_label: row.tester_label || "",
+      key_hint: row.key_hint || "",
+      created_at: row.created_at,
+      source: row.source,
+      category: row.category,
+      feature_area: row.feature_area,
+      message: row.message,
+      app_version: row.app_version || "",
+      ui_mode: row.ui_mode || "",
+      edition: row.edition || "",
+      behavioral,
+      status: row.status,
+      operator_note: row.operator_note || "",
+      updated_at: row.updated_at || null,
+    };
+  });
+
+  return jsonResponse({ count: items.length, items });
+}
+
+async function handleAdminUpdateFeedbackStatus(request, env, feedbackId) {
+  const denied = requireAdmin(request, env);
+  if (denied) return denied;
+  const parsed = await readJsonBody(request);
+  if (parsed.error) return parsed.error;
+  const body = parsed.body;
+
+  const status = String(body.status || "").trim().toLowerCase();
+  if (!FEEDBACK_STATUSES.has(status)) {
+    return errorResponse(400, "invalid_request", "status must be one of: new, triaged, resolved, archived.");
+  }
+  const hasNote = Object.prototype.hasOwnProperty.call(body, "operator_note");
+  const note = hasNote ? scrubFeedbackString(body.operator_note || "", 1000) : null;
+  const now = Math.floor(Date.now() / 1000);
+
+  let res;
+  if (hasNote) {
+    res = await env.DB.prepare(
+      "UPDATE feedback_submissions SET status = ?, operator_note = ?, updated_at = ? WHERE id = ?"
+    )
+      .bind(status, note, now, feedbackId)
+      .run();
+  } else {
+    res = await env.DB.prepare(
+      "UPDATE feedback_submissions SET status = ?, updated_at = ? WHERE id = ?"
+    )
+      .bind(status, now, feedbackId)
+      .run();
+  }
+  if (!res.meta?.changes) {
+    return errorResponse(404, "not_found", "Feedback ID not found.");
+  }
+  const updated = await env.DB.prepare(
+    "SELECT id, status, operator_note, updated_at FROM feedback_submissions WHERE id = ?"
+  )
+    .bind(feedbackId)
+    .first();
+  return jsonResponse({
+    id: updated.id,
+    status: updated.status,
+    operator_note: updated.operator_note || "",
+    updated_at: updated.updated_at,
+  });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -944,6 +1231,7 @@ export default {
         ok: true,
         service: "wow-companion-gateway",
         default_protocol: "openai",
+        feedback: true,
         providers: {
           openai: Boolean(env.OPENAI_API_KEY),
           anthropic: isAnthropicEnabled(env) && Boolean(env.ANTHROPIC_API_KEY),
@@ -952,6 +1240,9 @@ export default {
     }
     if (method === "GET" && path === "/v1/usage") {
       return handleTesterUsage(request, env);
+    }
+    if (method === "POST" && path === "/v1/feedback") {
+      return handleSubmitFeedback(request, env);
     }
     if (method === "POST" && path === "/v1/chat/completions") {
       return handleProxyTurn(request, env, "openai");
@@ -967,6 +1258,13 @@ export default {
     }
     if (method === "GET" && path === "/admin/usage") {
       return handleAdminUsage(request, env);
+    }
+    if (method === "GET" && path === "/admin/feedback") {
+      return handleAdminListFeedback(request, env, url);
+    }
+    const feedbackStatusMatch = path.match(/^\/admin\/feedback\/([A-Za-z0-9_-]+)\/status$/);
+    if (method === "POST" && feedbackStatusMatch) {
+      return handleAdminUpdateFeedbackStatus(request, env, feedbackStatusMatch[1]);
     }
     const budgetMatch = path.match(/^\/admin\/keys\/([A-Za-z0-9_-]+)\/budget$/);
     if (method === "POST" && budgetMatch) {

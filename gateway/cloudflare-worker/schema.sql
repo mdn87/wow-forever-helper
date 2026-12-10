@@ -1,6 +1,7 @@
 -- WoW Forever Helper — Sponsored Tester & Prepaid Credits Gateway Schema (Cloudflare D1)
--- Privacy invariant: NEVER store prompts, screenshots, chat text, or AI replies in this database.
--- Only SHA-256 key hashes, budget caps, and numeric token/cost metadata are persisted.
+-- Privacy invariant: NEVER store regular AI prompts, screenshots, chat text, or AI replies in usage_events.
+-- Only SHA-256 key hashes, budget caps, numeric token/cost metadata, and explicitly submitted
+-- tester feedback reports (`feedback_submissions`, deliberately sent via POST /v1/feedback) are persisted.
 
 CREATE TABLE IF NOT EXISTS api_keys (
     id TEXT PRIMARY KEY,
@@ -51,3 +52,25 @@ CREATE TABLE IF NOT EXISTS usage_events (
 
 CREATE INDEX IF NOT EXISTS idx_usage_events_key_time ON usage_events(key_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_usage_events_tier ON usage_events(key_id, tier);
+
+CREATE TABLE IF NOT EXISTS feedback_submissions (
+    id TEXT PRIMARY KEY,
+    key_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'dialog',
+    category TEXT NOT NULL DEFAULT 'other',
+    feature_area TEXT NOT NULL DEFAULT 'general',
+    message TEXT NOT NULL,
+    app_version TEXT NOT NULL DEFAULT '',
+    ui_mode TEXT NOT NULL DEFAULT '',
+    edition TEXT NOT NULL DEFAULT '',
+    behavioral_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'new',
+    operator_note TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER,
+    FOREIGN KEY (key_id) REFERENCES api_keys(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback_submissions(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_feedback_key ON feedback_submissions(key_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_feedback_status ON feedback_submissions(status, created_at DESC);

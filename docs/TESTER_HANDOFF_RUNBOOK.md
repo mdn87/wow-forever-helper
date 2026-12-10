@@ -87,6 +87,7 @@ Send the installer link (or `WoWCompanion-Setup-v0.1.7.exe`) and send the `wfh1:
 > - **Settings → Interface & text size…**: pick **Classic** or **Modern Synth**, scale text from 80%–200%, or click **Match my game** to match WoW's own font size.
 > - Long answers stay short up front — click **More** (or press **Alt+M**) to expand extra detail without spending another AI call, and click any `Copy: /wpin …` button to copy map pins/commands in one click.
 > - **Ctrl+Alt+H** hides or brings the companion back while playing (keep WoW in Windowed or Windowed Fullscreen).
+> - **Sending feedback anytime:** Type `/feedback <note>`, `/bug <note>`, or just say it in plain language in chat (for example, *"send feedback that scouts stayed after I left Elwynn"*), or open **`⚙` → Send feedback…** to pick a category/feature area and preview the exact sanitized behavioral context before sending. It uses **zero AI credit** and automatically scrubs paths, keys, and personal info (never attaches screenshots).
 > - Everything is advice-only and observation starts **paused** until you click **Start Observing**.
 
 ---
@@ -136,6 +137,12 @@ All admin endpoints require `Authorization: Bearer <ADMIN_TOKEN>` against your d
   curl -X POST https://your-gateway.example.workers.dev/admin/keys/<KEY_ID>/revoke \
     -H "Authorization: Bearer $ADMIN_TOKEN"
   ```
+- **Review and triage incoming tester feedback (submitted via chat or `⚙ → Send feedback…`):**
+  ```console
+  curl "https://your-gateway.example.workers.dev/admin/feedback?status=new&limit=50" \
+    -H "Authorization: Bearer $ADMIN_TOKEN"
+  ```
+  Each item includes the tester's label, category, `feature_area`, message, and sanitized feature-specific behavioral tracking (such as recent scout cards, expiry reasons, and trace events when `feature_area` is `scouts`). Mark items `triaged`, `resolved`, or `archived` with `POST /admin/feedback/<FEEDBACK_ID>/status`.
 - **Shipping an update (e.g. `v0.1.7`):**
   Have your tester quit **WoW Companion** (**Settings → Quit companion**) and run the new `WoWCompanion-Setup-v0.1.7.exe`. The installer updates `%LOCALAPPDATA%\Programs\WoWCompanion` in place and preserves `%LOCALAPPDATA%\WoWForeverHelper` (encrypted key, privacy masks, text size, and sessions).
 
