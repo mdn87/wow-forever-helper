@@ -886,13 +886,35 @@ def summarize_behavioral_context(behavioral: dict | None) -> str:
     return " + ".join(parts)
 
 
+_ARCHIVE_LOCKS: dict[str, threading.RLock] = {}
+_ARCHIVE_LOCKS_GUARD = threading.Lock()
+
+
+def _archive_lock(path: Path) -> threading.RLock:
+    """One lock per archive file, shared by every FeedbackStore that targets it.
+
+    Each submission builds its own store, so an instance lock would not stop two overlapping
+    submissions from both reading the archive and each saving a copy without the other's report.
+    """
+    try:
+        key = str(path.resolve())
+    except OSError:
+        key = str(path.absolute())
+    key = os.path.normcase(key)
+    with _ARCHIVE_LOCKS_GUARD:
+        lock = _ARCHIVE_LOCKS.get(key)
+        if lock is None:
+            lock = _ARCHIVE_LOCKS[key] = threading.RLock()
+        return lock
+
+
 class FeedbackStore:
     """Thread-safe local JSON archive of tester feedback reports under ignored runtime storage."""
 
     def __init__(self, root: Path | str | None = None):
         self.root = Path(FEEDBACK_ROOT if root is None else root)
         self.path = self.root / "submissions.json"
-        self._lock = threading.RLock()
+        self._lock = _archive_lock(self.path)
 
     def _load(self) -> list[dict]:
         data = read_json(self.path)

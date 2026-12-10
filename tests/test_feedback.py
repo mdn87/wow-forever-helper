@@ -560,3 +560,38 @@ def test_feedback_menu_entry_and_dialog_ui_on_isolated_desktop(desktop, tmp_path
         assert dlg.message_text.get("1.0", "end-1c").strip() == ""
     finally:
         manager.close()
+
+
+def test_overlapping_submissions_through_separate_stores_keep_both_reports(tmp_path, monkeypatch):
+    """Two stores on the same archive share one lock, so neither report is lost."""
+    import threading
+    import time
+    import wow_helper.feedback as feedback_mod
+
+    first, second = FeedbackStore(tmp_path), FeedbackStore(tmp_path)
+    assert first._lock is second._lock
+    assert FeedbackStore(tmp_path / "other")._lock is not first._lock
+
+    real_load = feedback_mod.FeedbackStore._load
+    inside = threading.Barrier(2, timeout=0.5)
+
+    def slow_load(self):
+        items = real_load(self)
+        try:
+            inside.wait()  # with separate locks both loads would meet here before either saves
+        except threading.BrokenBarrierError:
+            pass
+        time.sleep(0.05)
+        return items
+
+    monkeypatch.setattr(feedback_mod.FeedbackStore, "_load", slow_load)
+    threads = [
+        threading.Thread(target=first.add, args=({"local_id": "a", "created_at": 1.0},)),
+        threading.Thread(target=second.add, args=({"local_id": "b", "created_at": 2.0},)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    monkeypatch.setattr(feedback_mod.FeedbackStore, "_load", real_load)
+    assert sorted(item["local_id"] for item in FeedbackStore(tmp_path).list()) == ["a", "b"]
