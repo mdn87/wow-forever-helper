@@ -731,3 +731,20 @@ def test_dialog_copies_a_clean_draft_and_keeps_text_typed_while_sending(desktop,
     finally:
         release.set()
         manager.close()
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("D:" + "\\Games\\WoW\\Errors\\failure.txt crashed", "[path] crashed"),
+    ("\\\\" + "EXAMPLE-PC\\Share Name\\addon.txt", "[path]"),
+    ("\\\\" + "?\\C:\\Games\\x.log", "[path]"),
+    ("C:" + "/Program Files (x86)/World of Warcraft/_forever_ broke", "[path] broke"),
+    ("C:" + "\\Users\\Example User\\Desktop\\x.txt is mine", "[path] is mine"),
+    ("(see C:" + "\\temp\\x.log)", "(see [path])"),
+    ("/d" + "/Games/WoW/x.txt", "[path]"),
+    ("file C:" + "\\x.txt and later I typed /way 1 2", "file [path] and later I typed /way 1 2"),
+    ("ratio 3:4 at 10:30", "ratio 3:4 at 10:30"),
+    ("/w Friend hi and /way 45.2 60.1", "/w Friend hi and /way 45.2 60.1"),
+    ("see https://example.com/a/b", "see https://example.com/a/b"),
+])
+def test_any_local_path_form_is_scrubbed(raw, expected):
+    assert sanitize_feedback_text(raw) == expected

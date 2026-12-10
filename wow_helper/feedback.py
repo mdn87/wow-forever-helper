@@ -90,8 +90,22 @@ FEATURE_AREA_LABELS = {
 FEEDBACK_SOURCES = ("dialog", "chat_command", "chat_agent", "cli")
 
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_WIN_USER_PATH_RE = re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+[^\s\"',;)\]}]+", re.IGNORECASE)
-_UNIX_USER_PATH_RE = re.compile(r"(?:/c/Users|/home|/Users)/[^\s\"',;)\]}]+", re.IGNORECASE)
+# Path scrubbing. A path runs until whitespace or punctuation, except that a "(x86)"-style folder
+# and a space are kept inside it when at most three words lead straight to another separator, so
+# a user folder whose name has a space, or "Program Files (x86)", is removed whole while "x.txt and /way"
+# stops at the file name.
+_PAREN_DIR = r"\([^\s()\\/]{1,12}\)"
+_PATH_PART = (
+    r"(?:" + _PAREN_DIR + r"|[^\s\"',;)\]}]"
+    r"|[ \t](?=(?:[^\s\\/()]+(?:[ \t][^\s\\/()]+){0,2}[ \t]?(?:" + _PAREN_DIR + r")?|" + _PAREN_DIR + r")[\\/]))"
+)
+# Any drive-qualified Windows path (C:\..., D:/...), not only user folders.
+_WIN_USER_PATH_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]" + _PATH_PART + r"*", re.IGNORECASE)
+# UNC paths (\\machine\share\...), including the \\?\ and \\.\ device prefixes.
+_UNC_PATH_RE = re.compile(r"\\\\" + _PATH_PART + r"+")
+# Home folders, and Git Bash / MSYS drive paths such as /d/Games/...
+_UNIX_USER_PATH_RE = re.compile(
+    r"(?:(?:/c/Users|/home|/Users)/|(?<![\w:/.])/[A-Za-z]/)[^\s\"',;)\]}]+", re.IGNORECASE)
 _WTF_ACCOUNT_RE = re.compile(r"WTF[\\/]+Account[\\/]+\d+", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _BATTLETAG_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]{2,11}#[0-9]{4,5}\b")
@@ -315,6 +329,7 @@ def sanitize_feedback_text(
     if not out:
         return ""
     out = redact_secrets(out)
+    out = _UNC_PATH_RE.sub("[path]", out)
     out = _WIN_USER_PATH_RE.sub("[path]", out)
     out = _UNIX_USER_PATH_RE.sub("[path]", out)
     out = _WTF_ACCOUNT_RE.sub("WTF/Account/[redacted]", out)
