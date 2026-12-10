@@ -239,6 +239,7 @@ def test_scouts_and_chat_behavioral_tracking_capture_relevant_state(tmp_path):
         config_path=cfg_path,
         exclude_last_user_text="/feedback wrong coords in last reply",
         now=now,
+        identity_terms=("Testchar", "ExampleRealm"),
     )
     assert "recent_turns" in chat_ctx
     assert len(chat_ctx["recent_turns"]) == 2
@@ -595,3 +596,62 @@ def test_overlapping_submissions_through_separate_stores_keep_both_reports(tmp_p
         thread.join(5)
     monkeypatch.setattr(feedback_mod.FeedbackStore, "_load", real_load)
     assert sorted(item["local_id"] for item in FeedbackStore(tmp_path).list()) == ["a", "b"]
+
+
+def _synthetic_install(root):
+    """A synthetic WoW tree: account 000000000, realm ExampleRealm, character Testchar."""
+    account = root / "_forever_" / "WTF" / "Account" / "000000000"
+    (account / "ExampleRealm" / "Testchar").mkdir(parents=True)
+    (account / "SavedVariables").mkdir()
+    return root
+
+
+def test_local_identity_terms_lists_folder_names_only(tmp_path):
+    from wow_helper.feedback import local_identity_terms
+
+    terms = local_identity_terms([_synthetic_install(tmp_path / "WoW")])
+    assert set(terms) == {"000000000", "ExampleRealm", "Testchar"}
+    assert local_identity_terms([tmp_path / "empty"]) is None
+    named = local_identity_terms([], narrative={"character": {"name": "Testchar"}})
+    assert named == ("Testchar",)
+
+
+def test_chat_excerpts_and_message_lose_the_players_names(tmp_path):
+    from wow_helper.feedback import FeedbackStore, collect_behavioral_context, submit_feedback
+
+    roots = [_synthetic_install(tmp_path / "WoW")]
+    meta = {"transcript": [
+        {"role": "user", "text": "Where should Testchar on ExampleRealm go next?", "at": 1.0},
+        {"role": "assistant", "text": "Testchar can head to Example Depths.", "at": 2.0},
+    ]}
+    cfg = {"edition": "_forever_"}
+    ctx = collect_behavioral_context(feature_area="chat", category="wrong_info", config=cfg,
+                                     session_meta=meta, narrative={}, session_root=tmp_path / "s",
+                                     now=10.0, install_roots=roots)
+    text = str(ctx)
+    assert "Testchar" not in text and "ExampleRealm" not in text
+    assert "[redacted]" in ctx["recent_turns"][0]["excerpt"]
+
+    record = submit_feedback("Testchar on ExampleRealm got a wrong answer", feature_area="chat",
+                             category="wrong_info", config=cfg, session_meta=meta, narrative={},
+                             session_root=tmp_path / "s", feedback_root=tmp_path / "fb",
+                             config_path=tmp_path / "cfg.json", install_roots=roots, now=10.0)
+    stored = str(FeedbackStore(tmp_path / "fb").list())
+    assert "Testchar" not in str(record) and "Testchar" not in stored
+    assert "ExampleRealm" not in str(record) and "ExampleRealm" not in stored
+
+
+def test_chat_excerpts_are_left_out_when_no_install_is_found(tmp_path):
+    from wow_helper.feedback import collect_behavioral_context
+
+    meta = {"transcript": [
+        {"role": "user", "text": "Where should Testchar go?", "at": 1.0},
+        {"role": "assistant", "text": "Testchar can head north.", "at": 2.0},
+    ]}
+    ctx = collect_behavioral_context(feature_area="chat", category="wrong_info", config={"edition": "_forever_"},
+                                     session_meta=meta, narrative={}, session_root=tmp_path / "s",
+                                     now=10.0, install_roots=[tmp_path / "missing"])
+    assert ctx["recent_turns"]
+    assert all("excerpt" not in turn and turn["excerpt_omitted"] for turn in ctx["recent_turns"])
+    assert "Testchar" not in str(ctx)
+

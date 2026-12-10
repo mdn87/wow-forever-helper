@@ -189,7 +189,7 @@ class TesterFeedbackDialog:
         self.include_behavioral_var = tk.BooleanVar(master=self.root, value=True)
         self.include_behavioral_check = ttk.Checkbutton(
             self.send_tab,
-            text="Attach sanitized behavioral tracking for this feature (no character names, paths, or screenshots)",
+            text="Attach sanitized behavioral tracking for this feature (your character, realm and account names, paths and screenshots removed)",
             variable=self.include_behavioral_var,
             command=self.refresh_preview,
         )

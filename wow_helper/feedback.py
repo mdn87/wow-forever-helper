@@ -543,6 +543,66 @@ def _collect_scouts_tracking(
     }
 
 
+IDENTITY_TERMS_MAX = 400
+_ACCOUNT_SKIP = {"savedvariables"}
+
+
+def local_identity_terms(install_roots=None, *, narrative: dict | None = None) -> tuple[str, ...] | None:
+    """Character, realm and account folder names to remove from a feedback report, or None.
+
+    Only folder names under each edition's `WTF/Account` are listed; no file is opened. The names
+    stay in memory and are used only to redact report text. None means no WoW install was found,
+    so the player's names are unknown and chat excerpts must not be attached.
+    """
+    if install_roots is None:
+        try:
+            settings = wtf.load_settings(runtime_root() / "companion.json")
+            install_roots = wtf.roots(settings.get("wow_root"))
+        except Exception:
+            install_roots = []
+    terms: set[str] = set()
+    found = False
+    for root in install_roots or ():
+        try:
+            flavors = wtf.flavors(root)
+        except OSError:
+            continue
+        for flavor in flavors:
+            accounts_dir = flavor / "WTF" / "Account"
+            if not accounts_dir.is_dir():
+                continue
+            found = True
+            try:
+                accounts = [a for a in accounts_dir.iterdir() if a.is_dir()]
+            except OSError:
+                continue
+            for account in accounts:
+                terms.add(account.name)
+                try:
+                    realms = [r for r in account.iterdir() if r.is_dir() and r.name.casefold() not in _ACCOUNT_SKIP]
+                except OSError:
+                    continue
+                for realm in realms:
+                    terms.add(realm.name)
+                    try:
+                        terms.update(c.name for c in realm.iterdir() if c.is_dir())
+                    except OSError:
+                        continue
+                if len(terms) >= IDENTITY_TERMS_MAX:
+                    break
+    character = (narrative or {}).get("character") if isinstance(narrative, dict) else None
+    if isinstance(character, dict):
+        for key in ("name", "realm"):
+            value = character.get(key)
+            if isinstance(value, str) and value.strip():
+                terms.add(value.strip())
+                found = True
+    if not found:
+        return None
+    # Longest first, so a realm such as "Example Realm" is removed before a shorter name inside it.
+    return tuple(sorted((term for term in terms if len(term.strip()) >= 3), key=len, reverse=True)[:IDENTITY_TERMS_MAX])
+
+
 def collect_behavioral_context(
     *,
     feature_area: str = "general",
@@ -561,8 +621,14 @@ def collect_behavioral_context(
     turn_count: int = 2,
     exclude_last_user_text: str = "",
     now: float | None = None,
+    identity_terms: tuple[str, ...] | list[str] | None = None,
+    install_roots=None,
 ) -> dict:
-    """Build a bounded, privacy-sanitized, feature-aware behavioral tracking payload."""
+    """Build a bounded, privacy-sanitized, feature-aware behavioral tracking payload.
+
+    `identity_terms` are names removed from every string in the payload; when omitted they are
+    gathered with `local_identity_terms`. If no WoW install can be found, chat excerpts are left out.
+    """
     ts_now = time.time() if now is None else float(now)
     cfg = deepcopy(config) if isinstance(config, dict) else load_active_config(config_path or ACTIVE_CONFIG_PATH)
     area = normalize_feature_area(feature_area)
@@ -809,6 +875,9 @@ def collect_behavioral_context(
         if include_recent_turns is not None
         else (area == "chat" or cat == "wrong_info")
     )
+    terms = identity_terms
+    if terms is None:
+        terms = local_identity_terms(install_roots, narrative=nar)
     if want_turns:
         turns = _extract_recent_turns(
             transcript,
@@ -816,6 +885,11 @@ def collect_behavioral_context(
             turn_count=turn_count,
             exclude_last_user_text=exclude_last_user_text,
         )
+        if turns and terms is None:
+            # The player's names are unknown, so their chat cannot be cleaned: keep only the shape.
+            for turn in turns:
+                turn.pop("excerpt", None)
+                turn["excerpt_omitted"] = True
         if turns:
             payload["recent_turns"] = turns
             if "chat" not in payload:
@@ -823,7 +897,7 @@ def collect_behavioral_context(
                     _compact_trace_event(r, ts_now) for r in traces if r.get("kind") in _CHAT_TRACE_KINDS
                 ][-8:]
 
-    clean = sanitize_feedback_value(payload)
+    clean = sanitize_feedback_value(payload, extra_redact_terms=tuple(terms or ()))
     encoded = json.dumps(clean, ensure_ascii=False)
     if len(encoded) > MAX_BEHAVIORAL_JSON_CHARS:
         # Trim large lists cleanly rather than failing submission.
@@ -1044,7 +1118,7 @@ def format_chat_confirmation(record: dict) -> str:
         return (
             f"Feedback sent to the tester host (ref `{ref}`, 0 AI credit used) · "
             f"{cat_label} · {area_label}.\n"
-            f"Attached sanitized tracking: {ctx_summary} (no character names, paths, or screenshots)."
+            f"Attached sanitized tracking: {ctx_summary} (your character, realm and account names, paths and screenshots removed)."
         )
     if status == "failed":
         ref = rec.get("local_id")
@@ -1085,10 +1159,17 @@ def submit_feedback(
     observer_armed: bool = False,
     transport=None,
     now: float | None = None,
+    identity_terms: tuple[str, ...] | list[str] | None = None,
+    install_roots=None,
 ) -> dict:
     """Sanitize, attach feature-aware behavioral tracking, persist locally, and upload to Gateway when configured."""
     ts_now = time.time() if now is None else float(now)
-    clean_msg = sanitize_feedback_text(message, max_len=MAX_MESSAGE_CHARS)
+    nar_for_terms = narrative if isinstance(narrative, dict) else (
+        session_meta.get("narrative") if isinstance(session_meta, dict) else None)
+    terms = identity_terms
+    if terms is None:
+        terms = local_identity_terms(install_roots, narrative=nar_for_terms)
+    clean_msg = sanitize_feedback_text(message, max_len=MAX_MESSAGE_CHARS, extra_redact_terms=tuple(terms or ()))
     if not clean_msg:
         raise ChatError("Enter a feedback message before sending.")
 
@@ -1123,6 +1204,7 @@ def submit_feedback(
             turn_count=turn_count,
             exclude_last_user_text=exclude_last_user_text,
             now=ts_now,
+            identity_terms=terms,
         )
 
     local_id = "fb_local_" + uuid.uuid4().hex[:10]
