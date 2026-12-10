@@ -7,8 +7,10 @@ Optional heavy local-Whisper voice dependencies (`faster-whisper`, `sounddevice`
 excluded from the base tester bundle to keep download size compact.
 """
 
+from importlib import metadata
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
+import tomllib
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules, copy_metadata
 
 SPEC_DIR = Path(SPECPATH).resolve()
 REPO_ROOT = SPEC_DIR.parent
@@ -39,6 +41,15 @@ hiddenimports = [
 ]
 
 datas += collect_data_files("tzdata")
+
+# The frozen app reads its own version from this package metadata (wow_helper.feedback.app_version),
+# and the in-app updater compares that version with the latest release. Stale metadata would make
+# the app offer the release it already runs, so the build stops unless it matches pyproject.toml.
+PROJECT_VERSION = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+if metadata.version("wow-forever-helper") != PROJECT_VERSION:
+    raise SystemExit("The installed wow-forever-helper metadata does not match pyproject.toml. "
+                     "Reinstall the package (pip install -e .) and build again.")
+datas += copy_metadata("wow-forever-helper")
 
 try:
     wc_datas, wc_binaries, wc_hidden = collect_all("windows_capture")

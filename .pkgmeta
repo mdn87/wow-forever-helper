@@ -1,0 +1,37 @@
+# Packager metadata for the BigWigsMods packager (.github/workflows/addon-release.yml).
+# Keys: https://github.com/BigWigsMods/packager/wiki/Preparing-the-PackageMeta-File
+#
+# The zip holds one folder, WoWCompanion, with only the files of wow_addon/WoWCompanion.
+# The packager copies the whole checkout first, so every other tracked top-level path is
+# ignored below; tests/test_addon_release.py fails when a new one is not listed, and the
+# workflow checks the zip contents before anything is uploaded. Paths beginning with a
+# period (.github, .githooks, this file) are always left out by the packager.
+# The opt-in WoWCompanionProbe measuring addon is never published.
+# Use spaces, not tabs: the packager refuses a .pkgmeta with a leading tab.
+
+package-as: WoWCompanion
+
+# The source path starts with the package name, then the working-copy path.
+move-folders:
+  WoWCompanion/wow_addon/WoWCompanion: WoWCompanion
+
+# Written by the workflow from the addon's own commits; never part of the zip.
+manual-changelog:
+  filename: .addon-changelog.md
+  markup-type: markdown
+
+# Working-copy paths, not affected by move-folders.
+ignore:
+  - AGENTS.md
+  - CLAUDE.md
+  - LICENSE
+  - README.md
+  - THIRD_PARTY_NOTICES.md
+  - docs
+  - gateway
+  - packaging
+  - pyproject.toml
+  - scripts
+  - tests
+  - wow_addon/WoWCompanionProbe
+  - wow_helper

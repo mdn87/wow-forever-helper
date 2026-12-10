@@ -1412,6 +1412,13 @@ class ActiveSessionStore:
                 record[key] = val[:240] if isinstance(val, str) else val
             elif isinstance(val, list):
                 record[key] = [str(v)[:80] for v in val[:10]]
+            elif isinstance(val, dict):
+                clean_dict = {}
+                for dk, dv in list(val.items())[:10]:
+                    if isinstance(dv, (str, int, float, bool)) or dv is None:
+                        clean_dict[str(dk)[:40]] = dv[:80] if isinstance(dv, str) else dv
+                if clean_dict:
+                    record[key] = clean_dict
         line = json.dumps(record, ensure_ascii=False) + "\n"
         with self._lock:
             try:

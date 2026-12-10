@@ -1,6 +1,7 @@
 """Synthetic tests for ActiveCompanionEngine: Kickoff, meta-routing, 30s visual observer, diff gate, masks, and scout pool."""
 
 from pathlib import Path
+import threading
 import time
 
 from PIL import Image
@@ -13,6 +14,7 @@ from wow_helper.active_engine import (
     frame_thumbnail_bytes,
 )
 from wow_helper.active_state import session_review
+from wow_helper.chat import ChatError
 
 FIXTURE_LUA = Path(__file__).resolve().parent / "fixtures" / "savedvariables_quests.lua"
 
@@ -785,3 +787,481 @@ def test_engine_auto_expires_scouts_on_zone_change_and_rejects_late_stale_scouts
         assert not any(s.startswith("Old Rare") for s in active_subjects)
     finally:
         engine.close()
+
+
+def _engine_with_snapshot(tmp_path, runner, *, snapshot=True):
+    wow_root = tmp_path / "WoW"
+    sv_dir = wow_root / "_forever_" / "WTF" / "Account" / "000000000" / "SavedVariables"
+    sv_dir.mkdir(parents=True)
+    if snapshot:
+        (sv_dir / "WoWCompanion.lua").write_text(FIXTURE_LUA.read_text(encoding="utf-8"), encoding="utf-8")
+    return ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        runner=runner,
+        roots_fn=lambda _c=None: [wow_root],
+    )
+
+
+def _system_texts(evts):
+    return [e["text"] for e in evts if e.get("kind") == "message" and e.get("role") == "system"]
+
+
+def test_local_slash_commands_answer_from_the_snapshot_with_zero_ai_calls(tmp_path, monkeypatch):
+    from wow_helper import local_commands
+
+    monkeypatch.setattr(local_commands, "READ_WAIT", 0)
+    runner = FakeRunner()
+    engine = _engine_with_snapshot(tmp_path, runner)
+    try:
+        assert engine.send_user_message("/quests") is True
+        transcript = engine.meta["transcript"]
+        assert [(e["role"], e["text"]) for e in transcript[-2:-1]] == [("user", "/quests")]
+        assert transcript[-1]["role"] == "system"
+        assert transcript[-1]["text"].startswith("Quest log from ")
+        assert "Synthetic Delivery" in transcript[-1]["text"]
+
+        # Meta commands run before the in-flight check, so they also answer while a reply is pending.
+        engine._main_inflight = True
+        try:
+            assert engine.send_user_message("  /QUESTS ") is True
+            assert engine.send_user_message("/char") is True
+            assert engine.send_user_message("/character") is True
+            assert engine.send_user_message("/status") is True
+        finally:
+            engine._main_inflight = False
+
+        evts = _drain(engine, timeout=0.2)
+        texts = _system_texts(evts)
+        assert len(texts) == 5
+        assert texts[0] == texts[1] and texts[2] == texts[3]
+        assert "Testvale" in texts[0] and texts[2] != texts[0]
+        assert texts[4].splitlines()[0] == "Companion status:"
+        assert "- Game edition: Classic Forever" in texts[4]
+        assert "- Mode: Beginner" in texts[4] and "- Observer: paused" in texts[4]
+        assert not [e for e in evts if e.get("kind") == "notice"]
+        assert not [e for e in evts if e.get("kind") == "main_busy"]
+        assert len(runner.calls) == 0
+        for text in texts:
+            assert str(tmp_path) not in text and "000000000" not in text
+    finally:
+        engine.close()
+
+
+def test_local_slash_commands_without_a_snapshot_give_the_fixed_text(tmp_path, monkeypatch):
+    from wow_helper import local_commands
+
+    monkeypatch.setattr(local_commands, "READ_WAIT", 0)
+    runner = FakeRunner()
+    engine = _engine_with_snapshot(tmp_path, runner, snapshot=False)
+    try:
+        assert engine.send_user_message("/quests") is True
+        assert engine.send_user_message("/char") is True
+        texts = _system_texts(_drain(engine, timeout=0.2))
+        assert texts == ["No WoW snapshot found for Classic Forever. Run /reload in game first."] * 2
+        assert len(runner.calls) == 0
+    finally:
+        engine.close()
+
+
+def test_local_openers_and_copy_emit_window_requests_only(tmp_path):
+    runner = FakeRunner()
+    engine = _engine_with_snapshot(tmp_path, runner, snapshot=False)
+    try:
+        assert engine.send_user_message("/addons") is True
+        assert engine.send_user_message("/addons Example Lib") is True
+        assert engine.send_user_message("/notes") is True
+        assert engine.send_user_message("/Notes fishing plan") is True
+        # No reply yet: /copy says so and asks the window for nothing.
+        assert engine.send_user_message("/copy") is True
+        evts = _drain(engine, timeout=0.2)
+        assert [e.get("query") for e in evts if e.get("kind") == "open_addons"] == ["", "Example Lib"]
+        assert [e.get("query") for e in evts if e.get("kind") == "open_notes"] == ["", "fishing plan"]
+        assert not [e for e in evts if e.get("kind") == "copy_last_reply"]
+        texts = _system_texts(evts)
+        assert texts == [
+            "Opened the addon manager.",
+            'Opened the addon manager filtered for "Example Lib".',
+            "Opened saved notes.",
+            'Opened saved notes filtered for "fishing plan".',
+            "There is no reply to copy yet.",
+        ]
+
+        # With a reply in the session, /copy asks the window to copy it; the request comes before its reply.
+        engine._append_transcript("assistant", "Synthetic earlier reply.")
+        assert engine.send_user_message("/copy") is True
+        evts = _drain(engine, timeout=0.2)
+        kinds = [e.get("kind") for e in evts if e.get("kind") == "copy_last_reply" or e.get("role") == "system"]
+        assert kinds == ["copy_last_reply", "message"]
+        assert _system_texts(evts) == ["Copying the last reply to the clipboard."]
+
+        # The engine's own commands keep their names and their replies.
+        assert engine.send_user_message("/commands flicker") is True
+        assert engine.send_user_message("/memory") is True
+        evts = _drain(engine, timeout=0.2)
+        assert [e.get("query") for e in evts if e.get("kind") == "open_command_library"] == ["flicker"]
+        assert [e.get("tab") for e in evts if e.get("kind") == "open_agent_memory"] == ["memory"]
+        assert len(runner.calls) == 0
+    finally:
+        engine.close()
+
+
+def test_help_lists_every_local_command_and_a_near_miss_gets_a_local_hint(tmp_path):
+    from wow_helper import local_commands
+
+    runner = FakeRunner()
+    engine = _engine_with_snapshot(tmp_path, runner, snapshot=False)
+    try:
+        assert engine.send_user_message("/help") is True
+        help_text = _system_texts(_drain(engine, timeout=0.2))[0]
+        lines = help_text.splitlines()
+        for line in local_commands.help_lines():
+            assert lines.count(line) == 1
+        for name in local_commands.NAMES:
+            assert f"`/{name}" in help_text
+        # The local commands sit inside the command list, before `/help` itself.
+        assert lines.index(local_commands.help_lines()[-1]) < lines.index("- `/help` — show this list")
+        assert "/commands [search]" in help_text and "/wpin" in help_text
+
+        # A one-word typo is answered locally instead of costing an AI turn.
+        for typed, meant in (("/quest", "quests"), ("/Statsu", "status"), ("/addon", "addons"), ("/hlep", "help")):
+            assert engine.send_user_message(typed) is True
+            texts = _system_texts(_drain(engine, timeout=0.2))
+            assert texts == [f"Not a companion command. Did you mean `/{meant}`? Type /help for the list."], typed
+        engine._main_inflight = True
+        try:
+            assert engine.send_user_message("/note") is True
+        finally:
+            engine._main_inflight = False
+        assert "Did you mean `/notes`?" in _system_texts(_drain(engine, timeout=0.2))[0]
+        assert len(runner.calls) == 0
+
+        # Anything else that starts with a slash is still a question for the AI.
+        mark = len(engine.meta["transcript"])
+        assert engine.send_user_message("/console cameraDistanceMaxZoomFactor what does this do?") is True
+        _wait_idle(engine)
+        assert len(runner.calls) == 1
+        assert engine.send_user_message("/reload") is True
+        _wait_idle(engine)
+        assert len(runner.calls) == 2
+        assert [e["role"] for e in engine.meta["transcript"][mark:]] == ["user", "assistant", "user", "assistant"]
+    finally:
+        engine.close()
+
+
+# -- Nothing-lost composer: a refused send leaves no orphan, a failed turn waits for an explicit resend --
+
+class GatedRunner(FakeRunner):
+    """Main turns wait until the test sets `release`; each queued failure makes one turn raise ChatError."""
+
+    def __init__(self):
+        super().__init__()
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.failures = []
+
+    def run_turn(self, **kwargs):
+        self.calls.append({"prompt": kwargs.get("prompt", "")})
+        self.entered.set()
+        assert self.release.wait(5), "the test never released the turn"
+        if self.failures:
+            raise ChatError(self.failures.pop(0))
+        return {"native_id": None, "text": "Synthetic reply.", "structured": None}
+
+
+def _lines(transcript):
+    return [(entry["role"], entry["text"]) for entry in transcript]
+
+
+def test_a_send_while_a_reply_is_in_flight_is_refused_and_leaves_no_orphan_question(tmp_path):
+    runner = GatedRunner()
+    engine = _engine_with_snapshot(tmp_path, runner, snapshot=False)
+    try:
+        assert engine.send_user_message("First synthetic question?") is True
+        assert runner.entered.wait(3)
+        _drain(engine, timeout=0.2)
+        before = [("user", "First synthetic question?")]
+        assert _lines(engine.meta["transcript"]) == before
+
+        # A second question, and the same words again, are both refused and taken back.
+        assert engine.send_user_message("Second synthetic question?") is False
+        assert engine.send_user_message("  First synthetic question?  ") is False
+        assert _lines(engine.meta["transcript"]) == before
+        assert _lines(engine.store.load(engine.meta["id"])["transcript"]) == before
+        evts = _drain(engine, timeout=0.2)
+        assert [e["text"] for e in evts if e["kind"] == "message_rejected"] == [
+            "Second synthetic question?", "First synthetic question?",
+        ]
+        notices = [e["text"] for e in evts if e["kind"] == "notice"]
+        assert notices == ["Wait for the current reply to finish before sending another."] * 2
+        assert not [e for e in evts if e["kind"] == "main_busy"]
+        assert len(runner.calls) == 1
+
+        # A local command still answers while the reply is pending, and is not taken back.
+        assert engine.send_user_message("/status") is True
+        evts = _drain(engine, timeout=0.2)
+        assert not [e for e in evts if e["kind"] in ("message_rejected", "notice")]
+        assert _system_texts(evts)[0].startswith("Companion status:")
+
+        runner.release.set()
+        _wait_idle(engine)
+        assert [role for role, _text in _lines(engine.meta["transcript"])] == ["user", "user", "system", "assistant"]
+        assert engine.meta["transcript"][-1]["text"] == "Synthetic reply."
+        assert len(runner.calls) == 1
+    finally:
+        runner.release.set()
+        engine.close()
+
+
+def test_a_refused_send_at_the_transcript_cap_changes_nothing_and_shows_no_user_line(tmp_path):
+    runner = GatedRunner()
+    engine = _engine_with_snapshot(tmp_path, runner, snapshot=False)
+    try:
+        # Fill the stored transcript to its 120-entry cap with synthetic history.
+        engine.meta["transcript"] = [
+            {"at": float(n), "role": "user" if n % 2 == 0 else "assistant", "text": f"Synthetic line {n}."}
+            for n in range(119)
+        ]
+        engine._persist_session()
+        assert engine.send_user_message("First synthetic question?") is True
+        assert runner.entered.wait(3)
+        _drain(engine, timeout=0.2)
+        before = _lines(engine.meta["transcript"])
+        assert len(before) == 120
+
+        assert engine.send_user_message("Second synthetic question?") is False
+        assert _lines(engine.meta["transcript"]) == before
+        assert _lines(engine.store.load(engine.meta["id"])["transcript"]) == before
+        evts = _drain(engine, timeout=0.2)
+        # Nothing was shown for the refused line: only the notice and the rejection.
+        assert not [e for e in evts if e["kind"] == "message"]
+        assert [e["kind"] for e in evts] == ["notice", "message_rejected"]
+    finally:
+        runner.release.set()
+        engine.close()
+
+
+def test_withdrawing_a_refused_line_finds_it_behind_a_reply_that_landed_at_the_same_moment(tmp_path):
+    engine = _engine_with_snapshot(tmp_path, FakeRunner(), snapshot=False)
+    try:
+        engine._append_transcript("user", "Kept question?")
+        engine._append_transcript("user", "Refused question?")
+        engine._append_transcript("assistant", "Reply to the kept question.")
+        assert engine._withdraw_user_line("Refused question?") is True
+        kept = [("user", "Kept question?"), ("assistant", "Reply to the kept question.")]
+        assert _lines(engine.meta["transcript"]) == kept
+        assert _lines(engine.store.load(engine.meta["id"])["transcript"]) == kept
+
+        # Nothing matching: nothing is removed.
+        assert engine._withdraw_user_line("Never recorded?") is False
+        assert engine._withdraw_user_line("Reply to the kept question.") is False  # not a user line
+        # An older question that already has its answer is out of reach.
+        for number in range(3):
+            engine._append_transcript("system", f"Synthetic note {number}.")
+        assert engine._withdraw_user_line("Kept question?") is False
+        assert len(engine.meta["transcript"]) == 5
+
+        # A very long message is matched by the part the transcript keeps.
+        long_text = "long synthetic words " * 700
+        engine._append_transcript("user", long_text.strip())
+        assert engine._withdraw_user_line(long_text.strip()) is True
+        assert len(engine.meta["transcript"]) == 5
+    finally:
+        engine.close()
+
+
+def test_a_failed_turn_is_kept_under_its_question_and_waits_for_an_explicit_resend(tmp_path):
+    runner = GatedRunner()
+    runner.release.set()
+    runner.failures.append("The companion turn timed out. No automatic retry was made.")
+    engine = _engine_with_snapshot(tmp_path, runner, snapshot=False)
+    question = "Where is the synthetic quest?"
+    failed = "Reply failed: The companion turn timed out. No automatic retry was made."
+    try:
+        assert engine.send_user_message(question) is True
+        evts = _drain(engine, expect_kinds={"turn_failed"})
+        evts += _wait_idle(engine)
+        assert _lines(engine.meta["transcript"]) == [("user", question), ("system", failed)]
+        assert _lines(engine.store.load(engine.meta["id"])["transcript"]) == [("user", question), ("system", failed)]
+        kinds = [(e["kind"], e.get("role"), e.get("text")) for e in evts if e["kind"] in ("message", "turn_failed")]
+        assert kinds == [("message", "user", question), ("message", "system", failed), ("turn_failed", None, question)]
+        assert not [e for e in evts if e["kind"] == "notice"]
+        assert [e["busy"] for e in evts if e["kind"] == "main_busy"] == [True, False]
+
+        # Nothing is sent again until the player asks: the runner saw exactly one turn.
+        time.sleep(0.3)
+        assert len(runner.calls) == 1 and engine._main_inflight is False
+        assert not _drain(engine, timeout=0.1)
+
+        assert engine.send_user_message(question) is True
+        evts = _drain(engine, expect_kinds={"main_busy"}) + _wait_idle(engine)
+        assert len(runner.calls) == 2
+        assert not [e for e in evts if e["kind"] == "turn_failed"]
+        assert [role for role, _text in _lines(engine.meta["transcript"])] == ["user", "system", "user", "assistant"]
+        assert sum(1 for _role, text in _lines(engine.meta["transcript"]) if text.startswith("Reply failed")) == 1
+    finally:
+        engine.close()
+
+
+def test_a_turn_that_fails_after_the_session_changed_is_only_a_notice(tmp_path):
+    runner = GatedRunner()
+    runner.failures.append("Synthetic provider error.")
+    engine = _engine_with_snapshot(tmp_path, runner, snapshot=False)
+    try:
+        assert engine.send_user_message("Question for the first session?") is True
+        assert runner.entered.wait(3)
+        first_id = engine.meta["id"]
+        engine.start_new_session(name="Synthetic other session", kickoff=False)
+        assert engine.meta["id"] != first_id
+        runner.release.set()
+        evts = _drain(engine, expect_kinds={"notice"}) + _wait_idle(engine)
+        assert [e["text"] for e in evts if e["kind"] == "notice"] == ["Synthetic provider error."]
+        assert not [e for e in evts if e["kind"] == "turn_failed"]
+        assert engine.meta.get("transcript", []) == []
+        assert _lines(engine.store.load(first_id)["transcript"]) == [("user", "Question for the first session?")]
+        assert len(runner.calls) == 1
+    finally:
+        runner.release.set()
+        engine.close()
+
+
+# -- Dungeon journal: /dungeon and /boss, and the lookup tool in the modes that offer it ---------
+
+JOURNAL_LUA = Path(__file__).resolve().parent / "fixtures" / "savedvariables_dungeon_journal.lua"
+
+
+class KwargsRunner:
+    """Records every turn's arguments, whichever access mode sends it."""
+
+    supports_extended_turn = True
+
+    def __init__(self):
+        self.calls = []
+
+    def run_turn(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        return {"native_id": "00000000-0000-0000-0000-000000000000", "text": "Synthetic reply.", "structured": None}
+
+
+def _journal_engine(tmp_path, runner):
+    wow_root = tmp_path / "WoW"
+    sv_dir = wow_root / "_forever_" / "WTF" / "Account" / "000000000" / "SavedVariables"
+    sv_dir.mkdir(parents=True)
+    (sv_dir / "WoWCompanion.lua").write_text(JOURNAL_LUA.read_text(encoding="utf-8"), encoding="utf-8")
+    return ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        credential_path=tmp_path / "creds.json",
+        runner=runner,
+        roots_fn=lambda _c=None: [wow_root],
+    )
+
+
+def _main_turn(engine, runner, text):
+    count = len(runner.calls)
+    assert engine.send_user_message(text) is True
+    _wait_idle(engine)
+    _drain(engine, timeout=0.2)
+    assert len(runner.calls) == count + 1
+    return runner.calls[-1]
+
+
+def test_dungeon_and_boss_answer_locally_and_help_names_them(tmp_path, monkeypatch):
+    from wow_helper import dungeon_journal, local_commands
+
+    monkeypatch.setattr(local_commands, "READ_WAIT", 0)
+    dungeon_journal.clear_cache()
+    runner = KwargsRunner()
+    engine = _journal_engine(tmp_path, runner)
+    try:
+        engine._main_inflight = True     # local commands answer while a reply is pending
+        try:
+            for text in ("/dungeon", "  /BOSS ", "/boss Test Warden", "/dungeon Example Citadel", "/dungeons"):
+                assert engine.send_user_message(text) is True
+        finally:
+            engine._main_inflight = False
+        evts = _drain(engine, timeout=0.2)
+        assert [e.get("query") for e in evts if e.get("kind") == "open_dungeon_journal"] == ["", ""]
+        texts = _system_texts(evts)
+        assert texts[:2] == ["Opened the Dungeon journal."] * 2
+        assert texts[2].startswith("Test Warden (Example Depths, dungeon)\n") and "Synthetic Slam" in texts[2]
+        assert texts[3].startswith("Example Citadel (raid, Synthetic Tier One)\n")
+        assert texts[4] == "Not a companion command. Did you mean `/dungeon`? Type /help for the list."
+        for text in texts:
+            assert str(tmp_path) not in text and "000000000" not in text
+
+        assert engine.send_user_message("/help") is True
+        help_text = _system_texts(_drain(engine, timeout=0.2))[0]
+        assert "- `/dungeon [name]` — open the Dungeon journal" in help_text
+        assert "- `/boss [name]` — open the Dungeon journal" in help_text
+        assert "`/wpin` for map pins and `/wdj` to save the Dungeon Journal" in help_text
+        assert len(runner.calls) == 0
+    finally:
+        engine.close()
+        dungeon_journal.clear_cache()
+
+
+def test_the_lookup_tool_is_offered_with_its_rule_in_beginner_and_advanced_but_not_simple(tmp_path, monkeypatch):
+    from test_feedback import SYNTH_API_KEY, SYNTH_GW_URL
+    from wow_helper import dungeon_journal, local_commands
+    from wow_helper.active_tools import DUNGEON_JOURNAL_TOOL_NAME, FEEDBACK_TOOL_NAME
+    from wow_helper.api_client import default_api_config
+    from wow_helper.reply_register import (
+        ACTIVE_MAIN_SYSTEM_PROMPT, DUNGEON_JOURNAL_TOOL_RULE, active_simple_system_prompt,
+    )
+
+    monkeypatch.setattr(local_commands, "READ_WAIT", 0)
+    dungeon_journal.clear_cache()
+    runner = KwargsRunner()
+    engine = _journal_engine(tmp_path, runner)
+    try:
+        # Claude CLI (the default): the whole companion server, and the first prompt names the tool and its rule.
+        cli = _main_turn(engine, runner, "What does Test Warden drop?")
+        assert cli["mcp_spec"] is not None and cli.get("tool_runtime") is None
+        assert DUNGEON_JOURNAL_TOOL_RULE in cli["prompt"]
+        assert "the game's Dungeon Journal (`lookup_dungeon_journal`)" in cli["prompt"]
+        assert "`Dungeon journal…` (or `/dungeon` and `/boss`)" in cli["prompt"]
+
+        # API mode, Beginner: the tool is in the runtime and the system prompt carries the rule.
+        api_cfg = default_api_config("gateway")
+        api_cfg["base_url"] = SYNTH_GW_URL
+        api_cfg["privacy_acknowledged"] = True
+        engine.set_access_settings(access_mode="sponsored", api_config=api_cfg, api_key=SYNTH_API_KEY)
+        _drain(engine, timeout=0.2)
+        api = _main_turn(engine, runner, "What abilities does Mock Overseer have?")
+        names = [spec["name"] for spec in api["tool_runtime"].tool_specs]
+        assert DUNGEON_JOURNAL_TOOL_NAME == "lookup_dungeon_journal" and DUNGEON_JOURNAL_TOOL_NAME in names
+        assert api["system_prompt"] == ACTIVE_MAIN_SYSTEM_PROMPT and DUNGEON_JOURNAL_TOOL_RULE in ACTIVE_MAIN_SYSTEM_PROMPT
+        # The runtime the turn gets reads the same saved file; /boss already parsed it, so this read is cached.
+        assert engine.send_user_message("/boss Mock Overseer") is True
+        _drain(engine, timeout=0.2)
+        answer = api["tool_runtime"].call(DUNGEON_JOURNAL_TOOL_NAME, {"boss": "Mock Overseer"})
+        assert answer["found"] == "boss" and answer["edition"] == "Classic Forever"
+        assert answer["text"].startswith("Mock Overseer (Example Citadel, raid)") and str(tmp_path) not in answer["text"]
+
+        # Advanced mode keeps it.
+        engine.set_advanced_mode(True)
+        _drain(engine, timeout=0.2)
+        advanced = _main_turn(engine, runner, "Which boss in Example Depths drops a blade?")
+        assert DUNGEON_JOURNAL_TOOL_NAME in [spec["name"] for spec in advanced["tool_runtime"].tool_specs]
+        engine.set_advanced_mode(False)
+
+        # Simple chat: only the feedback tool, no rule; it still knows the window and the commands.
+        engine.set_simple_mode(True)
+        _drain(engine, timeout=0.2)
+        simple = _main_turn(engine, runner, "What does Test Warden drop?")
+        assert [spec["name"] for spec in simple["tool_runtime"].tool_specs] == [FEEDBACK_TOOL_NAME]
+        assert simple["mcp_spec"] is None
+        assert DUNGEON_JOURNAL_TOOL_RULE not in simple["system_prompt"]
+        assert "type `/dungeon` or `/boss` and a name in this chat" in simple["system_prompt"]
+        assert simple["system_prompt"].startswith(active_simple_system_prompt("Classic Forever", "medium")[:60])
+        assert engine.send_user_message("/boss Sample Keeper") is True
+        texts = _system_texts(_drain(engine, timeout=0.2))
+        assert texts and texts[-1].startswith("Sample Keeper (Example Depths, dungeon)")
+    finally:
+        engine.close()
+        dungeon_journal.clear_cache()

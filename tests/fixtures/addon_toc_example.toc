@@ -1,0 +1,17 @@
+# SYNTHETIC FIXTURE: hand-written addon table of contents. No real addon, account, character, realm, or path data.
+## Interface: 11507, 16001, 120001
+##Title: |cff33ccffExample|r Addon |TInterface\Icons\ExampleIcon:16|t
+## Notes: A made-up addon used only by the tests.|nSecond line of notes.
+##Version:1.2.3
+## Author: Example Author
+## Dependencies: ExampleLib, ExampleCore
+## RequiredDeps: ExampleBase, examplelib
+## OptionalDeps: ExampleExtra, ExampleOther
+## LoadOnDemand: 1
+## SavedVariables: ExampleAddonDB, ExampleAddonSettings
+##SavedVariablesPerCharacter: ExampleAddonCharDB
+## X-Category: Examples
+# a comment line that is not a header
+Core.lua
+## Title: A later title that must not replace the first one
+Options.lua

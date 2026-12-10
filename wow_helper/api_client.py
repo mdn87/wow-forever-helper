@@ -178,7 +178,11 @@ _LOCAL_ONLY_QUERY_RE = re.compile(
     r"character\s+(?:summary|stats|snapshot)|snapshot|scouts?|discoveries|notes?|journal|combat\s+log|last\s+fight)|"
     r"(?:update|change|edit|add\s+to|remove\s+from|show|read)\s+(?:your\s+|the\s+|my\s+)?(?:agent\s+|companion\s+)?instructions?|"
     r"instructions\.md|remember\s+that|save\s+(?:this\s+|that\s+)?to\s+(?:your\s+)?memory|"
-    r"forget\s+(?:that|about|my\s+memory)|(?:what(?:'s|\s+is)\s+in\s+|list\s+|search\s+)?(?:your\s+)?memory(?:\s+library)?)\b",
+    r"forget\s+(?:that|about|my\s+memory)|(?:what(?:'s|\s+is)\s+in\s+|list\s+|search\s+)?(?:your\s+)?memory(?:\s+library)?|"
+    r"(?:send|submit|give|log|file|leave|record)\s+(?:some\s+|tester\s+|my\s+)?feedback|"
+    r"(?:report|file|log)\s+(?:a\s+)?bug|"
+    r"(?:tell|let|flag\s+(?:this|that)\s+(?:for|to))\s+(?:the\s+)?(?:dev|developer|author|host|creator)\b|"
+    r"tester\s+feedback)\b",
     re.IGNORECASE,
 )
 _TRIVIAL_ACK_RE = re.compile(
@@ -212,6 +216,43 @@ def _needs_world_web_lookup(prompt: str) -> bool:
     if _LOCAL_ONLY_QUERY_RE.search(question):
         return False
     return True
+
+
+# Questions the saved Dungeon Journal can answer: a dungeon, raid or boss, its abilities or its loot.
+_DUNGEON_JOURNAL_QUERY_RE = re.compile(
+    r"\b(?:dungeons?|raids?|bosse?s?|loot|instances?|encounters?|dungeon\s+journal|adventure\s+guide)\b",
+    re.IGNORECASE,
+)
+
+
+def _dungeon_journal_status(tool_runtime) -> str:
+    """The saved Dungeon Journal's status ("ok", "stale", ...) for this turn's runtime, or "" when unknown."""
+    from . import dungeon_journal
+    from .active_tools import DUNGEON_JOURNAL_TOOL_NAME
+
+    specs = getattr(tool_runtime, "tool_specs", None)
+    if tool_runtime is None or not specs or not any(spec.get("name") == DUNGEON_JOURNAL_TOOL_NAME for spec in specs):
+        return ""
+    try:
+        flavor = tool_runtime._meta().get("edition", "_forever_")
+        snap, mtime = tool_runtime._read_snapshot(flavor, reader=dungeon_journal.read_cached)
+        return str(dungeon_journal.report(snap, mtime, flavor=flavor)["status"])
+    except Exception:
+        # Only a hint for the first round: anything unreadable keeps the usual forced web lookup.
+        return ""
+
+
+def _journal_first(prompt: str, tool_runtime) -> bool:
+    """True when the model should be free to check the saved Dungeon Journal before any web lookup."""
+    question = _extract_player_question(prompt)
+    if not question or not _DUNGEON_JOURNAL_QUERY_RE.search(question):
+        return False
+    return _dungeon_journal_status(tool_runtime) in ("ok", "stale")
+
+
+def _force_web_lookup_first(prompt: str, tool_runtime) -> bool:
+    """Round 0 must call web_lookup, unless the question is one the saved Dungeon Journal can answer."""
+    return _needs_world_web_lookup(prompt) and not _journal_first(prompt, tool_runtime)
 
 
 class APIError(ChatError):
@@ -584,7 +625,10 @@ def _anthropic_tools_payload(
         tools.append(deepcopy(_WEB_LOOKUP_TOOL_SPEC))
     if tool_runtime is not None:
         from .active_tools import COMPANION_TOOLS
-        for spec in COMPANION_TOOLS:
+        specs = getattr(tool_runtime, "tool_specs", None)
+        if specs is None:
+            specs = COMPANION_TOOLS
+        for spec in specs:
             tools.append({
                 "name": spec["name"],
                 "description": spec["description"],
@@ -614,7 +658,10 @@ def _openai_tools_payload(tool_runtime, *, include_web_lookup: bool = False) -> 
         })
     if tool_runtime is not None:
         from .active_tools import COMPANION_TOOLS
-        for spec in COMPANION_TOOLS:
+        specs = getattr(tool_runtime, "tool_specs", None)
+        if specs is None:
+            specs = COMPANION_TOOLS
+        for spec in specs:
             tools.append({
                 "type": "function",
                 "function": {
@@ -744,6 +791,54 @@ def check_api_access(
         "revoked": False,
         "by_tier": {},
         "model_checked": res.get("model"),
+    }
+
+
+def submit_gateway_feedback(
+    api_config: dict,
+    api_key: str,
+    payload: dict,
+    *,
+    access_mode: str = "sponsored",
+    transport=None,
+    timeout: float = 20.0,
+) -> dict:
+    """POST one explicit, sanitized tester feedback report to the Sponsored Gateway (`/v1/feedback`).
+
+    Zero automatic retries; never forwards feedback to third-party LLM providers (OpenAI/Anthropic/OpenRouter).
+    """
+    cfg = normalize_api_config(api_config)
+    if access_mode != "sponsored" and cfg.get("preset") != "gateway":
+        raise APIError("Tester feedback upload is only available when connected to the Tester / Sponsored Gateway.")
+    key = sanitize_key(api_key)
+    base_url = validate_base_url(cfg["base_url"])
+    send = transport or _default_transport
+    url = _anthropic_endpoint(base_url, "v1/feedback")
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "x-api-key": key,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": USER_AGENT,
+    }
+    body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    status, resp_headers, raw = send("POST", url, headers, body_bytes, timeout)
+    if status >= 400:
+        _raise_for_http_error(status, resp_headers, raw, secret=key)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeError):
+        raise APIError("Gateway returned an unreadable feedback response.") from None
+    if not isinstance(data, dict) or not data.get("id"):
+        raise APIError("Gateway feedback response is missing a confirmation ID.")
+    return {
+        "ok": True,
+        "id": str(data.get("id") or ""),
+        "created_at": data.get("created_at"),
+        "status": str(data.get("status") or "new"),
+        "label": str(data.get("label") or ""),
+        "category": str(data.get("category") or ""),
+        "feature_area": str(data.get("feature_area") or ""),
     }
 
 
@@ -898,7 +993,8 @@ class DirectAPIRunner:
             and scout_model
             and scout_model != model
         )
-        force_web_lookup_first = bool(delegate_web_lookup and tier == "main" and _needs_world_web_lookup(prompt))
+        force_web_lookup_first = bool(delegate_web_lookup and tier == "main"
+                                      and _force_web_lookup_first(prompt, tool_runtime))
         tools = _anthropic_tools_payload(
             tool_runtime,
             web_research=web_research,
@@ -1353,7 +1449,8 @@ class DirectAPIRunner:
             messages.append({"role": "user", "content": prompt})
 
         delegate_web_lookup = bool(web_research and responses_capable and tier != "scout" and schema is None)
-        force_web_lookup_first = bool(delegate_web_lookup and tier == "main" and _needs_world_web_lookup(prompt))
+        force_web_lookup_first = bool(delegate_web_lookup and tier == "main"
+                                      and _force_web_lookup_first(prompt, tool_runtime))
         scout_model = self._model_for_tier(cfg, "scout")
         tools = _openai_tools_payload(tool_runtime, include_web_lookup=delegate_web_lookup)
         usage_totals = {

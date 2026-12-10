@@ -31,7 +31,7 @@ Legitimate data channels are a passive screenshot of the game window (GDI captur
 | Screenshot of the WoW window | What is visible now | Visual, can be misread |
 | Companion addon SavedVariables: `WTF/Account/<numeric ID>/SavedVariables/WoWCompanion.lua` | Character, level, zone, quest log, gear, talents, gold, and the chat frame rectangle, as of the last `/reload` or logout | Structured, stale between reloads; age comes from the file mtime |
 | `WTF/Config.wtf` and per-character `config-cache.wtf` | Graphics and settings values | Configured, not live-verified; read through a CVar allowlist only |
-| `Interface/AddOns/*/*.toc` | Installed addon inventory | File presence only |
+| `Interface/AddOns/*/*.toc` | Installed addon inventory | Header fields as each addon declares them, read after the player opens **Addons**; see [Addons](ADDONS.md) |
 | `Logs/WoWCombatLog.txt` (after `/combatlog`) | Fight events for post-fight review | Structured, opt-in, and **unverified**: see §5.3 |
 
 Addons cannot write files except through SavedVariables at reload or logout, and cannot open sockets. A live feed is impossible by design. The companion reads snapshots and always shows how old each one is.

@@ -175,6 +175,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     version = args.version.strip().lstrip("v") or read_project_version()
+    if not args.smoke_only and version != read_project_version():
+        # The app reports the pyproject version, and the in-app updater compares it with the release
+        # tag: a mismatch would make every installed copy offer this release again.
+        print(f"Release version {version} does not match pyproject.toml ({read_project_version()}). "
+              "Bump both together.", file=sys.stderr)
+        return 2
     bundle_dir = DIST_DIR / "WoWCompanion"
 
     if not args.smoke_only:

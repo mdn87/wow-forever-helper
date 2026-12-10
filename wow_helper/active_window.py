@@ -9,7 +9,7 @@ import time
 import uuid
 import webbrowser
 
-from . import wtf
+from . import composer_state, reply_status, starters, wtf
 from .active_engine import ActiveCompanionEngine, apply_privacy_masks
 from .active_state import (
     ACTIVE_CONFIG_PATH,
@@ -46,11 +46,13 @@ from .appearance import (
     style_text,
 )
 from .chat import CHAT_STATE, ChatError, ChatService, Message, read_json, write_json
+from .flow_row import FlowRow
 from .handsfree import HandsFree
 from .interface import InterfaceDialog, WindowOpacity, interface_settings
 from .journal import JournalService
 from .journal_ui import JournalDialog, style_journal_tree
 from .markdown_text import extract_commands, valid_http_url
+from .palette import PALETTE_LABEL
 from .reply_register import fold_toggle_label, split_reply_fold
 from .theme import (
     BusyBar,
@@ -74,6 +76,17 @@ from .window_state import LayoutLock, declare_dpi_awareness, display_workareas, 
 ACTIVE_LAYOUT_LOCK = ACTIVE_ROOT / "active.lock"
 RESTART_LABEL = "Restart companion (load updates)"
 LEGACY_GATE_PHRASE = "DEV ONLY"
+# Quick actions shortcut; the capital form is what Tk reports with Caps Lock on.
+PALETTE_KEYS = ("<Control-k>", "<Control-K>")
+# Simple chat starts a new session at every launch, so its unsent draft is kept under one fixed key.
+SIMPLE_DRAFT_KEY = "_simple"
+# Seconds another status message (a copy result, say) stays readable before the waiting time returns.
+BUSY_STATUS_HOLD = 3.0
+REJECTED_KEPT = "Still replying. Your message is kept in the box."
+REJECTED_DROPPED = "Still replying. That message was not sent."
+RETRY_WAIT = "Still replying. Retry when this reply has finished."
+COPY_FAILED = "Could not copy. Select the text and press Ctrl+C."
+LINK_FAILED = "Could not open the link."
 
 CATEGORY_LABELS = {
     "rares": "Nearby Rare",
@@ -937,6 +950,20 @@ class ActiveCompanionWindow:
         self._ribbon_expanded = False
         self._held_enter = False
         self._main_busy = False
+        self._busy_started = None
+        self._busy_base = ""
+        self._busy_shown = ""
+        self._busy_foreign = None
+        self._busy_resume_at = 0.0
+        self.unread = reply_status.Unread()
+        self._retry_text = ""
+        self._refused_sends = []
+        self._history = composer_state.History([])
+        self._history_shown = None
+        self._draft_saved = (None, "")
+        self._draft_after = None
+        self.starter_bar = None
+        self._starters_shown = []
         self._ai_setup_dismissed = False
         self._coach_step_id = None
         self._transcript_stick_bottom = True
@@ -978,6 +1005,10 @@ class ActiveCompanionWindow:
         self.root.bind("<Configure>", self._configure, add="+")
         self.root.bind("<Control-f>", lambda _e: self.show_find(), add="+")
         self.root.bind("<Alt-m>", lambda _e: (self.toggle_last_reply_detail(), "break")[1], add="+")
+        for sequence in PALETTE_KEYS:
+            self.root.bind(sequence, self._on_palette_shortcut, add="+")
+        # Looking at the window is what clears the unread cue; the cue itself never asks for focus.
+        self.root.bind("<FocusIn>", self._on_focus_in, add="+")
         self._place()
 
         self.chrome = WindowFrame(
@@ -1268,13 +1299,21 @@ class ActiveCompanionWindow:
         comp.pack(side="bottom", fill="x")
         self.editor = tk.Text(
             comp, height=2, width=1, wrap="word", bd=0, highlightthickness=1,
-            highlightbackground=colors.EDGE, padx=6, pady=4,
+            highlightbackground=colors.EDGE, padx=6, pady=4, undo=True,
         )
         self.editor.pack(side="left", fill="x", expand=True)
         self.editor.bind("<Return>", self._on_enter)
         self.editor.bind("<KeyRelease-Return>", self._on_release_enter)
         self.editor.bind("<Shift-Return>", lambda _e: None)
         self.editor.bind("<KeyRelease>", lambda _e: self._resize_editor())
+        # Up and Down recall earlier questions only from an empty box (see _on_history_up); with a
+        # modifier held they keep their usual meaning (extend the selection, jump a paragraph).
+        self.editor.bind("<Up>", self._on_history_up)
+        self.editor.bind("<Down>", self._on_history_down)
+        self.editor.bind("<Escape>", self._on_history_escape)
+        for modifier in ("Shift", "Control", "Alt"):
+            for key in ("Up", "Down"):
+                self.editor.bind(f"<{modifier}-{key}>", lambda _e: None)
 
         btn_col = tk.Frame(comp, bg=colors.PANEL)
         btn_col.pack(side="right", anchor="s", padx=(6, 0))
@@ -1283,6 +1322,19 @@ class ActiveCompanionWindow:
         attach_tooltip(self.send_button, "Send your question (Enter sends, Shift+Enter adds a new line)")
         self.snap_button = ttk.Button(btn_col, text="Snap", style="Agent.TButton", command=self.snap_once)
         attach_tooltip(self.snap_button, "Capture one fresh WoW screenshot right now")
+
+        # Shown above the composer only after a reply failed. Each click is one explicit resend.
+        self.retry_bar = tk.Frame(self.chat_host, bg=colors.PANEL)
+        self.retry_button = ttk.Button(
+            self.retry_bar, text="Retry", style="Agent.TButton", command=self.retry_failed_turn,
+        )
+        self.retry_button.pack(side="left", padx=(0, 4))
+        attach_tooltip(self.retry_button, "Ask the same question again (each click sends it once)")
+        self.edit_question_button = ttk.Button(
+            self.retry_bar, text="Edit question", style="Agent.TButton", command=self.edit_failed_turn,
+        )
+        self.edit_question_button.pack(side="left", padx=(0, 4))
+        attach_tooltip(self.edit_question_button, "Put the question back in the box so you can change it")
 
         self.busy_bar = BusyBar(self.chat_host, side="bottom", fill="x", pady=(2, 0))
 
@@ -1321,11 +1373,19 @@ class ActiveCompanionWindow:
         tscroll.pack(side="right", fill="y")
         self.transcript.pack(side="left", fill="both", expand=True)
 
+        # Ctrl+K opens Quick actions. Bound on the text fields themselves and stopped there,
+        # so the Text class binding (delete to the end of the line) never edits the draft.
+        for widget in (self.editor, self.transcript, self.find_entry):
+            for sequence in PALETTE_KEYS:
+                widget.bind(sequence, self._on_palette_shortcut)
+
         self.view = ActiveCompanionView(self)
         self._apply_appearance()
         self.body._companion_theme_refresh = self._refresh_theme
         self._sync_mode_ui(rebuild_menu=False)
         self._render_session_history()
+        self._draft_saved = (self._draft_key(), "")
+        self._restore_draft()
         self._render_discoveries()
         self._render_coach()
         self._sync_observer_chrome()
@@ -1339,6 +1399,7 @@ class ActiveCompanionWindow:
 
         if run_kickoff and not self.engine.simple_mode and not self.engine.meta.get("transcript"):
             self.engine.run_kickoff()
+            self._sync_starters()
         self._schedule_tick()
 
     @property
@@ -1380,11 +1441,21 @@ class ActiveCompanionWindow:
              "command": lambda: self.manager.show_setup_health(self), "advanced_only": False},
             {"kind": "command", "label": "AI access & API key…",
              "command": self.show_api_access, "advanced_only": False, "simple_visible": True},
+            {"kind": "command", "label": "Addons…",
+             "command": lambda: self.manager.show_addons(self), "advanced_only": False, "simple_visible": True},
             {"kind": "command", "label": "Command library…",
              "command": lambda: self.manager.show_command_library(self), "advanced_only": False, "simple_visible": True},
+            {"kind": "command", "label": "Saved notes…",
+             "command": lambda: self.manager.show_notes(self), "advanced_only": False, "simple_visible": True},
+            # The aliases only help the quick actions search; voice opens this entry by its label.
+            {"kind": "command", "label": "Dungeon journal…",
+             "command": lambda: self.manager.show_dungeon_journal(self), "advanced_only": False, "simple_visible": True,
+             "voice_aliases": ("dungeons", "raids", "bosses", "adventure guide")},
             {"kind": "command", "label": "Instructions & Memory…",
              "command": lambda: self.manager.show_agent_memory(self), "advanced_only": False, "simple_visible": True,
              "voice_aliases": ("instructions", "memory", "instructions and memory", "memory library", "agent instructions")},
+            {"kind": "command", "label": PALETTE_LABEL,
+             "command": lambda: self.manager.show_palette(self), "advanced_only": False, "simple_visible": True},
             {"kind": "cascade", "label": "Game edition", "menu": self.edition_menu,
              "advanced_only": False, "simple_visible": True},
             {"kind": "command", "label": "New chat",
@@ -1454,6 +1525,17 @@ class ActiveCompanionWindow:
                  "legacy workspace", "legacy mode", "legacy dev mode",
                  "developer legacy workspace", "open legacy workspace",
              )},
+            {"kind": "command", "label": "Send feedback…",
+             "command": lambda: self.manager.show_feedback(self),
+             "advanced_only": False, "simple_visible": True,
+             "voice_aliases": (
+                 "feedback", "send feedback", "give feedback",
+                 "tester feedback", "report bug", "report a bug",
+             )},
+            {"kind": "command", "label": "Check for updates…",
+             "command": lambda: self.manager.show_updates(self), "advanced_only": False, "simple_visible": True,
+             # The aliases only help the quick actions search.
+             "voice_aliases": ("update", "new version", "upgrade")},
             {"kind": "command", "label": "Hide helper",
              "command": self.manager.hide_all, "state": "disabled", "advanced_only": False, "simple_visible": True},
             {"kind": "command", "label": RESTART_LABEL,
@@ -1542,8 +1624,7 @@ class ActiveCompanionWindow:
                 self.simple_bar.pack(side="left", fill="x", expand=True, before=self.options_button)
             self._sync_thinking_buttons()
             self.caption = "WoW Companion · Simple Chat"
-            self.root.title(self.caption)
-            self.chrome.caption.set(self.caption)
+            self._apply_caption()
         else:
             if self.simple_bar.winfo_manager():
                 self.simple_bar.pack_forget()
@@ -1575,8 +1656,7 @@ class ActiveCompanionWindow:
             if self.engine.scouts_detached and hasattr(self, "opacity"):
                 self._ensure_scouts_window(show=True)
             self.caption = f"WoW Companion · {self.engine.meta['name']}"
-            self.root.title(self.caption)
-            self.chrome.caption.set(self.caption)
+            self._apply_caption()
 
         if rebuild_menu:
             self._rebuild_options_menu(refresh=True)
@@ -2046,9 +2126,11 @@ class ActiveCompanionWindow:
         safe = valid_http_url(url)
         if safe:
             try:
-                webbrowser.open(safe)
+                opened = webbrowser.open(safe)
             except (OSError, webbrowser.Error):
-                pass
+                opened = False
+            if opened is False:
+                self.status.set(LINK_FAILED)
 
     def _copy_text(self, text):
         try:
@@ -2056,7 +2138,55 @@ class ActiveCompanionWindow:
             self.root.clipboard_append(text)
             self.status.set("Copied to clipboard.")
         except Exception:
-            pass
+            self.status.set(COPY_FAILED)
+
+    # -- Waiting time & passive unread cue (text only: nothing here shows, raises or focuses a window)
+
+    def _apply_caption(self):
+        shown = self.unread.caption(self.caption)
+        self.root.title(shown)
+        self.chrome.caption.set(shown)
+
+    def _reply_in_view(self):
+        """True when a reply arriving now would be seen: window shown, focused, transcript at the bottom."""
+        try:
+            if self.root.state() != "normal":
+                return False
+            focused = self.root.focus_displayof() is not None
+        except KeyError:
+            focused = True  # focus sits in a Tk popup that tkinter has no object for
+        except Exception:
+            return False
+        return focused and self._transcript_stick_bottom
+
+    def replies_seen(self, *, notice=False):
+        """Clear the unread cue; with `notice`, say how many replies arrived unseen. Returns that count."""
+        count = self.unread.clear()
+        if count:
+            self._apply_caption()
+            if notice:
+                self.set_notice(reply_status.hidden_notice(count))
+        return count
+
+    def _on_focus_in(self, _event=None):
+        if not self.closed and self.unread.count:
+            self.replies_seen()
+
+    def _refresh_busy_status(self):
+        """Show the time waited so far in the status line while a reply is pending."""
+        if not self._main_busy or self._busy_started is None:
+            return
+        now = self.engine.clock()
+        shown = self.status.get()
+        if shown != self._busy_shown:
+            if shown != self._busy_foreign:
+                self._busy_foreign, self._busy_resume_at = shown, now + BUSY_STATUS_HOLD
+            if now < self._busy_resume_at:
+                return
+        self._busy_foreign = None
+        self._busy_shown = reply_status.busy_text(self._busy_base, self._busy_started, now)
+        if shown != self._busy_shown:
+            self.status.set(self._busy_shown)
 
     def _clear_turn_cards(self):
         """Release all turn-card marks and elision tags cleanly without touching saved transcripts."""
@@ -2448,6 +2578,8 @@ class ActiveCompanionWindow:
         self._transcript_last_top_index = cur_top
         if l_val >= 0.995:
             self._transcript_stick_bottom = True
+            if self.unread.count and self._reply_in_view():
+                self.replies_seen()  # scrolled back down to the reply while looking at the window
             return
         if moved_up:
             self._transcript_stick_bottom = False
@@ -2589,10 +2721,11 @@ class ActiveCompanionWindow:
         self._sync_collapse_turns_button()
         self._scroll_transcript_to_bottom(force=True)
         self.caption = f"WoW Companion · {self.engine.meta['name']}"
-        self.root.title(self.caption)
-        self.chrome.caption.set(self.caption)
+        self.unread.clear()
+        self._apply_caption()
         self.id = self.engine.meta["id"]
         self.view.journal_id = self.id
+        self._sync_starters()
 
     def _refresh_reply_bar(self, reply_text):
         from tkinter import ttk
@@ -2630,7 +2763,7 @@ class ActiveCompanionWindow:
                 self._reply_messages[-1][:8000], str(uuid.uuid4()),
             )
             self.engine.store.append_trace(self.engine.meta["id"], "saved_note")
-            self.status.set("Saved reply to local session journal.")
+            self.status.set("Saved reply. Read it in ⚙ → Saved notes…")
         except ChatError as error:
             self.status.set(str(error))
 
@@ -3646,6 +3779,7 @@ class ActiveCompanionWindow:
             self.editor.configure(height=new_h)
             if self._transcript_stick_bottom:
                 self._schedule_scroll_bottom(reset_retries=True)
+        self._note_draft()
 
     def send_composer(self):
         text = self.editor.get("1.0", "end-1c").strip()
@@ -3658,14 +3792,248 @@ class ActiveCompanionWindow:
         if not raw:
             return False
         self._clear_clarifying_card()
+        self._clear_starters()
         ok = self.engine.send_user_message(raw)
         if ok:
             self._transcript_stick_bottom = True
             self._schedule_scroll_bottom(reset_retries=True)
+            self._history.reset()
+            self._history_shown = None
             if clear_draft:
                 self.editor.delete("1.0", "end")
+                self.editor.edit_reset()
+                self.save_draft()
                 self._resize_editor()
+        else:
+            # A refused send leaves the typed text where it is; the message_rejected event that
+            # follows finds this entry and knows the text came from the player, not from a card button.
+            self._refused_sends = [*self._refused_sends[-7:], raw]
+            self._sync_starters()
         return ok
+
+    def _set_editor_text(self, text):
+        self.editor.delete("1.0", "end")
+        self.editor.insert("1.0", text)
+        self.editor.mark_set("insert", "end-1c")
+        self.editor.see("insert")
+        self._resize_editor()
+
+    # -- Unsent draft: kept in composer.json so a hide, restart or crash does not lose it -----------
+
+    def _draft_key(self):
+        return SIMPLE_DRAFT_KEY if self.engine.simple_mode else self.engine.meta["id"]
+
+    def _draft_path(self):
+        return self.manager.session_root / "composer.json"
+
+    def _note_draft(self):
+        """Save the unsent text a moment after it, or the session it belongs to, changed.
+
+        Only composer.json is written here; the layout and settings keep their own saves.
+        """
+        if self.closed:
+            return
+        if self._draft_after is not None:
+            self.root.after_cancel(self._draft_after)
+            self._draft_after = None
+        if (self._draft_key(), self.editor.get("1.0", "end-1c")) != self._draft_saved:
+            self._draft_after = self.root.after(400, self._flush_draft)
+
+    def _flush_draft(self):
+        self._draft_after = None
+        if not self.save_draft():
+            self.set_notice("Could not save your unsent message. It is still in the box.")
+
+    def save_draft(self):
+        """Store the unsent text for this session; False when it could not be written."""
+        if self.closed or not self.editor.winfo_exists():
+            return True
+        current = (self._draft_key(), self.editor.get("1.0", "end-1c"))
+        if current == self._draft_saved:
+            return True
+        path, earlier = self._draft_path(), self._draft_saved[0]
+        if earlier and earlier != current[0]:
+            # The text stayed in the box across a session change, so it belongs to this session now.
+            composer_state.save_draft(path, earlier, "")
+        if not composer_state.save_draft(path, *current):
+            return False
+        self._draft_saved = current
+        return True
+
+    def _restore_draft(self):
+        """Put this session's saved draft back, but only into an empty box. True when it did."""
+        if self.editor.get("1.0", "end-1c").strip():
+            return False
+        key = self._draft_key()
+        text = composer_state.load_draft(self._draft_path(), key)
+        if not text:
+            return False
+        self._draft_saved = (key, text)
+        self._set_editor_text(text)
+        self.editor.edit_reset()
+        return True
+
+    # -- Up-arrow recall of earlier questions ----------------------------------------------------
+
+    def _history_active(self):
+        """True while the box still shows exactly the entry that recall put there."""
+        if not self._history.browsing:
+            return False
+        if self.editor.get("1.0", "end-1c") != self._history_shown:
+            # The player changed the recalled text, so it is their draft now: stop recalling.
+            self._history.reset()
+            self._history_shown = None
+            return False
+        return True
+
+    def _caret_at_edge(self, *, last=False):
+        """True when the caret is on the first (or last) line as drawn, where Up (or Down) cannot move it."""
+        editor = self.editor
+        try:
+            if last:
+                return bool(editor.compare("insert display lineend", "==", "end-1c"))
+            return bool(editor.compare("insert display linestart", "==", "1.0"))
+        except Exception:
+            line = int(editor.index("insert").split(".")[0])
+            return line == (int(editor.index("end-1c").split(".")[0]) if last else 1)
+
+    def _show_history(self, text):
+        self._history_shown = text if self._history.browsing else None
+        self._set_editor_text(text)
+
+    def _on_history_up(self, _event=None):
+        browsing = self._history_active()
+        current = self.editor.get("1.0", "end-1c")
+        # A draft is never replaced: recall starts only from an empty box, and Up moves the caret otherwise.
+        if (not browsing and current.strip()) or not self._caret_at_edge():
+            return None
+        if not browsing:
+            self._history = composer_state.History(
+                composer_state.user_prompts(self.engine.meta.get("transcript")),
+            )
+        entry = self._history.prev(current)
+        if entry is None:
+            return "break" if browsing else None
+        self._show_history(entry)
+        return "break"
+
+    def _on_history_down(self, _event=None):
+        if not self._history_active() or not self._caret_at_edge(last=True):
+            return None
+        entry = self._history.next()
+        if entry is not None:
+            self._show_history(entry)
+        return "break"
+
+    def _on_history_escape(self, _event=None):
+        if not self._history_active():
+            return None
+        self._show_history(self._history.cancel() or "")
+        return "break"
+
+    # -- Failed reply: one explicit Retry per click ----------------------------------------------
+
+    def _show_retry(self, text):
+        text = str(text or "").strip()
+        if not text:
+            return
+        self._retry_text = text
+        if not self.retry_bar.winfo_manager():
+            self.retry_bar.pack(side="bottom", fill="x", after=self._composer, pady=(2, 0))
+            if self._transcript_stick_bottom:
+                self._schedule_scroll_bottom(reset_retries=True)
+
+    def _hide_retry(self):
+        self._retry_text = ""
+        if self.retry_bar.winfo_manager():
+            self.retry_bar.pack_forget()
+
+    def retry_failed_turn(self):
+        """Ask the failed question again. Runs only from the player's click, once per click."""
+        text = self._retry_text
+        if not text:
+            self._hide_retry()
+            return False
+        if self._main_busy:
+            self.status.set(RETRY_WAIT)
+            return False
+        self._hide_retry()
+        ok = self.send_text(text)
+        if not ok:
+            self._show_retry(text)
+        return ok
+
+    def edit_failed_turn(self):
+        """Put the failed question back in the box, never over text the player has typed."""
+        text = self._retry_text
+        if not text:
+            self._hide_retry()
+            return False
+        if self.editor.get("1.0", "end-1c").strip():
+            self.status.set("The box already has text. Send or clear it, then press Edit question.")
+            return False
+        self._hide_retry()
+        self._set_editor_text(text)
+        self.editor.focus_set()
+        return True
+
+    # -- Starter prompts for an empty chat (pressed by the player; built from loaded snapshot data)
+
+    def _starter_suggestions(self):
+        if self.closed or self._main_busy or self.engine.meta.get("transcript"):
+            return []
+        if getattr(self.engine, "_kickoff_inflight", False):
+            return []  # the session's opening message is on its way
+        try:
+            data = self.engine.narrative.data
+            return starters.suggest(
+                data, has_snapshot=bool(data["snapshot"]["available"]),
+                ai_ready=not self.engine.needs_ai_setup(),
+            )
+        except (KeyError, TypeError, ChatError):
+            return []
+
+    def _clear_starters(self):
+        bar, self.starter_bar, self._starters_shown = self.starter_bar, None, []
+        if bar is not None and bar.winfo_exists():
+            bar.destroy()
+
+    def _sync_starters(self):
+        """Show the starter chips while the chat is empty, and remove them once it is not."""
+        from tkinter import ttk
+        wanted = self._starter_suggestions()
+        if wanted == self._starters_shown and (self.starter_bar is not None) == bool(wanted):
+            return
+        self._clear_starters()
+        if not wanted:
+            return
+        bar = self.starter_bar = self.tk.Frame(self.chat_host, bg=palette(self.root).PANEL, padx=0, pady=2)
+        flow = bar._companion_flow = FlowRow(bar)
+        for starter in wanted:
+            button = ttk.Button(
+                bar, text=starter.label, style="Agent.TButton",
+                command=lambda chosen=starter: self._press_starter(chosen),
+            )
+            attach_tooltip(button, {
+                starters.SETUP: "Open WoW setup & addon health",
+                starters.AI: "Open AI access & API key",
+            }.get(starter.action, f"Asks: {starter.prompt}"))
+            flow.add(button)
+        bar.pack(side="bottom", fill="x", after=self._composer)
+        self._starters_shown = wanted
+
+    def _press_starter(self, starter):
+        if starter.action == starters.SETUP:
+            self.manager.show_setup_health(self)
+        elif starter.action == starters.AI:
+            self.show_api_access()
+        elif starter.prompt:
+            return self.send_text(starter.prompt)
+        return None
+
+    def _on_palette_shortcut(self, _event=None):
+        self.manager.show_palette(self)
+        return "break"
 
     def show_find(self):
         if not self._find_bar.winfo_manager():
@@ -3720,6 +4088,7 @@ class ActiveCompanionWindow:
             except queue.Empty:
                 break
             self._handle_engine_event(evt)
+        self._refresh_busy_status()
 
         now = self.engine.clock()
         preset = self.engine.preset()
@@ -3742,10 +4111,35 @@ class ActiveCompanionWindow:
         kind = evt.get("kind")
         if kind == "message":
             role = evt.get("role", "assistant")
+            # Decided before the line is added: was the player placed to see a reply arrive?
+            unseen = role in ("assistant", "companion_note") and not self._reply_in_view()
             self._append_chat_line(role, evt.get("text", ""))
+            if unseen:
+                # A passive cue in the companion's own caption text. It never shows or focuses a window.
+                self.unread.mark()
+                self._apply_caption()
             if role == "assistant":
                 self.set_notice("")
+                self._hide_retry()
+            self._sync_starters()
             self._render_coach()
+        elif kind == "message_rejected":
+            # The engine recorded and showed nothing for a refused line, so the transcript stays as drawn.
+            rejected = str(evt.get("text") or "").strip()
+            current = self.editor.get("1.0", "end-1c").strip()
+            from_player = rejected in self._refused_sends
+            if from_player:
+                self._refused_sends.remove(rejected)
+            if rejected and current != rejected and rejected == self._retry_text:
+                self.status.set(RETRY_WAIT)  # still offered by the Retry bar
+            else:
+                if rejected and from_player and not current:
+                    # Nothing typed is in the way, so the player's unsent words go back in the box.
+                    self._set_editor_text(rejected)
+                    current = rejected
+                self.status.set(REJECTED_KEPT if current == rejected else REJECTED_DROPPED)
+        elif kind == "turn_failed":
+            self._show_retry(evt.get("text", ""))
         elif kind == "clarifying_question":
             self._append_chat_line("question", evt.get("text", ""))
             self._show_clarifying_card(evt.get("text", ""))
@@ -3753,6 +4147,7 @@ class ActiveCompanionWindow:
             self._sync_observer_chrome()
             if self._proximity_key() != self._last_proximity_key and self.engine.discoveries and self.engine.discoveries.active():
                 self._render_discoveries(preserve_scroll=True)
+            self._sync_starters()
             self._render_coach()
         elif kind in ("observer_state", "preset_changed", "masks_updated"):
             self._sync_observer_chrome()
@@ -3794,6 +4189,28 @@ class ActiveCompanionWindow:
             self.manager.show_agent_memory(
                 self, tab=evt.get("tab", "instructions"), query=evt.get("query", ""),
             )
+        elif kind == "open_addons":
+            self.manager.show_addons(self, query=evt.get("query", ""))
+        elif kind == "open_notes":
+            self.manager.show_notes(self, query=evt.get("query", ""))
+        elif kind == "open_dungeon_journal":
+            self.manager.show_dungeon_journal(self, query=evt.get("query", ""))
+        elif kind == "open_updates":
+            self.manager.show_updates(self)
+        elif kind == "copy_last_reply":
+            self.copy_last_reply()
+        elif kind == "open_feedback":
+            self.manager.show_feedback(
+                self,
+                category=evt.get("category", "other"),
+                feature_area=evt.get("feature_area", "auto"),
+                draft=evt.get("draft", ""),
+            )
+        elif kind == "feedback_submitted":
+            dlg = getattr(self.manager, "_feedback_dialog", None)
+            if dlg is not None and not dlg.closed and dlg.root.winfo_exists():
+                rec = evt.get("record") or {}
+                dlg.refresh_history(select_id=rec.get("local_id"))
         elif kind == "workspace_changed":
             dlg = getattr(self.manager, "_agent_memory_dialog", None)
             if dlg is not None and not dlg.closed and dlg.root.winfo_exists():
@@ -3804,7 +4221,13 @@ class ActiveCompanionWindow:
         elif kind == "session_changed":
             self._expanded_discoveries.clear()
             self._clear_clarifying_card()
+            self._hide_retry()
+            self._history.reset()
+            self._history_shown = None
             self._render_session_history()
+            # Typed text stays in the box and moves to this session; an empty box gets this session's draft.
+            if not self._restore_draft():
+                self._note_draft()
             self._render_discoveries(preserve_scroll=False)
             self._sync_observer_chrome()
             self._render_coach()
@@ -3812,23 +4235,36 @@ class ActiveCompanionWindow:
             if kind == "access_changed" and not self.engine.needs_ai_setup():
                 self._ai_setup_dismissed = False
             self._sync_observer_chrome()
+            self._sync_starters()
             self._render_coach()
             if not self._main_busy:
                 self.status.set(self._ready_status_text())
             if self._api_access_dialog is not None and not self._api_access_dialog.closed:
                 self._api_access_dialog._refresh_views()
+            fb_dlg = getattr(self.manager, "_feedback_dialog", None)
+            if fb_dlg is not None and not fb_dlg.closed and fb_dlg.root.winfo_exists():
+                fb_dlg.refresh_delivery_banner()
+                fb_dlg.refresh_history()
         elif kind == "main_busy":
             busy = bool(evt.get("busy"))
             self._main_busy = busy
             self.busy_bar.set(busy)
             self.send_button.configure(state="disabled" if busy else "normal")
             if busy:
-                self.status.set(
+                started = evt.get("at")
+                usable = isinstance(started, (int, float)) and not isinstance(started, bool)
+                self._busy_started = started if usable else self.engine.clock()
+                self._busy_base = (
                     f"{self.engine.api_status_summary()} is replying…"
                     if self.engine.advanced_mode else "Companion is replying…"
                 )
+                self._busy_foreign = None
+                self._busy_shown = reply_status.busy_text(self._busy_base, self._busy_started, self.engine.clock())
+                self.status.set(self._busy_shown)
             else:
+                self._busy_started = None
                 self.status.set(self._ready_status_text())
+            self._sync_starters()
             if self._transcript_stick_bottom:
                 self._schedule_scroll_bottom(reset_retries=True)
         elif kind == "notice":
@@ -3875,6 +4311,12 @@ class ActiveCompanionWindow:
         self._clear_reply_folds()
         self._clear_turn_cards()
         self.closed = True
+        if self._draft_after is not None:
+            try:
+                self.root.after_cancel(self._draft_after)
+            except Exception:
+                pass
+            self._draft_after = None
         if self._after_id is not None:
             try:
                 self.root.after_cancel(self._after_id)
@@ -3903,8 +4345,9 @@ class ActiveCompanionManager:
                  credential_path=None, api_transport=None,
                  runner=None, capture_fn=None, roots_fn=None, clock=time.time,
                  handsfree_factory=None, legacy_launcher=None, force_simple=False,
-                 force_byos=None, run_kickoff=True, lock_path=None):
+                 force_byos=None, run_kickoff=True, lock_path=None, updates=None):
         import tkinter as tk
+        from .updates_ui import StartupUpdateCheck, UpdateService
         self.tk = tk
         self.root = root
         self.session_root = Path(session_root)
@@ -3913,6 +4356,8 @@ class ActiveCompanionManager:
         self.journal_storage = Path(journal_storage)
         self.lock = LayoutLock(lock_path or (self.session_root / "active.lock"))
         self.closed = False
+        # Set only after an update installer has started: launch_active then ends the process.
+        self.exit_after_close = False
         self.access = None
         self._restart_process = None
         self._legacy_launcher = legacy_launcher or start_legacy
@@ -3924,7 +4369,16 @@ class ActiveCompanionManager:
         self._setup_health_dialog = None
         self._command_library_dialog = None
         self._agent_memory_dialog = None
+        self._feedback_dialog = None
+        self._addons_dialog = None
+        self._notes_dialog = None
+        self._dungeon_journal_dialog = None
+        self._palette_dialog = None
+        self._updates_dialog = None
         self._interface_preview = None
+        # Update steps (tests pass fakes); the startup check is passive and runs at most once.
+        self.updates = updates or UpdateService()
+        self._startup_updates = StartupUpdateCheck(self)
 
         ui_prefs = read_json(self.session_root / "ui-prefs.json")
         self.interface = interface_settings(ui_prefs.get("interface") if isinstance(ui_prefs, dict) else None)
@@ -3957,6 +4411,7 @@ class ActiveCompanionManager:
         if isinstance(ui_prefs, dict) and isinstance(ui_prefs.get("handsfree"), dict):
             self.handsfree.restore(ui_prefs["handsfree"])
         self.refresh_mode_badges()
+        self._startup_updates.schedule()
 
     def activity_factory(self):
         return ActivityService(self.journal_storage, settings=self.settings_path)
@@ -4026,6 +4481,87 @@ class ActiveCompanionManager:
             self._agent_memory_dialog.root.lift()
         return self._agent_memory_dialog
 
+    def show_feedback(self, window, *, category="other", feature_area="auto", draft="", tab="send"):
+        from .feedback_ui import TesterFeedbackDialog
+        if (
+            self._feedback_dialog is None
+            or self._feedback_dialog.closed
+            or not self._feedback_dialog.root.winfo_exists()
+        ):
+            self._feedback_dialog = TesterFeedbackDialog(
+                self, window, category=category, feature_area=feature_area, draft=draft, tab=tab,
+            )
+        else:
+            self._feedback_dialog.prefill(
+                category=category, feature_area=feature_area, draft=draft, tab=tab,
+            )
+            self._feedback_dialog.refresh_history()
+            self._feedback_dialog.root.deiconify()
+            self._feedback_dialog.root.lift()
+        return self._feedback_dialog
+
+    def show_addons(self, window, *, query=""):
+        from .addons_ui import AddonsDialog
+        query = str(query or "").strip()
+        dialog = self._addons_dialog
+        if dialog is None or dialog.closed or not dialog.root.winfo_exists():
+            dialog = self._addons_dialog = AddonsDialog(
+                self, window, settings_path=self.settings_path, query=query,
+            )
+        else:
+            # An empty query keeps the filter the player already typed.
+            dialog.refresh(query=query or None)
+            dialog.root.deiconify()
+            dialog.root.lift()
+        return dialog
+
+    def show_notes(self, window, *, query=""):
+        from .notes_ui import NotesDialog
+        query = str(query or "").strip()
+        dialog = self._notes_dialog
+        if dialog is None or dialog.closed or not dialog.root.winfo_exists():
+            dialog = self._notes_dialog = NotesDialog(self, window, query=query)
+        else:
+            dialog.refresh(query=query or None)
+            dialog.root.deiconify()
+            dialog.root.lift()
+        return dialog
+
+    def show_dungeon_journal(self, window, *, query=""):
+        from .dungeon_journal_ui import DungeonJournalDialog
+        query = str(query or "").strip()
+        dialog = self._dungeon_journal_dialog
+        if dialog is None or dialog.closed or not dialog.root.winfo_exists():
+            dialog = self._dungeon_journal_dialog = DungeonJournalDialog(self, window, query=query)
+        else:
+            # An empty query keeps the filter and the selection the player already has.
+            dialog.refresh(query=query or None)
+            dialog.root.deiconify()
+            dialog.root.lift()
+        return dialog
+
+    def show_palette(self, window):
+        from .palette import PaletteDialog
+        dialog = self._palette_dialog
+        if dialog is None or dialog.closed or not dialog.root.winfo_exists():
+            dialog = self._palette_dialog = PaletteDialog(self, window)
+        else:
+            dialog.refresh()
+            dialog.root.deiconify()
+            dialog.root.lift()
+            dialog.entry.focus_set()
+        return dialog
+
+    def show_updates(self, window):
+        from .updates_ui import UpdatesDialog
+        dialog = self._updates_dialog
+        if dialog is None or dialog.closed or not dialog.root.winfo_exists():
+            dialog = self._updates_dialog = UpdatesDialog(self, window)
+        else:
+            dialog.root.deiconify()
+            dialog.root.lift()
+        return dialog
+
     def show_voice_input(self, window):
         from .voice_ui import VoiceDialog
         if self._voice_dialog:
@@ -4084,6 +4620,8 @@ class ActiveCompanionManager:
     def reveal(self, window):
         if self.closed or window.closed:
             return
+        # The player asked for the window, so replies that arrived unseen now count as seen.
+        window.replies_seen(notice=window.root.state() != "normal")
         self.areas = display_workareas(self.root)
         window.root.deiconify()
         window.bounds = window_bounds(window.capture_bounds(), self.areas, window.minimum)
@@ -4151,10 +4689,13 @@ class ActiveCompanionManager:
                 "appearance": dict(self.config_appearance),
                 "handsfree": self.handsfree.settings(),
             })
-            return True
         except (OSError, ChatError):
             self.window.set_notice("Could not save companion state.", system=True)
             return False
+        if not self.window.save_draft():
+            self.window.set_notice("Could not save your unsent message. It is still in the box.")
+            return False
+        return True
 
     def close(self):
         if self.closed:
@@ -4164,12 +4705,15 @@ class ActiveCompanionManager:
         for dlg in (
             self._voice_dialog, self._handsfree_dialog, self._setup_health_dialog,
             self._interface_dialog, self._command_library_dialog, self._agent_memory_dialog,
+            self._feedback_dialog, self._addons_dialog, self._notes_dialog, self._dungeon_journal_dialog,
+            self._palette_dialog, self._updates_dialog,
         ):
             if dlg is not None:
                 try:
                     dlg.close()
                 except Exception:
                     pass
+        self._startup_updates.close()
         self.handsfree.close()
         if self._access_after is not None:
             self.root.after_cancel(self._access_after)
@@ -4229,3 +4773,25 @@ def launch_active(*, hotkey="H", restart=False, simple=False, byos=None):
     finally:
         if access:
             access.close()
+        if manager is not None and manager.exit_after_close:
+            exit_for_update()
+
+
+def exit_for_update(exit_fn=None):
+    """End this process right after the update installer has started and the companion has closed.
+
+    Everything the app keeps was saved by the normal close, but a worker thread may still be waiting
+    on a model reply or the network, and Python would keep the process (and its files under the
+    install folder) alive until it returns, so the installer could not replace them.
+    """
+    import logging
+    import os
+    import sys
+    logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None:
+                stream.flush()
+        except Exception:
+            pass
+    (exit_fn or os._exit)(0)

@@ -1,10 +1,11 @@
 -- Synthetic fixture: hand-written for tests, not taken from a game client or a real account.
--- A snapshot from addon 0.4.3, saved during play, on a modern-API client. Every value is fake: the client version,
--- build, zone, quest titles, and quest IDs (900000+) are invented.
+-- A snapshot from addon 0.5.0, saved during play, on a modern-API client, with a small Dungeon Journal export
+-- after it. Every value is fake: the client version, build, zone, quest titles, the dungeon, raid, boss, ability
+-- and item names, every sentence of text, and all IDs (900000+) are invented.
 
 WoWCompanionDB = {
 	["schema"] = 1,
-	["addon"] = "0.4.3",
+	["addon"] = "0.5.0",
 	["trigger"] = "event",
 	["savedAt"] = 1790000000,
 	["api"] = "modern",
@@ -20,6 +21,7 @@ WoWCompanionDB = {
 		["available"] = "C_QuestLine",
 		["itemLevel"] = "C_Item",
 		["bags"] = "C_Container",
+		["journal"] = "EJ",
 	},
 	["player"] = {
 		["level"] = 12,
@@ -106,4 +108,122 @@ WoWCompanionDB = {
 		["chatFontSize"] = 14,
 		["chatScale"] = 0.8999999761581421,
 	},
+}
+WoWCompanionJournalDB = {
+	["schema"] = 1,
+	["addon"] = "0.5.0",
+	["savedAt"] = 1790000000,
+	["client"] = {
+		["version"] = "1.60.1",
+		["build"] = "99999",
+		["interface"] = 16001,
+	},
+	["status"] = "ok",
+	["sources"] = {
+		["instances"] = "EJ",
+		["tiers"] = "EJ",
+		["sections"] = "C_EncounterJournal",
+		["loot"] = "C_EncounterJournal",
+		["difficulty"] = "EJ",
+		["rules"] = "C_GameRules",
+		["lootFilter"] = "cleared",
+	},
+	["skipped"] = {
+	},
+	["tiers"] = {
+		{
+			["index"] = 1,
+			["name"] = "Synthetic Tier One",
+		}, -- [1]
+	},
+	["instances"] = {
+		{
+			["id"] = 900001,
+			["name"] = "Example Depths",
+			["raid"] = false,
+			["tier"] = 1,
+			["detail"] = true,
+			["difficulty"] = 1,
+			["text"] = "A synthetic dungeon under an invented hill.",
+			["encounters"] = {
+				{
+					["id"] = 900011,
+					["name"] = "Test Warden",
+					["text"] = "The Test Warden guards the first hall.",
+					["sections"] = {
+						{
+							["title"] = "Overview",
+							["text"] = "Fight the warden away from the edge.",
+						}, -- [1]
+						{
+							["depth"] = 1,
+							["title"] = "Synthetic Slam",
+							["text"] = "Strikes the target for heavy damage.",
+						}, -- [2]
+					},
+					["loot"] = {
+						{
+							["id"] = 900101,
+							["name"] = "Example Blade",
+							["slot"] = "Main Hand",
+						}, -- [1]
+						{
+							["id"] = 900103,
+						}, -- [2]
+					},
+				}, -- [1]
+				{
+					["id"] = 900012,
+					["name"] = "Sample Keeper",
+					["sections"] = {
+						{
+							["depth"] = 1,
+							["title"] = "Sample Volley",
+							["text"] = "Fires a bolt at every player in sight.",
+						}, -- [1]
+					},
+					["loot"] = {
+					},
+				}, -- [2]
+			},
+		}, -- [1]
+		{
+			["id"] = 900002,
+			["name"] = "Example Citadel",
+			["raid"] = true,
+			["tier"] = 1,
+			["detail"] = true,
+			["difficulty"] = 14,
+			["encounters"] = {
+				{
+					["id"] = 900021,
+					["name"] = "Mock Overseer",
+					["sections"] = {
+						{
+							["title"] = "Synthetic Gaze",
+							["text"] = "Looks at a random player.",
+						}, -- [1]
+					},
+					["loot"] = {
+						{
+							["id"] = 900121,
+							["name"] = "Example Crown",
+							["slot"] = "Head",
+							["armor"] = "Cloth",
+						}, -- [1]
+					},
+				}, -- [1]
+			},
+		}, -- [2]
+	},
+	["counts"] = {
+		["instances"] = 2,
+		["encounters"] = 3,
+		["sections"] = 4,
+		["loot"] = 3,
+		["lootUnnamed"] = 1,
+		["detailed"] = 2,
+		["failed"] = 0,
+	},
+	["bytes"] = 5600,
 }
