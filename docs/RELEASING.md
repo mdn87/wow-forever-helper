@@ -1,5 +1,7 @@
 # Releasing
 
+For the first launch, follow the step-by-step checklist in [LAUNCH_RUNBOOK.md](LAUNCH_RUNBOOK.md).
+
 WoW Forever Helper ships two things, and each has its own release channel.
 
 | | In-game addon | Desktop companion |
@@ -8,7 +10,7 @@ WoW Forever Helper ships two things, and each has its own release channel.
 | Tag | `addon-vX.Y.Z` | `vX.Y.Z` |
 | Workflow | `.github/workflows/addon-release.yml` | `.github/workflows/release.yml` |
 | Published to | CurseForge and Wago, plus a GitHub release that is never marked "latest" | GitHub Releases, marked "latest" |
-| Testers update through | the Wago app or the CurseForge app | the installer from the Releases page |
+| Testers update through | the Wago app or the CurseForge app | **Check for updates…** in the app (first install from the Releases page) |
 
 The desktop companion cannot go on Wago or CurseForge. Those sites host addon zips only and do not accept
 executables. The opt-in `WoWCompanionProbe` measuring addon is not published anywhere.
