@@ -20,7 +20,7 @@ Open **Settings → AI access & API key…** inside the Active Companion (availa
 - **Encrypted local key storage:** On Windows, saved keys are encrypted via `CryptProtectData` (Windows DPAPI, bound to the current Windows user login) under ignored `.runtime/api-credentials.json` (or `%LOCALAPPDATA%\WoWForeverHelper\api-credentials.json` in a packaged bundle). Keys are never written into `active-companion.json`, logs, or calibration traces.
 - **Env-var override:** `WFH_API_KEY` overrides the stored key without writing anything to disk.
 - **No local paths in API prompts:** In API mode, screenshots are downscaled locally (default max width `1280px` JPEG) and sent inline as base64 image blocks—never via local file paths—and past screenshots are stripped before persisting local multi-turn history (`api_messages.json`).
-- **Zero-content gateway logging:** The Cloudflare Worker D1 schema ([schema.sql](../gateway/cloudflare-worker/schema.sql)) stores **only** SHA-256 key hashes, budget caps, and numeric usage metadata (`tier`, `model`, token counts, web-search count, microdollar estimate, HTTP status, latency). Prompts, screenshots, and replies are never logged or stored.
+- **Zero-content AI turn logging & explicit-only feedback:** The Cloudflare Worker D1 schema ([schema.sql](../gateway/cloudflare-worker/schema.sql)) stores **only** SHA-256 key hashes, budget caps, and numeric usage metadata (`tier`, `model`, token counts, web-search count, microdollar estimate, HTTP status, latency) for regular AI turns — regular prompts, screenshots, and replies are never logged or stored. A separate `feedback_submissions` table stores **only** explicit tester feedback deliberately sent via `POST /v1/feedback` (zero AI credit spent, hourly per-key rate cap, plus client- and server-side scrubbing of secrets, paths, emails, BattleTags, and screenshots).
 - **Defense against runaway spend:**
   - Server-side atomic pre-request credit reservation (`inflight_reservations` + `reserved_usd_micros` in D1) and atomic in-flight RPM slot gating before forwarding upstream, with post-response reconciliation and stale-reservation expiry — prevents concurrent request bursts from exceeding a key's USD cap or RPM limit (`HTTP 402` / `HTTP 429`).
   - Hard output-token clamp, model allowlist, and zero cross-provider automatic fallback (`ENABLE_ANTHROPIC = "false"` by default).
@@ -45,10 +45,16 @@ Files live in `gateway/cloudflare-worker/`. Never commit `wrangler.toml` (it is 
 
    Paste the returned `database_id` into your local gitignored `wrangler.toml`.
 
-2. **Initialize the schema:**
+2. **Initialize (or migrate) the schema:**
 
    ```console
    npx wrangler d1 execute wow-companion-gateway --remote --file=./schema.sql
+   ```
+
+   If upgrading an existing D1 database that was initialized before tester feedback was added, apply migration `0003`:
+
+   ```console
+   npx wrangler d1 execute wow-companion-gateway --remote --file=./migrations/0003_tester_feedback.sql
    ```
 
 3. **Set Worker secrets (never committed to git; prefer `glas run` → `wrangler secret bulk`):**
@@ -106,6 +112,24 @@ All admin routes require `Authorization: Bearer <ADMIN_TOKEN>`.
     -H "Authorization: Bearer $ADMIN_TOKEN"
   ```
 
+- **Review incoming tester feedback (with sanitized feature-aware behavioral tracking):**
+
+  ```console
+  curl "https://your-gateway.example.workers.dev/admin/feedback?status=new&limit=50" \
+    -H "Authorization: Bearer $ADMIN_TOKEN"
+  ```
+
+  Filter optionally by `feature_area=scouts|chat|observer|ui|addon|commands|memory|setup|general`, `category=bug|wrong_info|ux|idea|other`, or `key_id=<KEY_ID>`.
+
+- **Triage / update a feedback item's status (`new`, `triaged`, `resolved`, or `archived`):**
+
+  ```console
+  curl -X POST https://your-gateway.example.workers.dev/admin/feedback/<FEEDBACK_ID>/status \
+    -H "Authorization: Bearer $ADMIN_TOKEN" \
+    -H "Content-Type: application/json" \
+    -d '{"status":"triaged","operator_note":"Reproduced zone falloff edge case"}'
+  ```
+
 ---
 
 ## 5. Tester Setup Flow
@@ -123,4 +147,7 @@ python -m wow_helper api status
 python -m wow_helper api status --check
 python -m wow_helper api set-byos --provider claude
 python -m wow_helper api clear-key
+python -m wow_helper feedback list
+python -m wow_helper feedback submit "Scouts stayed after changing zones" --area scouts
+python -m wow_helper feedback export
 ```

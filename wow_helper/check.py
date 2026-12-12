@@ -7,6 +7,7 @@ issue or a commit message as evidence of what a game client confirmed.
 
 import re
 
+from . import dungeon_journal
 from .character import zeroed_unload_reads
 from .quests import SCHEMA, STALE_AFTER, VARIABLE, _int, _str, _text_warnings, age_span, age_text
 from .savedvars import SavedVariablesError, as_list
@@ -14,8 +15,9 @@ from .wtf import ADDON_SOURCE, edition_label
 
 # The addon version this helper ships. 0.4.0 saved client build info and API sources; 0.4.1 kept
 # earlier money and experience when the client reads them as zero while unloading; 0.4.2 adds display-only /wpin map pins;
-# 0.4.3 saves the interface scale and chat font size so the helper can match its text size to the game.
-ADDON_VERSION = "0.4.3"
+# 0.4.3 saves the interface scale and chat font size so the helper can match its text size to the game;
+# 0.5.0 adds the Dungeon Journal export the player starts in game, saved in its own table.
+ADDON_VERSION = "0.5.0"
 TOC = ADDON_SOURCE / "WoWCompanion.toc"
 CONFIRMED, MISSING, MISMATCH = "confirmed", "missing", "mismatch"
 
@@ -29,6 +31,44 @@ def toc_lines(path=TOC):
         elif line.startswith("## Version:"):
             version = line.split(":", 1)[1].strip()
     return interfaces, version
+
+
+# Why there is no Dungeon Journal to check, in words that carry no command and no name.
+JOURNAL_MISSING = {
+    "addon": f"the snapshot records no Dungeon Journal source; needs addon {dungeon_journal.MIN_ADDON} or newer",
+    "not_exported": "no export is saved for this client build; run the export in game, then reload",
+    "failed": "the last export saved no dungeons or raids",
+    "schema": "saved in a data version this helper does not read; update the helper",
+    "no_api": "this client has no Encounter Journal functions for addons",
+    "disabled": "the game has its Dungeon Journal turned off",
+    "empty": "the Encounter Journal returned no dungeons or raids; run the export once more in game, then reload",
+}
+
+
+def journal_check(parsed, mtime, *, now):
+    """(result, detail) for the Dungeon Journal the addon exported: counts and API names, no game text."""
+    info = dungeon_journal.report(dungeon_journal.snapshot_of(parsed), mtime, now=now)
+    status, reason, counts = info["status"], info["reason"], info["counts"]
+    stopped = f"; stopped: {info['stopped']}" if info["stopped"] else ""
+    restore = "; restore failed" if info["restore_failed"] else ""
+    if status == "stale":
+        return MISMATCH, f"saved for another client build; run the export again in game, then reload{restore}"
+    if status != "ok":
+        detail = JOURNAL_MISSING.get(reason, "no Dungeon Journal saved")
+        if reason == "failed":
+            where = f"; failed in {info['error_phase']}" if info["error_phase"] else ""
+            detail += f"{stopped}{where}{restore}; run the export again in game, then reload"
+        return MISSING, detail
+    sources = info["sources"]
+    detail = (f"{counts['dungeons']} dungeons, {counts['raids']} raids, {counts['encounters']} bosses, "
+              f"{counts['sections']} ability sections, {counts['loot']} loot rows ({counts['loot_unnamed']} unnamed), "
+              f"{counts['detailed']} with details, {counts['bytes']} bytes estimated; "
+              f"sections from {sources['sections']}, loot from {sources['loot']}, loot filter {sources['lootFilter']}")
+    detail += stopped
+    if counts["failed"] or info["error_phase"]:
+        detail += f"; {counts['failed']} failed in {info['error_phase'] or 'unknown'}"
+    detail += "".join(f"; {kind} turned off by a game rule" for kind in ("dungeons", "raids") if info["skipped"][kind])
+    return CONFIRMED, detail + restore
 
 
 def report(parsed, mtime, *, flavor=None, now, interfaces=None):
@@ -150,6 +190,7 @@ def report(parsed, mtime, *, flavor=None, now, interfaces=None):
         check("api_sources", CONFIRMED, ", ".join(f"{k} from {v}" for k, v in sorted(sources.items())))
     else:
         check("api_sources", MISSING, "no API sources recorded; needs the current addon")
+    check("dungeon_journal", *journal_check(parsed, mtime, now=now))
 
     age = max(0, int(now - mtime))
     warnings = []

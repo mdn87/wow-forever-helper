@@ -14,7 +14,7 @@ from wow_helper.game_display import GameNotFound, read_game_text, read_ui_cvars,
 from wow_helper.savedvars import parse
 
 FIXTURES = Path(__file__).parent / "fixtures"
-SNAPSHOT = FIXTURES / "savedvariables_check.lua"   # synthetic addon 0.4.3 snapshot with a display table
+SNAPSHOT = FIXTURES / "savedvariables_check.lua"   # synthetic addon 0.5.0 snapshot with a display table
 
 # Synthetic Config.wtf lines, hand-written for tests and not taken from a game client.
 CONFIG = "\n".join([

@@ -84,6 +84,10 @@ def smoke_check_bundle(bundle_dir: Path) -> None:
         raise RuntimeError(f"Missing required bundled files: {', '.join(missing)}")
 
     before_files = _snapshot_tree(bundle_dir)
+    if any(name.endswith("/direct_url.json") or "/numpy/" in name and (
+               "/tests/" in name or Path(name).name.split(".")[0].endswith("_tests"))
+           for name in before_files):
+        raise RuntimeError("The bundle includes pip installation paths or NumPy test data.")
 
     with tempfile.TemporaryDirectory(prefix="wfh-smoke-") as tmp_dir:
         env = {
@@ -91,6 +95,14 @@ def smoke_check_bundle(bundle_dir: Path) -> None:
             "WFH_DATA_DIR": tmp_dir,
             "WFH_API_KEY": "",
         }
+        imports = subprocess.run(
+            [str(exe), "--internal-smoke-imports", read_project_version()],
+            cwd=str(tmp_dir), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=30, creationflags=_creationflags(),
+        )
+        if imports.returncode:
+            raise RuntimeError(f"Frozen imports, version or optional dependency check failed ({imports.returncode})")
+
         # 1. CLI subcommand routing under isolated WFH_DATA_DIR
         res_api = subprocess.run(
             [str(exe), "api", "status"],
@@ -118,6 +130,23 @@ def smoke_check_bundle(bundle_dir: Path) -> None:
         )
         if res_cap.returncode != 2:
             raise RuntimeError(f"Frozen '--internal-capture' expected exit code 2, got {res_cap.returncode}")
+
+        # 2b. Verify frozen capture worker imports windows_capture/cv2/numpy and saves masked JPEG
+        smoke_jpg = Path(tmp_dir) / "smoke-snap.jpg"
+        res_cap_smoke = subprocess.run(
+            [str(exe), "--internal-capture", "--smoke-capture", str(smoke_jpg)],
+            cwd=str(tmp_dir),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=20,
+            creationflags=_creationflags(),
+        )
+        if res_cap_smoke.returncode != 0 or not smoke_jpg.is_file():
+            raise RuntimeError(
+                f"Frozen '--internal-capture --smoke-capture' failed (exit code {res_cap_smoke.returncode})"
+            )
 
         # 3. Internal frozen subprocess route: --internal-agent-turn (arg validation returns 2)
         res_turn = subprocess.run(
@@ -175,6 +204,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     version = args.version.strip().lstrip("v") or read_project_version()
+    if not args.smoke_only and version != read_project_version():
+        # The app reports the pyproject version, and the in-app updater compares it with the release
+        # tag: a mismatch would make every installed copy offer this release again.
+        print(f"Release version {version} does not match pyproject.toml ({read_project_version()}). "
+              "Bump both together.", file=sys.stderr)
+        return 2
     bundle_dir = DIST_DIR / "WoWCompanion"
 
     if not args.smoke_only:

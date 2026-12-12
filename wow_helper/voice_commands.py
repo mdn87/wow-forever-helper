@@ -28,7 +28,9 @@ HELP = ("Say a menu item, like open Journal or turn on keep above other windows.
 ACTIVE_BEGINNER_HELP = (
     "You are in Beginner mode. Say start observing, pause observing, refresh snapshot, what's nearby, tell me more, "
     "dismiss discovery, clear scouts, show or hide scouts, read coach tip, or what am I doing. "
-    "Open Live gear compare, Voice input, Hands-free voice, WoW setup, Interface, or Chat appearance, or say compare "
+    "Open Live gear compare, Voice input, Hands-free voice, WoW setup, Addons, Saved notes, Dungeon journal, "
+    "Quick actions, Interface, Chat appearance, "
+    "or Check for updates, or say compare "
     "when gear compare is armed. Say turn off tooltips or turn on tooltips, or say turn on advanced mode for presets, "
     "privacy masks, sessions, map pin format, and combat log. Say read the reply, use the voice browser, or just talk. "
     "Say stop hands free to disconnect."
@@ -37,6 +39,7 @@ ACTIVE_ADVANCED_HELP = (
     "You are in Advanced mode. Say start or pause observing, go crazy, balanced, or quiet mode, snap once, scout nearby "
     "now, refresh snapshot, what's nearby, tell me more, dismiss discovery, clear scouts, or what am I doing. "
     "Open Privacy mask regions, Switch session, Session calibration review, Live gear compare, Voice input, WoW setup, "
+    "Addons, Saved notes, Dungeon journal, Quick actions, or Check for updates, "
     "or turn on combat log, tooltips, or keep above other windows. Say switch to beginner mode to return to Beginner "
     "mode, read the reply, use the voice browser, or just talk. Say stop hands free to disconnect."
 )
@@ -98,6 +101,9 @@ def best(target, candidates):
     if top[0] < 1.0 and rivals:
         return None, [top[1]] + [row[1] for row in rivals[:2]]
     return top[2][1], []
+
+
+PRESS = r"(?:press|click|hit|push|tap) (?:the )?(.+?)(?: button)?"
 
 
 # Menu walking -----------------------------------------------------------------
@@ -186,6 +192,19 @@ def enabled(widget):
             return True
 
 
+def private_noun(widget):
+    """What a combobox's values are called when they must not be spoken, else "".
+
+    A dialog sets `voice_private` on a combobox whose values hold names (for example
+    character and realm names): True, or a word such as "character". Answers about it then
+    give a position, never the value.
+    """
+    marker = getattr(widget, "voice_private", False)
+    if not marker:
+        return ""
+    return marker.strip() if isinstance(marker, str) and marker.strip() else "entry"
+
+
 def toplevels(root):
     """Mapped companion toplevels, lowest first."""
     try:
@@ -226,13 +245,21 @@ class Interpreter:
         for top in reversed(toplevels(self.manager.root)):
             if getattr(top, "_companion_popout", False) or getattr(top, "_companion_tooltip", False):
                 continue
+            if not visible(top):
+                continue
             try:
                 if top.overrideredirect():
                     continue
             except Exception:
                 pass
-            if str(top) not in mains and str(top) not in self.exclude:
-                return top
+            top_name = str(top)
+            if top_name in mains or top_name in self.exclude:
+                continue
+            if top_name == "." and any(m != "." for m in mains):
+                continue
+            if any(m.startswith(top_name + ".") for m in mains):
+                continue
+            return top
         return None
 
     def later(self, action):
@@ -255,6 +282,10 @@ class Interpreter:
         menu = self.menu_command(phrase, bare=True)
         if menu is not None:
             return menu
+        pressed = re.fullmatch(PRESS, phrase)
+        if pressed and self.dialog() is not None:
+            # A press meant for the open dialog never becomes a chat message.
+            return Outcome("refused", f"No button named {pressed.group(1)} here.")
         return Outcome("chat", text=text.strip())
 
     GRAMMAR = [
@@ -346,7 +377,7 @@ class Interpreter:
         (r"(?:clear|remove|untarget|stop targeting) (?:the )?quest(?: target)?", "play_clear_quest"),
         (r"(?:switch to|enter|open) (play|dev) mode", "switch_ui_mode"),
         (r"(?:cancel|never mind|nevermind|close(?: (?:this|the|that))?(?: (?:dialog|panel|popup|box|form))?)", "close"),
-        (r"(?:press|click|hit|push|tap) (?:the )?(.+?)(?: button)?", "press"),
+        (PRESS, "press"),
         (r"(?:check|tick|turn on|enable|switch on) (.+)", "check_on"),
         (r"(?:uncheck|untick|turn off|disable|switch off) (.+)", "check_off"),
         (r"(?:new|start (?:a )?new|open (?:a )?new) (codex|claude|agy)(?: chat| session| conversation)?", "new_session"),
@@ -501,10 +532,8 @@ class Interpreter:
     def active_snap_once(self):
         if not self._is_active():
             return None
-        if not self.window.engine.advanced_mode:
-            return Outcome("refused", ADVANCED_MODE_REFUSAL)
         self.later(self.window.snap_once)
-        return Outcome("done", "Capturing one WoW frame now.")
+        return Outcome("done", "Staging one privacy-masked WoW screenshot locally (not sent yet).")
 
     def active_pause(self):
         if not self._is_active():
@@ -525,8 +554,11 @@ class Interpreter:
     def active_nearby(self):
         if not self._is_active():
             return None
-        items = self.window._ordered_discoveries() if hasattr(self.window, "_ordered_discoveries") else []
+        all_items = self.window._ordered_discoveries() if hasattr(self.window, "_ordered_discoveries") else []
+        items = [item for item in all_items if item.get("origin") != "voice"]
         if not items:
+            if any(item.get("origin") == "voice" for item in all_items):
+                return Outcome("refused", "Voice content stays on screen and isn't read back.")
             return Outcome("done", "No active nearby discoveries yet.")
         prox_map = getattr(self.window, "_discovery_proximity", {}) or {}
         lines = []
@@ -539,8 +571,11 @@ class Interpreter:
     def active_tell_more(self):
         if not self._is_active():
             return None
-        items = self.window._ordered_discoveries() if hasattr(self.window, "_ordered_discoveries") else []
+        all_items = self.window._ordered_discoveries() if hasattr(self.window, "_ordered_discoveries") else []
+        items = [item for item in all_items if item.get("origin") != "voice"]
         if not items:
+            if any(item.get("origin") == "voice" for item in all_items):
+                return Outcome("refused", "Voice cards stay on screen; click Tell me more in the window.")
             return Outcome("refused", "There is no active discovery to expand.")
         top = items[0]
         self.later(lambda did=top["id"]: self.window.engine.engage_discovery(did, "tell_me_more"))
@@ -549,8 +584,11 @@ class Interpreter:
     def active_dismiss(self):
         if not self._is_active():
             return None
-        items = self.window._ordered_discoveries() if hasattr(self.window, "_ordered_discoveries") else []
+        all_items = self.window._ordered_discoveries() if hasattr(self.window, "_ordered_discoveries") else []
+        items = [item for item in all_items if item.get("origin") != "voice"]
         if not items:
+            if any(item.get("origin") == "voice" for item in all_items):
+                return Outcome("refused", "Voice cards stay on screen; dismiss them in the window.")
             return Outcome("done", "No active discovery to dismiss.")
         target = next((item for item in items if not item.get("pinned")), None)
         if target is None:
@@ -561,7 +599,9 @@ class Interpreter:
     def active_clear_unpinned(self):
         if not self._is_active():
             return None
-        items = self.window.engine.discoveries.active() if self.window.engine.discoveries else []
+        items = self.window.engine.all_active_discoveries() if hasattr(self.window.engine, "all_active_discoveries") else (
+            self.window.engine.discoveries.active() if self.window.engine.discoveries else []
+        )
         unpinned = sum(1 for item in items if not item.get("pinned"))
         if not unpinned:
             return Outcome("done", "No unpinned scout cards to clear.")
@@ -755,6 +795,9 @@ class Interpreter:
                     self.window.mask_button,
                     self.window.snap_button,
                 ]
+                save_btn = getattr(self.window, "save_note_btn", None)
+                if save_btn is not None:
+                    active_buttons.append(save_btn)
                 candidates += [(text_of(b), b) for b in active_buttons if visible(b)]
             elif self._is_play():
                 play_buttons = [
@@ -791,8 +834,16 @@ class Interpreter:
         if (spoken_label(text_of(button)) == 'send once with provider billing settings'
                 and target != 'send once with provider billing settings'):
             return Outcome("refused", "Say the full billing action to use extra provider usage, or say keep draft.")
+        if self._is_active() and spoken_label(text_of(button)) == "save note":
+            if getattr(self.window, "_latest_reply_is_voice_derived", lambda: False)():
+                return Outcome("refused", "Replies that used voice aren't saved.")
         if not enabled(button):
             return Outcome("refused", f"{spoken_label(text_of(button)).capitalize()} is unavailable right now.")
+        if self._is_active() and (
+            (view is not None and button is getattr(view, "send_button", None))
+            or button is getattr(self.window, "send_button", None)
+        ):
+            return self.send()
         self.later(button.invoke)
         return Outcome("done", f"Pressed {spoken_label(text_of(button))}.")
 
@@ -808,12 +859,16 @@ class Interpreter:
                 return Outcome("refused", "Did you mean " + " or ".join(close) + "?")
             if box is not None:
                 state = box.instate(["selected"]) if hasattr(box, "instate") else None
+                # A ttk box in the "alternate" state is neither on nor off yet (a not-set addon).
+                unset = bool(hasattr(box, "instate") and box.instate(["alternate"]))
                 label = spoken_label(text_of(box))
-                if state == on:
+                if state == on and not unset:
                     return Outcome("done", f"{label.capitalize()} is already {'on' if on else 'off'}.")
                 if not enabled(box):
                     return Outcome("refused", f"{label.capitalize()} is unavailable right now.")
                 box.invoke()
+                if unset and not on and box.instate(["selected"]):
+                    box.invoke()  # the first press of an unset box turns it on; the second turns it off
                 return Outcome("done", f"{label.capitalize()} {'on' if on else 'off'}.")
         return self.menu_command(target, toggle=on)
 
@@ -827,14 +882,24 @@ class Interpreter:
         top = self.dialog()
         if top is not None:
             options = []
+            private = {}  # spoken value -> what it is called, for values that must not be spoken
             for w in descendants(top):
                 kind = widget_class(w)
                 if kind in {"TRadiobutton", "Radiobutton"} and visible(w):
                     options.append((text_of(w), ("radio", w, None)))
                 elif kind == "TCombobox" and visible(w):
-                    options += [(value, ("combo", w, value)) for value in w.cget("values")]
+                    values = list(w.cget("values"))
+                    options += [(value, ("combo", w, value)) for value in values]
+                    noun = private_noun(w)
+                    if noun:
+                        for value in values:
+                            private.setdefault(spoken_label(value), noun)
             choice, close = best(target, options)
             if close:
+                nouns = {private[label] for label in close if label in private}
+                if nouns:
+                    noun = nouns.pop() if len(nouns) == 1 else "entry"
+                    return Outcome("refused", f"More than one {noun} matches. Say more of the name.")
                 return Outcome("refused", "Did you mean " + " or ".join(close) + "?")
             if choice is not None:
                 kind, widget, value = choice
@@ -845,6 +910,12 @@ class Interpreter:
                     return Outcome("done", f"Chose {spoken_label(text_of(widget))}.")
                 widget.set(value)
                 widget.event_generate("<<ComboboxSelected>>")
+                noun = private_noun(widget)
+                if noun:
+                    values = list(widget.cget("values"))
+                    position = values.index(value) + 1 if value in values else 0
+                    return Outcome("done", f"Chose {noun} {position} of {len(values)}." if position
+                                   else f"Chose the {noun}.")
                 return Outcome("done", f"Chose {value}.")
         view = self.view()
         if view is None or not hasattr(view, "attachable_sessions"):
@@ -986,10 +1057,16 @@ class Interpreter:
     def read_reply(self):
         if self._is_active():
             replies = getattr(self.window, "_reply_messages", None) or []
-            reply = next((str(m) for m in reversed(replies) if str(m).strip()), "")
-            if not reply:
-                return Outcome("refused", "There is no reply to read yet.")
-            return Outcome("done", reply.strip()[:MAX_SPOKEN])
+            flags = getattr(self.window, "_reply_voice_flags", None) or []
+            for idx in range(len(replies) - 1, -1, -1):
+                txt = str(replies[idx] or "").strip()
+                if not txt:
+                    continue
+                is_voice = bool(flags[idx]) if idx < len(flags) else False
+                if is_voice:
+                    return Outcome("refused", "Voice content stays on screen and isn't read back.")
+                return Outcome("done", txt[:MAX_SPOKEN])
+            return Outcome("refused", "There is no reply to read yet.")
         view = self.view()
         messages = view.history_cache.get(view.selection_key, []) if view is not None else []
         reply = next((m.text for m in reversed(messages) if m.role == "assistant" and m.text.strip()), "")
@@ -1001,6 +1078,12 @@ class Interpreter:
         top = self.dialog()
         if top is not None:
             owner = self._dialog_object(top)
+            if (
+                getattr(owner, "voice_private", False)
+                or getattr(top, "voice_private", False)
+                or type(owner).__name__ == "LiveVoiceDialog"
+            ):
+                return Outcome("refused", "Voice content stays on screen and isn't read back.")
             parts = [str(owner.notice.get())] if owner is not None and hasattr(owner, "notice") else []
             editors = getattr(owner, "editors", {}) or {}
             if editors:

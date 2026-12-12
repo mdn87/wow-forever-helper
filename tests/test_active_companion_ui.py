@@ -453,43 +453,44 @@ def test_beginner_mode_cutline_coach_soft_cap_smart_focus_and_live_roundtrip(des
     win = manager.window
     try:
         _pump(win, steps=8)
-        # 1. Fresh launch starts in Beginner Mode with hidden Mask/Snap and trimmed Settings menu.
+        # 1. Fresh launch starts in Beginner Mode with hidden Mask, visible Snap, and Beginner Settings menu.
         assert win.engine.advanced_mode is False
         assert win.engine.show_tooltips is True
         assert not win.mask_button.winfo_manager()
-        assert not win.snap_button.winfo_manager()
-        labels = _menu_labels(win.options_menu)
+        assert win.snap_button.winfo_manager()
+        top = _menu_labels(win.options_menu)
+        assert len(top) == 9
+        assert top[1:6] == ["Game & setup", "Voice & gear", "Scouts & privacy", "Appearance", "Modes & help"]
+        labels = [label for menu in win._settings_groups.values() for label in _menu_labels(menu)]
         assert labels[0] == "WoW setup & addon health…"
         assert "Live gear compare…  Ctrl+Alt+F9" in labels
         assert "Voice input…  Keypad -" in labels
         assert "Hands-free voice (Lugos Voice)…" in labels
+        assert "Privacy mask regions…" in labels
         assert "Show tooltips & tips" in labels
         assert "Advanced mode" in labels
         for hidden_label in (
-            "Research mode", "Map pins", "Privacy mask regions…",
+            "Research mode", "Map pins",
             "Switch / resume session…", "New Play session",
             "Session calibration review…", "Scout nearby now",
             "Allow post-fight combat log tool",
         ):
             assert hidden_label not in labels
 
-        # 2. Inline Smart Focus Coach: snapshot exists -> auto-skips step 1 and shows step 2!
-        assert win._coach_frame.winfo_manager()
-        assert win._coach_step_id == "start_observing"
-        # Clicking Coach action arms observing -> advances cleanly to step 3 (draft-only sample question).
-        win._run_coach_action()
+        # 2. With a snapshot, the player can get advice without turning the observer on.
+        assert not win._coach_frame.winfo_manager()
+        win.next_button.invoke()
         win.root.update()
-        assert win.engine.armed is True
-        assert win._coach_step_id == "ask_first_question"
-        win._run_coach_action()
-        assert "watch out for" in win.editor.get("1.0", "end-1c").lower()
-        # Unified tooltip toggle OFF immediately hides Coach strip; turning ON restores it!
+        assert win.play.mode == "next" and win.play.frame.winfo_ismapped()
+        assert not win.engine.armed and not win.editor.get("1.0", "end-1c")
         win.set_tooltips_enabled(False)
         win.root.update()
-        assert not win._coach_frame.winfo_manager()
+        assert not win._coach_frame.winfo_manager() and win.play.frame.winfo_ismapped()
         win.set_tooltips_enabled(True)
+        win.next_button.invoke()
+        win.observe_button.invoke()
         win.root.update()
-        assert win._coach_frame.winfo_manager()
+        assert win.play.frame is None and win.engine.armed
 
         # 3. Beginner 10-card soft cap + mid-read stability + truthful Clear counts.
         ids = []
@@ -592,12 +593,12 @@ def test_beginner_mode_cutline_coach_soft_cap_smart_focus_and_live_roundtrip(des
         bar_children = list(win.toolbar.pack_slaves())
         assert bar_children.index(win.mask_button) < bar_children.index(win.observe_button)
 
-        # Return to Beginner -> masks & saved go_crazy preserved, menu rebuilds cleanly with valid Hide/Restart indices!
+        # Return to Beginner -> masks & saved go_crazy preserved, Snap stays visible, menu rebuilds cleanly!
         win.set_advanced_mode(False)
         win.refresh_menu()
         win.root.update()
         assert not win.mask_button.winfo_manager()
-        assert not win.snap_button.winfo_manager()
+        assert win.snap_button.winfo_manager()
         assert win.engine.config["preset"] == "go_crazy"
         assert win.engine.preset()["label"] == "Balanced"
         assert len(win.engine.config["privacy_masks"]) == 1
@@ -651,13 +652,10 @@ def test_beginner_handsfree_voice_refusals_mode_switch_tooltips_and_bugfixes(des
         # 1. Every Advanced-only spoken utterance returns the EXACT Decision #4 refusal and NEVER leaks to chat!
         advanced_only_phrases = [
             "press mask",
-            "press snap",
             "go crazy",
             "quiet mode",
             "balanced mode",
-            "snap once",
             "scout nearby now",
-            "open privacy mask regions",
             "open session calibration review",
             "open switch session",
             "open new play session",
@@ -676,9 +674,14 @@ def test_beginner_handsfree_voice_refusals_mode_switch_tooltips_and_bugfixes(des
 
         # Even with commands_only=True, Advanced-only utterances STILL return the exact Advanced-mode refusal!
         manager.handsfree.set_commands_only(True)
-        res = _say(manager, bridge_root, "open privacy mask regions")
+        res = _say(manager, bridge_root, "open session calibration review")
         assert res["status"] == "rejected" and res["detail"] == ADVANCED_MODE_REFUSAL
         manager.handsfree.set_commands_only(False)
+
+        # Spoken "take a snap" works in Beginner mode and stages locally without sending!
+        snap_res = _say(manager, bridge_root, "take a snap")
+        assert snap_res["status"] == "done" and "not sent" in snap_res["detail"].lower()
+        assert len(runner.calls) == initial_calls
 
         # 2. Beginner-retained features & new helpers succeed!
         assert _say(manager, bridge_root, "refresh snapshot")["status"] == "done"
@@ -890,9 +893,9 @@ def test_scouts_popout_window_difficulty_colors_red_filter_and_narrow_layout(des
         win.root.update()
         assert win._scouts_window is None
         assert win.scouts_toggle_button.winfo_manager()
-        assert win.commands_button.winfo_manager()
+        assert win.next_button.winfo_manager()
         assert win.sync_button.winfo_manager()
-        assert win.gear_button.winfo_manager()
+        assert win.prep_button.winfo_manager()
         assert win.cards_frame.winfo_manager()
         assert len(win._discovery_widgets) == 4
         assert all(w.master is win._cards_inner for w in win._discovery_widgets)
@@ -924,7 +927,7 @@ def test_scouts_popout_window_difficulty_colors_red_filter_and_narrow_layout(des
         win.root.update()
 
         # 7. Command library reachable from Settings menu AND `/commands <query>` in chat; Search online drafts cleanly!
-        assert "Command library…" in _menu_labels(win.options_menu)
+        assert "Command library…" in _menu_labels(win._settings_groups["Game & setup"])
         assert win.send_text("/commands flicker") is True
         _pump(win, steps=6)
         dlg = manager._command_library_dialog

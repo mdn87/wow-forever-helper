@@ -1,0 +1,178 @@
+name: Release WoW Addon
+
+# Publishes only the in-game addon wow_addon/WoWCompanion (see .pkgmeta and docs/RELEASING.md).
+# A tag push (addon-vX.Y.Z) uploads to CurseForge and Wago when their project IDs are in the toc
+# and their tokens are set as secrets, and attaches the zip to a GitHub release for the tag.
+# A manual run only builds and checks the zip and keeps it as a workflow artifact.
+# The desktop app has its own workflow (release.yml, tags v*), which addon-v* tags do not match.
+# This repository is public, so the GitHub-hosted runner below is free.
+
+on:
+  push:
+    tags:
+      - "addon-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: addon-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  addon:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The packager reads tags and history.
+          fetch-depth: 0
+          # Do not leave the job's write-scoped token in .git/config, where the packager and the
+          # pip-installed test tools could read it. Nothing here pushes; the release step takes its
+          # own token input.
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip pytest "lupa>=2.8,<3"
+
+      - name: Run addon tests
+        run: >-
+          python -m pytest -q -p no:cacheprovider
+          tests/test_addon_release.py
+          tests/test_dungeon_journal_addon.py
+          tests/test_display_addon.py
+          tests/test_wpin_addon.py
+          tests/test_quests.py
+          tests/test_check.py
+          tests/test_no_input.py
+
+      - name: Check the tag matches the addon version
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#addon-v}"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Addon tags look like addon-v1.2.3."
+            exit 1
+          fi
+          toc=$(sed -n 's/^## Version:[[:space:]]*//p' wow_addon/WoWCompanion/WoWCompanion.toc | tr -d '\r[:space:]')
+          lua=$(sed -n 's/^local ADDON_VERSION = "\([^"]*\)".*/\1/p' wow_addon/WoWCompanion/WoWCompanion.lua)
+          helper=$(sed -n 's/^ADDON_VERSION = "\([^"]*\)".*/\1/p' wow_helper/check.py)
+          if [ "$toc" != "$version" ] || [ "$lua" != "$version" ] || [ "$helper" != "$version" ]; then
+            echo "::error::Tag $version, toc $toc, lua $lua, check.py $helper: bump all three together."
+            exit 1
+          fi
+
+      - name: Write the addon changelog
+        id: changelog
+        shell: bash
+        run: |
+          version="test build"
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            version="${GITHUB_REF_NAME#addon-v}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          previous=$(git describe --tags --abbrev=0 --match 'addon-v*' --exclude "$GITHUB_REF_NAME" HEAD 2>/dev/null || true)
+          range=HEAD
+          if [ -n "$previous" ]; then
+            range="$previous..HEAD"
+          fi
+          {
+            echo "# WoW Companion addon $version"
+            echo
+            git log --no-merges --format='- %s' "$range" -- wow_addon/WoWCompanion
+          } > .addon-changelog.md
+
+      - name: Build the addon zip without uploading
+        # v2.7.0. Docs: https://github.com/BigWigsMods/packager
+        uses: BigWigsMods/packager@01e8631a69c69d7654c788d152630d5fed9e3812
+        with:
+          args: -d
+
+      - name: Check the zip holds only the addon
+        shell: bash
+        run: |
+          shopt -s nullglob
+          zips=(.release/WoWCompanion-*.zip)
+          if [ "${#zips[@]}" -ne 1 ]; then
+            echo "::error::Expected one addon zip, found ${#zips[@]}."
+            exit 1
+          fi
+          actual=$(unzip -Z1 "${zips[0]}" | grep -v '/$' | LC_ALL=C sort)
+          expected=$(printf '%s\n' WoWCompanion/WoWCompanion.lua WoWCompanion/WoWCompanion.toc)
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::The addon zip holds files other than the addon:"
+            printf '%s\n' "$actual"
+            exit 1
+          fi
+
+      - name: Keep the zip as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WoWCompanion-addon
+          path: .release/WoWCompanion-*.zip
+          if-no-files-found: error
+
+      - name: Report which sites will receive the upload
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_KEY }}
+          WAGO_API_TOKEN: ${{ secrets.WAGO_API_TOKEN }}
+        run: |
+          toc=wow_addon/WoWCompanion/WoWCompanion.toc
+          if ! grep -q '^## X-Curse-Project-ID:' "$toc"; then
+            echo "::notice::No X-Curse-Project-ID in the toc, so CurseForge is skipped."
+          elif [ -z "$CF_API_TOKEN" ]; then
+            echo "::notice::The CF_API_KEY secret is not set, so CurseForge is skipped."
+          fi
+          if ! grep -q '^## X-Wago-ID:' "$toc"; then
+            echo "::notice::No X-Wago-ID in the toc, so Wago is skipped."
+          elif [ -z "$WAGO_API_TOKEN" ]; then
+            echo "::notice::The WAGO_API_TOKEN secret is not set, so Wago is skipped."
+          fi
+
+      - name: Build again and upload to CurseForge and Wago
+        if: github.event_name == 'push'
+        # Same pinned packager. No GitHub token is passed on purpose: the packager would create the
+        # GitHub release itself and let it become the repository's "latest" release, which the
+        # desktop app's updater reads. The release is created in the last step instead.
+        uses: BigWigsMods/packager@01e8631a69c69d7654c788d152630d5fed9e3812
+        env:
+          # The packager reads CF_API_TOKEN (CF_API_KEY is its deprecated name) and WAGO_API_TOKEN.
+          CF_API_TOKEN: ${{ secrets.CF_API_KEY }}
+          WAGO_API_TOKEN: ${{ secrets.WAGO_API_TOKEN }}
+
+      - name: Check the uploaded zip holds only the addon
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          shopt -s nullglob
+          zips=(.release/WoWCompanion-*.zip)
+          actual=$(unzip -Z1 "${zips[0]}" | grep -v '/$' | LC_ALL=C sort)
+          expected=$(printf '%s\n' WoWCompanion/WoWCompanion.lua WoWCompanion/WoWCompanion.toc)
+          if [ "${#zips[@]}" -ne 1 ] || [ "$actual" != "$expected" ]; then
+            echo "::error::The uploaded addon zip differs from the checked one."
+            exit 1
+          fi
+
+      - name: Attach the zip to a GitHub release for the tag
+        if: github.event_name == 'push'
+        # v2.6.2. make_latest false keeps the desktop app release as the repository's latest release.
+        # https://docs.github.com/en/rest/releases/releases#create-a-release (make_latest)
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
+        with:
+          name: WoW Companion addon ${{ steps.changelog.outputs.version }}
+          body_path: .addon-changelog.md
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: .release/WoWCompanion-*.zip

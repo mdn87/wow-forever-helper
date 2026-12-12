@@ -11,6 +11,7 @@ function createMockD1() {
   const keys = new Map(); // id -> row
   const events = [];
   const reservations = new Map(); // reservation_id -> { id, key_id, reserved_micros, created_at, expires_at }
+  const feedbacks = []; // feedback_submissions rows
 
   function activeReservedFor(keyId, now) {
     let total = 0;
@@ -239,6 +240,98 @@ function createMockD1() {
       }
       return { results: Array.from(groups.values()) };
     }
+    if (q.startsWith("INSERT INTO feedback_submissions")) {
+      const [
+        id,
+        created_at,
+        source,
+        category,
+        feature_area,
+        message,
+        app_version,
+        ui_mode,
+        edition,
+        behavioral_json,
+        keyId,
+        nowCheck,
+        _cntKeyId,
+        sinceHour,
+        maxPerHour,
+      ] = params;
+      const row = keys.get(keyId);
+      if (!row || row.revoked_at) return { meta: { changes: 0 } };
+      if (row.expires_at && row.expires_at <= nowCheck) return { meta: { changes: 0 } };
+      const recentCount = feedbacks.filter((f) => f.key_id === keyId && f.created_at >= sinceHour).length;
+      if (recentCount >= maxPerHour) return { meta: { changes: 0 } };
+      feedbacks.push({
+        id,
+        key_id: keyId,
+        created_at,
+        source,
+        category,
+        feature_area,
+        message,
+        app_version,
+        ui_mode,
+        edition,
+        behavioral_json,
+        status: "new",
+        operator_note: "",
+        updated_at: null,
+      });
+      return { meta: { changes: 1 } };
+    }
+    if (q.includes("FROM feedback_submissions f LEFT JOIN api_keys k ON k.id = f.key_id")) {
+      let rows = feedbacks.map((f) => {
+        const k = keys.get(f.key_id);
+        return {
+          ...f,
+          tester_label: k?.label || "",
+          key_hint: k?.key_hint || "",
+        };
+      });
+      let pIdx = 0;
+      if (q.includes("f.status = ?")) {
+        const st = params[pIdx++];
+        rows = rows.filter((r) => r.status === st);
+      }
+      if (q.includes("f.key_id = ?")) {
+        const kid = params[pIdx++];
+        rows = rows.filter((r) => r.key_id === kid);
+      }
+      if (q.includes("f.feature_area = ?")) {
+        const area = params[pIdx++];
+        rows = rows.filter((r) => r.feature_area === area);
+      }
+      if (q.includes("f.category = ?")) {
+        const cat = params[pIdx++];
+        rows = rows.filter((r) => r.category === cat);
+      }
+      const limit = Number(params[pIdx] ?? 50);
+      rows.sort((a, b) => b.created_at - a.created_at);
+      return { results: rows.slice(0, limit) };
+    }
+    if (q.startsWith("UPDATE feedback_submissions SET status = ?, operator_note = ?, updated_at = ? WHERE id = ?")) {
+      const [status, note, updatedAt, id] = params;
+      const item = feedbacks.find((f) => f.id === id);
+      if (!item) return { meta: { changes: 0 } };
+      item.status = status;
+      item.operator_note = note;
+      item.updated_at = updatedAt;
+      return { meta: { changes: 1 } };
+    }
+    if (q.startsWith("UPDATE feedback_submissions SET status = ?, updated_at = ? WHERE id = ?")) {
+      const [status, updatedAt, id] = params;
+      const item = feedbacks.find((f) => f.id === id);
+      if (!item) return { meta: { changes: 0 } };
+      item.status = status;
+      item.updated_at = updatedAt;
+      return { meta: { changes: 1 } };
+    }
+    if (q.startsWith("SELECT id, status, operator_note, updated_at FROM feedback_submissions WHERE id = ?")) {
+      const item = feedbacks.find((f) => f.id === params[0]);
+      return item ? { ...item } : null;
+    }
     throw new Error(`Unexpected mock SQL: ${q}`);
   }
 
@@ -246,6 +339,7 @@ function createMockD1() {
     _keys: keys,
     _events: events,
     _reservations: reservations,
+    _feedbacks: feedbacks,
     prepare(sql) {
       let bound = [];
       return {
@@ -690,4 +784,178 @@ test("stale reservation expiry and upstream transport error release reservations
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("tester feedback: submit, secret scrubbing, zero-budget allowance, rate limit, and admin triage", async () => {
+  const db = createMockD1();
+  const env = {
+    DB: db,
+    ADMIN_TOKEN: SYNTH_ADMIN,
+    OPENAI_API_KEY: SYNTH_OPENAI,
+    ENABLE_ANTHROPIC: "false",
+  };
+
+  // /health reports feedback capability
+  const health = await (await worker.fetch(new Request("https://gw.example.workers.dev/health"), env)).json();
+  assert.equal(health.feedback, true);
+
+  // Mint a tester key whose budget is ALREADY exhausted — feedback must still work (zero AI spend)!
+  const minted = await (
+    await worker.fetch(
+      new Request("https://gw.example.workers.dev/admin/keys", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${SYNTH_ADMIN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "tester-fb-01", budget_usd: 1.0, rpm_limit: 10 }),
+      }),
+      env
+    )
+  ).json();
+  db._keys.get(minted.id).spent_usd_micros = 1_000_000;
+
+  // Missing auth fails with 401
+  const noAuth = await worker.fetch(
+    new Request("https://gw.example.workers.dev/v1/feedback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "Scouts stayed after zone change" }),
+    }),
+    env
+  );
+  assert.equal(noAuth.status, 401);
+
+  // Empty message fails with 400
+  const emptyResp = await worker.fetch(
+    new Request("https://gw.example.workers.dev/v1/feedback", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${minted.key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "   " }),
+    }),
+    env
+  );
+  assert.equal(emptyResp.status, 400);
+
+  // Valid submission with scouts behavioral tracking + synthetic sensitive patterns gets scrubbed server-side
+  const fakePath = "C:" + "\\Users\\" + "Tester\\AppData\\Local\\test.log";
+  const subResp = await worker.fetch(
+    new Request("https://gw.example.workers.dev/v1/feedback", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${minted.key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        source: "chat_agent",
+        category: "bug",
+        feature_area: "scouts",
+        app_version: "0.1.7",
+        ui_mode: "beginner",
+        edition: "Classic Forever",
+        message: `Scouts stayed after leaving zone; leak test ${minted.key} ${fakePath} Example#0000`,
+        behavioral: {
+          environment: { app_version: "0.1.7", ui_mode: "beginner" },
+          scouts: { active_count: 3, zone: "Elwynn Forest", note: `secret ${SYNTH_OPENAI}` },
+        },
+      }),
+    }),
+    env
+  );
+  assert.equal(subResp.status, 201);
+  const subJson = await subResp.json();
+  assert.equal(subJson.ok, true);
+  assert.ok(subJson.id.startsWith("fb_"));
+  assert.equal(subJson.category, "bug");
+  assert.equal(subJson.feature_area, "scouts");
+  // Zero USD charged!
+  assert.equal(db._keys.get(minted.id).spent_usd_micros, 1_000_000);
+
+  // Admin list rejects non-admin
+  const unauthAdmin = await worker.fetch(
+    new Request("https://gw.example.workers.dev/admin/feedback", {
+      headers: { Authorization: `Bearer ${minted.key}` },
+    }),
+    env
+  );
+  assert.equal(unauthAdmin.status, 401);
+
+  // Admin list returns scrubbed message + parsed behavioral object + tester label
+  const listResp = await worker.fetch(
+    new Request("https://gw.example.workers.dev/admin/feedback?status=new&feature_area=scouts", {
+      headers: { Authorization: `Bearer ${SYNTH_ADMIN}` },
+    }),
+    env
+  );
+  assert.equal(listResp.status, 200);
+  const listed = await listResp.json();
+  assert.equal(listed.count, 1);
+  const item = listed.items[0];
+  assert.equal(item.id, subJson.id);
+  assert.equal(item.tester_label, "tester-fb-01");
+  assert.equal(item.source, "chat_agent");
+  assert.ok(!item.message.includes(minted.key));
+  assert.ok(!item.message.includes("AppData"));
+  assert.ok(!item.message.includes("Example#0000"));
+  assert.equal(item.behavioral.scouts.active_count, 3);
+  assert.ok(!item.behavioral.scouts.note.includes(SYNTH_OPENAI));
+
+  // Admin triage update
+  const updResp = await worker.fetch(
+    new Request(`https://gw.example.workers.dev/admin/feedback/${subJson.id}/status`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${SYNTH_ADMIN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "triaged", operator_note: "Reproduced zone falloff edge case" }),
+    }),
+    env
+  );
+  assert.equal(updResp.status, 200);
+  const updJson = await updResp.json();
+  assert.equal(updJson.status, "triaged");
+  assert.equal(updJson.operator_note, "Reproduced zone falloff edge case");
+
+  // Filtering by status=new is now empty; status=triaged returns it
+  const newOnly = await (
+    await worker.fetch(
+      new Request("https://gw.example.workers.dev/admin/feedback?status=new", {
+        headers: { Authorization: `Bearer ${SYNTH_ADMIN}` },
+      }),
+      env
+    )
+  ).json();
+  assert.equal(newOnly.count, 0);
+
+  // Hourly per-key rate limit kicks in after 12 submissions
+  for (let i = 0; i < 11; i++) {
+    const r = await worker.fetch(
+      new Request("https://gw.example.workers.dev/v1/feedback", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${minted.key}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ message: `Extra note ${i + 1}` }),
+      }),
+      env
+    );
+    assert.equal(r.status, 201);
+  }
+  const throttled = await worker.fetch(
+    new Request("https://gw.example.workers.dev/v1/feedback", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${minted.key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "13th submission in an hour" }),
+    }),
+    env
+  );
+  assert.equal(throttled.status, 429);
+
+  // Revoked key cannot submit feedback
+  await worker.fetch(
+    new Request(`https://gw.example.workers.dev/admin/keys/${minted.id}/revoke`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${SYNTH_ADMIN}` },
+    }),
+    env
+  );
+  const revokedResp = await worker.fetch(
+    new Request("https://gw.example.workers.dev/v1/feedback", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${minted.key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "Should fail after revoke" }),
+    }),
+    env
+  );
+  assert.equal(revokedResp.status, 403);
 });

@@ -401,3 +401,209 @@ def test_classic_theme_styles_panedwindow_sash_and_checkbutton_indicator(desktop
     # Tk 9 draws clam's own indicators at one size, so Classic draws gold-rimmed ones that scale.
     assert "Companion.check" in str(style.layout("TCheckbutton"))
     assert "Companion.radio" in str(style.layout("TRadiobutton"))
+
+
+def _open_active_window_full(desktop, tmp_path, *, theme="classic", font_size=None, text_size=100, grow_to_150=False):
+    from PIL import Image
+    from wow_helper.active_window import ActiveCompanionManager
+    from wow_helper.snap_stage import FailedTurn, ORIGIN_COMPOSER
+    from wow_helper.theme import apply_text_size
+
+    tk, parent = desktop
+    root = tk.Toplevel(parent)
+    root.withdraw()
+
+    class _NoopRunner:
+        supports_extended_turn = True
+
+        def run_turn(self, **_kwargs):
+            return {"native_id": None, "text": "Synthetic reply.", "structured": None}
+
+    manager = ActiveCompanionManager(
+        root,
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        runner=_NoopRunner(),
+        capture_fn=lambda _f: Image.new("RGB", (160, 90), (60, 90, 120)),
+        roots_fn=lambda _c=None: [],
+        lock_path=tmp_path / "active-fit.lock",
+        run_kickoff=False,
+    )
+    win = manager.window
+    if not grow_to_150:
+        manager.preview_interface({**manager.interface, "theme": theme, "text_size": text_size})
+    else:
+        manager.preview_interface({**manager.interface, "theme": theme, "text_size": 100})
+    if font_size:
+        win.view.set_appearance({**win.view.appearance, "font_size": font_size})
+    # Populate the full Phase 1 surface: Observing (Pause), Snap on send, staged snap chip,
+    # Quick take button, destination line with researcher, and pictured Retry bar.
+    win.engine.set_access_settings(
+        access_mode="byok",
+        api_config={"preset": "openai", "main_model": "gpt-5.4-mini", "vision_model": "gpt-4.1-mini", "scout_model": "gpt-4.1-mini"},
+    )
+    win.set_observing(True)
+    win.set_snap_on_send(True)
+    # Phase 2 full surface: voice destination indicator, live voice strip, and a 60-char mic device label.
+    long_device_label = "Synthetic Studio USB Broadcast Microphone Array (60-char OK)"
+    assert len(long_device_label) == 60
+    win.engine._is_frozen_fn = lambda: False
+    win.engine._live_model_ready_fn = lambda: True
+    win.engine._input_devices_fn = lambda: [{"index": 1, "name": long_device_label, "label": long_device_label}]
+    win.engine._discord_roots_fn = lambda: [
+        {"pid": 4242, "ppid": 1, "exe_name": "Discord.exe", "image_path": "C:/FakeApp/Discord/Discord.exe",
+         "creation_time": 100, "session_id": 1, "label": "Discord.exe (PID 4242)"},
+    ]
+    win.engine.set_voice_mic_device(long_device_label)
+    win.engine.voice_store.add_segments(
+        speaker="Partner",
+        capture_start=win.engine.clock() - 5.0,
+        voice_generation=win.engine.voice_store.voice_generation,
+        raw_segments=[{"start": 0.0, "end": 1.5, "text": "Synthetic voice line for layout check."}],
+    )
+    win.engine.set_share_voice_chat(True)
+    win._sync_snap_strip()
+    win.snap_once()
+    for _ in range(25):
+        win._tick()
+        win.root.update()
+        if win.engine.snap_stage.current() is not None:
+            break
+    win._show_retry(
+        "Synthetic failed question?",
+        failed_turn=FailedTurn(
+            text="Synthetic failed question?",
+            origin=ORIGIN_COMPOSER,
+            had_image=True,
+            destination=win.engine.destination_snapshot(),
+            session_id=win.engine.meta["id"],
+        ),
+    )
+    win._set_editor_text("Line 1 of synthetic draft\nLine 2 of synthetic draft\nLine 3 of synthetic draft")
+    win.root.update()
+    if grow_to_150:
+        manager.preview_interface({**manager.interface, "theme": theme, "text_size": 150})
+        win.root.update()
+    return manager, win, apply_text_size
+
+
+@pytest.mark.parametrize("font_size", [None, 20])
+@pytest.mark.parametrize("theme,scaling", [("classic", 1.33), ("modern", 1.67)])
+def test_active_window_full_keeps_controls_whole_and_editor_visible(desktop, tmp_path, theme, scaling, font_size):
+    _tk, parent = desktop
+    original = parent.tk.call("tk", "scaling")
+    parent.tk.call("tk", "scaling", scaling)
+    manager = None
+    apply_text_size = None
+    try:
+        manager, win, apply_text_size = _open_active_window_full(
+            desktop, tmp_path, theme=theme, font_size=font_size, text_size=100,
+        )
+        top = win.root
+        skip_unless_screen_holds(top)
+        top.geometry("%dx%d" % top.minsize())
+        top.update()
+        cut = cut_on_every_tab(top)
+        assert not cut, f"active_window_full {top.minsize()} cut: " + "; ".join(cut)
+        assert int(win.editor.cget("height")) >= 3
+        assert win.editor.winfo_height() >= win.editor.winfo_reqheight() - 1
+        assert win.editor.yview() == (0.0, 1.0)
+        assert win.send_button.winfo_ismapped()
+        assert win.observe_button.winfo_ismapped() and "Pause" in str(win.observe_button.cget("text"))
+        assert win.live_voice_strip.winfo_ismapped()
+        assert win.voice_pause_btn.winfo_ismapped()
+    finally:
+        if manager is not None:
+            manager.close()
+        if apply_text_size is not None:
+            apply_text_size(parent, 100)
+        parent.tk.call("tk", "scaling", original)
+
+
+@pytest.mark.parametrize("live", [False, True], ids=["opened at 150%", "grown to 150% while open"])
+def test_active_window_full_at_150_percent_text(desktop, tmp_path, live):
+    _tk, parent = desktop
+    manager = None
+    apply_text_size = None
+    try:
+        manager, win, apply_text_size = _open_active_window_full(
+            desktop, tmp_path, theme="classic", font_size=None, text_size=150, grow_to_150=live,
+        )
+        top = win.root
+        width, height = top.minsize()
+        if width >= top.winfo_screenwidth() - 40 or height >= top.winfo_screenheight() - 80:
+            pytest.skip("this screen cannot hold active_window_full minimum size at 150% text")
+        top.geometry("%dx%d" % (width, height))
+        top.update()
+        cut = cut_on_every_tab(top)
+        assert not cut, f"active_window_full 150% {top.minsize()} cut: " + "; ".join(cut)
+        assert int(win.editor.cget("height")) >= 3
+        assert win.editor.winfo_height() >= win.editor.winfo_reqheight() - 1
+        assert win.editor.yview() == (0.0, 1.0)
+        assert win.send_button.winfo_ismapped()
+        assert win.observe_button.winfo_ismapped() and "Pause" in str(win.observe_button.cget("text"))
+        assert win.live_voice_strip.winfo_ismapped()
+        assert win.voice_pause_btn.winfo_ismapped()
+    finally:
+        if manager is not None:
+            manager.close()
+        if apply_text_size is not None:
+            apply_text_size(parent, 100)
+
+
+@pytest.mark.parametrize("font_size", [None, 20])
+@pytest.mark.parametrize("theme,scaling", [("classic", 1.33), ("modern", 1.67)])
+def test_live_voice_dialog_keeps_controls_whole(desktop, tmp_path, theme, scaling, font_size):
+    _tk, parent = desktop
+    original = parent.tk.call("tk", "scaling")
+    parent.tk.call("tk", "scaling", scaling)
+    manager = None
+    apply_text_size = None
+    try:
+        manager, win, apply_text_size = _open_active_window_full(
+            desktop, tmp_path, theme=theme, font_size=font_size, text_size=100,
+        )
+        dlg = win.show_live_voice()
+        top = dlg.root
+        skip_unless_screen_holds(top)
+        top.geometry("%dx%d" % top.minsize())
+        top.update()
+        cut = cut_on_every_tab(top)
+        assert not cut, f"LiveVoiceDialog {top.minsize()} cut: " + "; ".join(cut)
+    finally:
+        if manager is not None:
+            manager.close()
+        if apply_text_size is not None:
+            apply_text_size(parent, 100)
+        parent.tk.call("tk", "scaling", original)
+
+
+@pytest.mark.parametrize("live", [False, True], ids=["opened at 150%", "grown to 150% while open"])
+def test_live_voice_dialog_at_150_percent_text(desktop, tmp_path, live):
+    _tk, parent = desktop
+    manager = None
+    apply_text_size = None
+    try:
+        manager, win, apply_text_size = _open_active_window_full(
+            desktop, tmp_path, theme="classic", font_size=None, text_size=150 if not live else 100,
+            grow_to_150=False,
+        )
+        dlg = win.show_live_voice()
+        if live:
+            manager.preview_interface({**manager.interface, "theme": "classic", "text_size": 150})
+        top = dlg.root
+        top.update()
+        width, height = top.minsize()
+        if width >= top.winfo_screenwidth() - 40 or height >= top.winfo_screenheight() - 80:
+            pytest.skip("this screen cannot hold LiveVoiceDialog minimum size at 150% text")
+        top.geometry("%dx%d" % (width, height))
+        top.update()
+        cut = cut_on_every_tab(top)
+        assert not cut, f"LiveVoiceDialog 150% {top.minsize()} cut: " + "; ".join(cut)
+    finally:
+        if manager is not None:
+            manager.close()
+        if apply_text_size is not None:
+            apply_text_size(parent, 100)

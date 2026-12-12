@@ -1,9 +1,9 @@
-WoW Companion — Tester Quickstart (Windows v0.1.7)
+WoW Companion — Tester Quickstart (Windows v0.1.8)
 ==================================================
 
 1. Installing & SmartScreen
 ---------------------------
-- Installer build: run WoWCompanion-Setup-v0.1.7.exe (installs per-user under
+- Installer build: run WoWCompanion-Setup-v0.1.8.exe (installs per-user under
   %LOCALAPPDATA%\Programs\WoWCompanion — no administrator rights required).
 - Portable ZIP build: extract the entire folder and run WoWCompanion.exe.
 - Because preview builds are not Authenticode-signed yet, Windows SmartScreen
@@ -15,7 +15,7 @@ WoW Companion — Tester Quickstart (Windows v0.1.7)
   for a minimal chat-only window with Quick / Medium / Thinking controls and
   a fresh session every launch/relog.
 - Click "Connect AI access..." on the welcome banner — or click the gear icon
-  (⚙) at the top-right of the window -> "AI access & API key...".
+  (⚙) -> Game & setup -> "AI access & API key...". Ctrl+K finds any command.
 - Tester invite token: make sure "Tester / Sponsored Key" is selected at the
   top, then click "Paste" to paste the `wfh1:...` token your host sent you.
   The app auto-fills the server URL and encrypts your key locally with DPAPI.
@@ -24,11 +24,11 @@ WoW Companion — Tester Quickstart (Windows v0.1.7)
 - Bring Your Own Subscription (BYOS): if you already use Claude Code, Codex CLI,
   or Agy CLI locally, select Local Subscription CLI.
 - Review the screenshot privacy notice, click "Save & Activate", and check your
-  remaining credit balance at any time in Settings -> AI Access.
+  remaining credit balance in AI access.
 
 3. Look, Readability & Replies
 ------------------------------
-- Settings -> Interface & text size...: switch between Classic and Modern Synth,
+- In Settings -> Appearance -> Interface & text size, switch between Classic and Modern Synth,
   scale text from 80% to 200%, or click "Match my game" to match WoW's font size
   crisply on high-DPI monitors.
 - Replies put the direct answer first and stay glued to the bottom of the chat
@@ -37,30 +37,44 @@ WoW Companion — Tester Quickstart (Windows v0.1.7)
   press Alt+M) without making another AI call. Click any question header (or
   "Collapse older") to fold older turns. Ctrl+F searches inside collapsed turns
   and detail too.
-- Quick-Action bar gives 1-click access to Scouts (docked or popped out), Scout
-  now, Commands (`/commands`), Sync, and Live Gear Compare.
+- In Beginner mode, press What next? for a relaxed quest from your saved log.
+  Without a fresh log, type your level and zone for a 15-minute idea.
+  Another cycles through alternatives locally. Ask for directions sends a
+  question. Dungeon prep lets you enter a dungeon or boss and pick your role.
+  Ask for prep sends a short briefing request. Neither button attaches a snap.
+- Ctrl+K finds Commands and Live gear compare. In Simple or Advanced mode,
+  Settings lists commands directly.
 - Nearby Scouts automatically fall off when you change zones, travel far out of
   range, or out-level them (starred `★` scouts stay pinned until you clear them).
-- Settings -> Instructions & Memory... (or `/instructions` and `/memory` in
+- Settings -> Game & setup -> Instructions & Memory (or /instructions and /memory in
   chat): customize companion instructions (`INSTRUCTIONS.md`), undo changes,
   browse the persistent on-disk memory library, or point to a synced folder
   (with coordinated `AGENTS.md` and `CLAUDE.md` pointers). You can also ask the
   companion in chat to update its instructions or remember/forget preferences.
+- Settings -> Modes & help -> Send feedback (or /feedback <note>, /bug <note>, or plain
+  language in chat like "send feedback that scouts didn't clear when I left the
+  zone"): sends your note straight to the tester host at zero AI credit cost
+  (or saves locally with 1-click Copy Clean Report if using BYOK/BYOS/offline).
+  Automatically attaches sanitized behavioral tracking for the feature you
+  mention (never screenshots, local paths, API keys, or character names).
 - Click any "Copy: /wpin ..." or command button to copy map pins or slash
   commands in one click.
 - Press Ctrl+Alt+H to hide or restore the companion while playing (use WoW in
   Windowed or Windowed Fullscreen mode).
 
-4. Privacy Masks (Before Observing)
+4. Screenshots and web search
 -----------------------------------
-- In Settings -> AI Access (or Settings -> Privacy Masks), click the 1-click
-  chat-box mask button to black out the bottom-left WoW chat frame before any
-  gameplay screenshot is saved or sent.
-- You can add extra mask rectangles for whispers, guild chat, or party frames.
+- Check Settings -> Scouts & privacy -> Privacy mask regions. The default box
+  hides the bottom left. Cover names, chat and party frames for your layout.
+- Snap stages a frame locally. Snap on send attaches a masked frame to a
+  typed question for your chosen AI. Supported web lookups get text only.
+  Include the item, quest or NPC name in your question for better results.
+  Simple chat's Quick setting skips web search. Choose Medium or Thinking.
+- Live voice requires the source install and is unavailable in this package.
 
 5. Optional Read-Only WoW Addon
 -------------------------------
-- Open Settings -> WoW Setup and click "Install addon" for your WoW edition,
+- Open Settings -> Game & setup -> WoW setup and click "Install addon" for your WoW edition,
   then run `/reload` in World of Warcraft.
 - The WoWCompanion addon is strictly read-only: it writes your zone, level,
   active quests, UI scale, and map coordinates to SavedVariables so answers

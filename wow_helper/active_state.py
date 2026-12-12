@@ -26,7 +26,7 @@ from .runtime_paths import runtime_root
 ACTIVE_ROOT = runtime_root() / "active-sessions"
 ACTIVE_CONFIG_PATH = runtime_root() / "active-companion.json"
 
-ACTIVE_MIN_WIDTH, ACTIVE_MIN_HEIGHT = 420, 560
+ACTIVE_MIN_WIDTH, ACTIVE_MIN_HEIGHT = 420, 620
 ACTIVE_MINIMUM = (ACTIVE_MIN_WIDTH, ACTIVE_MIN_HEIGHT)
 ACTIVE_DEFAULT_BOUNDS = {"x": 48, "y": 40, "width": 600, "height": 840}
 SCOUTS_MIN_WIDTH, SCOUTS_MIN_HEIGHT = 300, 260
@@ -70,6 +70,7 @@ MAX_RECENT_EVENTS = 20
 MAX_DISCOVERIES = 100
 MAX_DISMISSED_KEYS = 2000
 MAX_PRIVACY_MASKS = 8
+DEFAULT_CHAT_MASK = (0.0, 0.68, 0.36, 1.0)
 
 ZONE_CATEGORIES = ("rares", "class_loot", "prep_keep", "quest_synergy", "dungeon_prep", "professions")
 ALL_CATEGORIES = ZONE_CATEGORIES + ("local_nearby",)
@@ -158,7 +159,11 @@ def default_active_config():
         "scouts_hide_red": True,
         "agent_workspace_dir": "",
         "scout_memory_auto_save": True,
-        "privacy_masks": [],
+        "snap_on_send": False,
+        "live_voice_mic_device": None,
+        "live_voice_bleed_guard": False,
+        "live_voice_model": "base.en",
+        "privacy_masks": [list(DEFAULT_CHAT_MASK)],
         "active_session_id": None,
         "last_kickoff_at": 0.0,
         "overrides": {},
@@ -228,9 +233,16 @@ def normalize_active_config(raw):
         cfg["frame_retention"] = raw["frame_retention"]
     if type(raw.get("max_session_frame_bytes")) is int and 1_000_000 <= raw["max_session_frame_bytes"] <= 2_000_000_000:
         cfg["max_session_frame_bytes"] = raw["max_session_frame_bytes"]
-    for key in ("combat_log_enabled", "topmost", "scouts_detached", "scouts_hide_red", "scout_memory_auto_save"):
+    for key in ("combat_log_enabled", "topmost", "scouts_detached", "scouts_hide_red", "scout_memory_auto_save", "snap_on_send", "live_voice_bleed_guard"):
         if type(raw.get(key)) is bool:
             cfg[key] = raw[key]
+    mic_dev = raw.get("live_voice_mic_device")
+    if mic_dev is None or (type(mic_dev) is int and 0 <= mic_dev <= 256):
+        cfg["live_voice_mic_device"] = mic_dev
+    elif isinstance(mic_dev, str) and 0 < len(mic_dev.strip()) <= 160:
+        cfg["live_voice_mic_device"] = mic_dev.strip()
+    # Spike S2 Go/No-Go: live voice offers base.en only.
+    cfg["live_voice_model"] = "base.en"
     ws_dir = raw.get("agent_workspace_dir")
     if isinstance(ws_dir, str) and len(ws_dir.strip()) <= 400:
         cfg["agent_workspace_dir"] = ws_dir.strip()
@@ -243,7 +255,7 @@ def normalize_active_config(raw):
     masks = raw.get("privacy_masks")
     if isinstance(masks, list):
         valid = [_valid_mask(m) for m in masks[:MAX_PRIVACY_MASKS]]
-        cfg["privacy_masks"] = [m for m in valid if m is not None]
+        cfg["privacy_masks"] = [m for m in valid if m is not None] or [list(DEFAULT_CHAT_MASK)]
     sid = raw.get("active_session_id")
     if isinstance(sid, str):
         try:
@@ -1412,6 +1424,13 @@ class ActiveSessionStore:
                 record[key] = val[:240] if isinstance(val, str) else val
             elif isinstance(val, list):
                 record[key] = [str(v)[:80] for v in val[:10]]
+            elif isinstance(val, dict):
+                clean_dict = {}
+                for dk, dv in list(val.items())[:10]:
+                    if isinstance(dv, (str, int, float, bool)) or dv is None:
+                        clean_dict[str(dk)[:40]] = dv[:80] if isinstance(dv, str) else dv
+                if clean_dict:
+                    record[key] = clean_dict
         line = json.dumps(record, ensure_ascii=False) + "\n"
         with self._lock:
             try:

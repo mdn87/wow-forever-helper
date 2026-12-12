@@ -13,6 +13,9 @@ from pathlib import Path
 
 MAX_BYTES = 4 * 1024 * 1024
 MAX_DEPTH = 32
+# The Dungeon Journal export is the one large table the companion addon can save.
+TOO_LARGE = ("The SavedVariables file is larger than 4 MB. If you saved the Dungeon Journal, type /wdj clear "
+             "in game, then /reload.")
 
 _SPACE = re.compile(r"(?:\s+|--(?!\[=*\[)[^\n]*)+")
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -148,7 +151,7 @@ def parse(text):
     if not isinstance(text, str):
         raise SavedVariablesError("SavedVariables must be text.")
     if len(text.encode("utf-8", errors="replace")) > MAX_BYTES:
-        raise SavedVariablesError("The SavedVariables file is larger than 4 MB.")
+        raise SavedVariablesError(TOO_LARGE)
     return _Parser(text.lstrip("\ufeff")).document()
 
 
@@ -171,7 +174,7 @@ def read_stable(path, *, wait=1.0, sleep=None):
     try:
         before = os.stat(path)
         if before.st_size > MAX_BYTES:
-            raise SavedVariablesError("The SavedVariables file is larger than 4 MB.")
+            raise SavedVariablesError(TOO_LARGE)
         data = path.read_bytes()
         (sleep or time.sleep)(wait)
         after = os.stat(path)

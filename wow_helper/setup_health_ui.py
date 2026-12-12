@@ -27,18 +27,21 @@ def inspect_editions(install_roots):
         has_wtf = bool(folder and (folder / "WTF").is_dir())
         addon_state = "Not installed"
         if folder is not None:
-            toc = folder / "Interface" / "AddOns" / wtf.ADDON / f"{wtf.ADDON}.toc"
-            if toc.is_file():
-                try:
-                    _interfaces, version = check.toc_lines(toc)
-                except OSError:
-                    version = None
-                if version == check.ADDON_VERSION:
+            addon_dir = folder / "Interface" / "AddOns" / wtf.ADDON
+            version = wtf.installed_version(addon_dir) if addon_dir.is_dir() else None
+            if version is not None:
+                same = (version == check.ADDON_VERSION
+                        or (wtf.version_key(version) is not None
+                            and wtf.version_key(version) == wtf.version_key(check.ADDON_VERSION)))
+                if same:
                     addon_state = f"Installed ({version})"
-                elif version:
-                    addon_state = f"Outdated ({version}, ships {check.ADDON_VERSION})"
+                elif wtf.is_newer(version, check.ADDON_VERSION):
+                    # An addon-site update; Install addon leaves it alone rather than downgrade it.
+                    addon_state = f"Up to date (newer than bundled: {version})"
                 else:
-                    addon_state = "Installed (version unknown)"
+                    addon_state = f"Outdated ({version}, ships {check.ADDON_VERSION})"
+            elif (addon_dir / f"{wtf.ADDON}.toc").is_file():
+                addon_state = "Installed (version unknown)"
         snap = wtf.newest(install_roots, only=flavor)
         if snap is not None:
             try:
@@ -336,12 +339,22 @@ class SetupHealthDialog(JournalDialog):
 
         def done(installed):
             self.refresh()
+            skipped = list(getattr(installed, "skipped", None) or ())
+            kept = ""
+            if skipped:
+                kept_editions = ", ".join(dict.fromkeys(wtf.edition_label(f) for f, _v in skipped))
+                kept_versions = ", ".join(dict.fromkeys(f"v{v}" for _f, v in skipped))
+                kept = (f"Kept the newer WoW Companion {kept_versions} already installed for {kept_editions}; "
+                        f"the bundled v{check.ADDON_VERSION} is older, so it was not copied there.")
             if installed:
                 editions = ", ".join(dict.fromkeys(wtf.edition_label(f) for f in installed))
                 self.notice.set(
                     f"Installed WoW Companion v{check.ADDON_VERSION} for {editions}. "
                     "Enable WoW Companion at character select and run /reload in game."
+                    + (f" {kept}" if kept else "")
                 )
+            elif kept:
+                self.notice.set(f"{kept} Nothing needed installing.")
             else:
                 self.notice.set(
                     f"No active {label} WTF folder was found. Start that edition at least once so WoW creates "

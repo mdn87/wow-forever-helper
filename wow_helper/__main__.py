@@ -38,6 +38,8 @@ def main(argv=None):
     active_tools.add_argument("--settings-path")
     active_tools.add_argument("--config-path")
     active_tools.add_argument("--journal-storage")
+    active_tools.add_argument("--allowed-tools", required=True)
+    active_tools.add_argument("--tools-sig", required=True)
     poll = commands.add_parser("chat-poll", help="Read one queued chat message from an existing Claude or Agy session")
     poll.add_argument("--provider", choices=("claude", "agy"), default="claude", help="Attached session provider (claude or agy)")
     poll.add_argument("--session", required=True, help="Session selected in the chat window's connection instructions")
@@ -184,9 +186,23 @@ def main(argv=None):
     api_inv.add_argument("--url", required=True, help="HTTPS URL of your deployed Cloudflare Worker gateway")
     api_inv.add_argument("--protocol", choices=("anthropic", "openai"), default="openai")
     api_inv.add_argument("--label", default="", help="Safe tester display label (e.g. tester-01)")
+    fb_cmd = commands.add_parser("feedback", help="Submit, list, or export sanitized tester feedback reports")
+    fb_actions = fb_cmd.add_subparsers(dest="feedback_action", required=True)
+    fb_submit = fb_actions.add_parser("submit", help="Save locally and upload sanitized tester feedback to the Sponsored Gateway when connected")
+    fb_submit.add_argument("message", help="Feedback or bug description (do not include real character names or passwords)")
+    fb_submit.add_argument("--category", choices=("bug", "wrong_info", "ux", "idea", "other"), default=None)
+    fb_submit.add_argument("--area", choices=("auto", "scouts", "chat", "observer", "ui", "addon", "commands", "memory", "setup", "general"), default="auto")
+    fb_submit.add_argument("--no-behavioral", action="store_true", help="Send note only without feature behavioral tracking")
+    fb_submit.add_argument("--include-turns", action="store_true", help="Include last 2 scrubbed chat turns")
+    fb_list = fb_actions.add_parser("list", help="List locally stored tester feedback submissions (path-free)")
+    fb_list.add_argument("--limit", type=int, default=20)
+    fb_export = fb_actions.add_parser("export", help="Print one clean Markdown feedback report ready to paste")
+    fb_export.add_argument("--id", dest="feedback_id", help="Local or remote feedback ID (defaults to most recent)")
     args = parser.parse_args(argv)
     if args.command == "api":
         return api_cli(args)
+    if args.command == "feedback":
+        return feedback_cli(args)
     if args.command == "published-tools":
         from .publications import PublicationService
         from .chat import ChatError
@@ -253,6 +269,9 @@ def main(argv=None):
             settings_path=args.settings_path,
             config_path=args.config_path or ACTIVE_CONFIG_PATH,
             journal_storage=args.journal_storage or CHAT_STATE,
+            allowed_tools_csv=args.allowed_tools,
+            tools_sig=args.tools_sig,
+            require_signed_allowlist=True,
         )
     if args.command in {"chat", "chat-poll", "chat-ack"}:
         from .chat import ChatError, acknowledge_claude, poll_claude
@@ -440,11 +459,19 @@ def companion(args, *, now=None, wait=1.0):
         install_roots = wtf.roots(wtf.load_settings(settings).get("wow_root"))
         if args.command == "install-addon":
             installed = wtf.install_addon(install_roots, args.flavor, probe=args.probe)
-            if not installed:
+            # A newer copy already in place (e.g. an addon-site update) is kept, never downgraded.
+            skipped = [{"flavor": flavor, "installed": version, "reason": "newer than bundled"}
+                       for flavor, version in getattr(installed, "skipped", None) or ()]
+            if not installed and not skipped:
                 raise SavedVariablesError("No WoW install that has been run was found; pass --wow-root.")
             follow = ("Enable WoW Companion Probe at character select, then /reload once and type /wfhprobe."
                       if args.probe else "Enable WoW Companion at character select, then /reload once.")
-            print(json.dumps({"status": "installed", "flavors": installed, "next": follow}))
+            report = {"status": "installed" if installed else "skipped", "flavors": list(installed), "next": follow}
+            if skipped:
+                report["skipped"] = skipped
+                if not installed:
+                    report["next"] = "The newer addon already installed was kept; nothing was copied."
+            print(json.dumps(report))
             return 0
         if args.file:
             path, flavor = Path(args.file), wtf.flavor_of(args.file)
@@ -588,6 +615,88 @@ def api_cli(args, *, config_path=None, credential_path=None, stdin_text=None, tr
         return 2
     except OSError:
         print(json.dumps({"status": "error", "message": "Local API configuration storage is unavailable."}))
+        return 3
+
+
+def feedback_cli(args, *, config_path=None, session_root=None, feedback_root=None, credential_path=None, transport=None):
+    from .active_state import ACTIVE_CONFIG_PATH, ACTIVE_ROOT, ActiveSessionStore, load_active_config
+    from .api_keys import CredentialStore, redact_secrets
+    from .chat import ChatError
+    from .feedback import FeedbackStore, format_markdown_report, submit_feedback
+
+    cfg_path = Path(ACTIVE_CONFIG_PATH if config_path is None else config_path)
+    sroot = Path(ACTIVE_ROOT if session_root is None else session_root)
+    froot = Path(feedback_root) if feedback_root is not None else (cfg_path.parent / "feedback")
+    creds = CredentialStore(credential_path or cfg_path.with_name("api-credentials.json"))
+    store = FeedbackStore(froot)
+    try:
+        if args.feedback_action == "list":
+            items = store.list(limit=max(1, min(100, int(args.limit or 20))))
+            summary = [
+                {
+                    "local_id": item.get("local_id"),
+                    "remote_id": item.get("remote_id"),
+                    "created_at": item.get("created_at"),
+                    "category": item.get("category"),
+                    "feature_area": item.get("feature_area"),
+                    "source": item.get("source"),
+                    "delivery_status": item.get("delivery_status"),
+                    "message": str(item.get("message") or "")[:160],
+                }
+                for item in items
+            ]
+            print(json.dumps({"count": len(summary), "items": summary}, allow_nan=False))
+            return 0
+        if args.feedback_action == "export":
+            target = store.get(args.feedback_id) if args.feedback_id else None
+            if target is None and not args.feedback_id:
+                recent = store.list(limit=1)
+                target = recent[0] if recent else None
+            if target is None:
+                raise ChatError("No matching local feedback submission found.")
+            print(format_markdown_report(target), end="")
+            return 0
+        if args.feedback_action == "submit":
+            cfg = load_active_config(cfg_path)
+            meta = None
+            sid = cfg.get("active_session_id")
+            if sid:
+                try:
+                    meta = ActiveSessionStore(sroot).load(sid)
+                except ChatError:
+                    meta = None
+            saved = submit_feedback(
+                args.message,
+                category=args.category,
+                feature_area=args.area,
+                source="cli",
+                include_behavioral=not bool(args.no_behavioral),
+                include_recent_turns=True if args.include_turns else None,
+                config=cfg,
+                session_meta=meta,
+                narrative=(meta or {}).get("narrative"),
+                session_root=sroot,
+                config_path=cfg_path,
+                feedback_root=froot,
+                credential_store=creds,
+                transport=transport,
+            )
+            print(json.dumps({
+                "status": saved.get("delivery_status"),
+                "local_id": saved.get("local_id"),
+                "remote_id": saved.get("remote_id"),
+                "category": saved.get("category"),
+                "feature_area": saved.get("feature_area"),
+                "behavioral_summary": saved.get("behavioral_summary"),
+                "delivery_error": saved.get("delivery_error") or None,
+            }, allow_nan=False))
+            return 0
+        return 2
+    except ChatError as error:
+        print(json.dumps({"status": "refused", "message": redact_secrets(str(error))}))
+        return 2
+    except OSError:
+        print(json.dumps({"status": "error", "message": "Local feedback storage is unavailable."}))
         return 3
 
 

@@ -44,7 +44,7 @@ def as_dict(table):
 
 def test_snapshot_saves_the_interface_scale_render_size_and_chat_text_size():
     db = saved_after_login()
-    assert db.addon == "0.4.3"
+    assert db.addon == "0.5.0"
     assert as_dict(db.display) == {"uiScale": 0.75, "useUiScale": True, "effectiveScale": 0.75,
                                    "physicalWidth": 2560, "physicalHeight": 1440,
                                    "chatFontSize": 14, "chatScale": 0.75}
@@ -63,4 +63,4 @@ DEFAULT_CHAT_FRAME.GetEffectiveScale = nil
 def test_a_failing_read_drops_only_the_display_table():
     db = saved_after_login('UIParent.GetEffectiveScale = function() error("unavailable") end\n')
     assert db.display is None
-    assert db.player.level == 12 and db.addon == "0.4.3"
+    assert db.player.level == 12 and db.addon == "0.5.0"

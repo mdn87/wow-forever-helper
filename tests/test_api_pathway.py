@@ -221,6 +221,7 @@ def test_anthropic_runner_tools_vision_downscale_history_and_errors(tmp_path):
         access_mode="sponsored",
         tier="main",
         prompt="Why is my screen flickering?",
+        question="Why is my screen flickering?",
         image_path=big_img,
         web_research=True,
         tool_runtime=tool_rt,
@@ -896,12 +897,13 @@ def test_ai_access_dialog_onboarding_byok_byos_and_review_ui(desktop, tmp_path):
     win = manager.window
     try:
         _pump(win, steps=6)
-        # Beginner Settings menu keeps WoW setup first and AI access second!
-        end = win.options_menu.index("end")
+        # Game & setup keeps WoW setup first and AI access second.
+        menu = win._settings_groups["Game & setup"]
+        end = menu.index("end")
         labels = [
-            str(win.options_menu.entrycget(i, "label"))
+            str(menu.entrycget(i, "label"))
             for i in range((end or 0) + 1)
-            if win.options_menu.type(i) in ("command", "cascade", "checkbutton")
+            if menu.type(i) in ("command", "cascade", "checkbutton")
         ]
         assert labels[0] == "WoW setup & addon health…"
         assert labels[1] == "AI access & API key…"
@@ -1064,3 +1066,87 @@ def test_world_fact_queries_force_round0_web_lookup_and_skip_local_queries(tmp_p
     assert seen_bodies[2][1]["tool_choice"] == "auto"
     assert out["usage"]["web_searches"] == 1
     assert "57.1 57.7" in out["text"]
+
+
+# -- Dungeon, raid and boss questions may check the saved Dungeon Journal before any web lookup --
+
+JOURNAL_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "savedvariables_dungeon_journal.lua"
+QUESTS_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "savedvariables_quests.lua"
+
+
+def _journal_tool_runtime(tmp_path, monkeypatch, fixture, **kwargs):
+    from wow_helper import dungeon_journal, savedvars
+    from wow_helper.active_state import ActiveSessionStore, default_active_config, save_active_config
+
+    real = savedvars.read_stable
+    monkeypatch.setattr(savedvars, "read_stable",
+                        lambda path, *, wait=1.0, sleep=None: real(path, wait=wait, sleep=lambda _s: None))
+    dungeon_journal.clear_cache()
+    wow_root = tmp_path / "WoW"
+    sv_dir = wow_root / "_forever_" / "WTF" / "Account" / "000000000" / "SavedVariables"
+    sv_dir.mkdir(parents=True)
+    (sv_dir / "WoWCompanion.lua").write_text(fixture.read_text(encoding="utf-8"), encoding="utf-8")
+    cfg_path = tmp_path / "active-companion.json"
+    save_active_config(default_active_config(), cfg_path)
+    store = ActiveSessionStore(tmp_path / "sessions")
+    sid = store.create(edition="_forever_", name="Synthetic Journal Session")["id"]
+    return ActiveToolRuntime(store, sid, settings_path=tmp_path / "companion.json", config_path=cfg_path,
+                             journal_storage=tmp_path / "chat", roots_fn=lambda _c=None: [wow_root], **kwargs)
+
+
+def _first_round_tool_choice(tmp_path, tool_rt, question):
+    from wow_helper import dungeon_journal
+
+    seen = []
+
+    def fake_transport(method, url, headers, body, timeout):
+        seen.append(json.loads(body.decode("utf-8")))
+        return 200, {}, json.dumps({
+            "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "Synthetic answer."}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        }).encode("utf-8")
+
+    cfg = default_api_config("gateway")
+    cfg["base_url"] = SYNTH_GW_URL
+    runner = DirectAPIRunner(credential_store=CredentialStore(tmp_path / "creds.json"), transport=fake_transport)
+    try:
+        runner.run_api_turn(api_config=cfg, api_key=SYNTH_GW_KEY, access_mode="sponsored", tier="main",
+                            prompt=f"PLAYER MESSAGE:\n{question}", web_research=True, tool_runtime=tool_rt)
+    finally:
+        dungeon_journal.clear_cache()
+    return seen[0]["tool_choice"]
+
+
+def test_a_boss_question_with_a_saved_journal_lets_the_model_check_the_journal_first(tmp_path, monkeypatch):
+    from wow_helper.api_client import _force_web_lookup_first, _journal_first
+
+    tool_rt = _journal_tool_runtime(tmp_path, monkeypatch, JOURNAL_FIXTURE)
+    for question in ("what does the Test Warden boss drop?", "tips for the Example Depths dungeon",
+                     "which raid has the best loot for warriors?"):
+        assert _journal_first(f"PLAYER MESSAGE:\n{question}", tool_rt) is True, question
+        assert _force_web_lookup_first(f"PLAYER MESSAGE:\n{question}", tool_rt) is False, question
+    assert _first_round_tool_choice(tmp_path, tool_rt, "what does the Test Warden boss drop?") == "auto"
+
+
+def test_other_questions_keep_the_forced_first_round_web_lookup(tmp_path, monkeypatch):
+    from wow_helper.api_client import WEB_LOOKUP_TOOL_NAME, _force_web_lookup_first
+
+    forced = {"type": "function", "function": {"name": WEB_LOOKUP_TOOL_NAME}}
+    tool_rt = _journal_tool_runtime(tmp_path, monkeypatch, JOURNAL_FIXTURE)
+    for question in ("where is the flight master in Testvale?", "give me /way for the Testvale weapon trainer"):
+        assert _force_web_lookup_first(f"PLAYER MESSAGE:\n{question}", tool_rt) is True, question
+    assert _first_round_tool_choice(tmp_path, tool_rt, "where is the flight master in Testvale?") == forced
+
+
+def test_a_boss_question_without_a_usable_journal_or_tool_is_still_looked_up_on_the_web(tmp_path, monkeypatch):
+    from wow_helper.api_client import WEB_LOOKUP_TOOL_NAME, _force_web_lookup_first
+    from wow_helper.active_tools import FEEDBACK_TOOL_NAME
+
+    forced = {"type": "function", "function": {"name": WEB_LOOKUP_TOOL_NAME}}
+    question = "what does the Test Warden boss drop?"
+    no_journal = _journal_tool_runtime(tmp_path / "missing", monkeypatch, QUESTS_FIXTURE)
+    assert _first_round_tool_choice(tmp_path, no_journal, question) == forced
+    no_tool = _journal_tool_runtime(tmp_path / "no-tool", monkeypatch, JOURNAL_FIXTURE,
+                                    allowed_tools=(FEEDBACK_TOOL_NAME,))
+    assert _first_round_tool_choice(tmp_path, no_tool, question) == forced
+    assert _force_web_lookup_first(f"PLAYER MESSAGE:\n{question}", None) is True

@@ -180,20 +180,40 @@ def test_packaging_artifacts_and_checksum_writer(tmp_path):
     assert "Match my game" in quickstart
     assert "Alt+M" in quickstart
 
+    builder = _load_module("wfh_build_windows", "scripts/build_windows.py")
+    ver = builder.read_project_version()
+    assert ver
+    assert f'#define AppVersion "{ver}"' in iss_text
+    assert f"WoWCompanion-Setup-v{ver}.exe" in quickstart
+
     runbook = (REPO_ROOT / "docs" / "TESTER_HANDOFF_RUNBOOK.md").read_text(encoding="utf-8")
     assert "wfh1:" in runbook
     assert "parity_test_windows.py" in runbook
-    assert "WoWCompanion-Setup-v0.1.7.exe" in runbook
+    assert f"WoWCompanion-Setup-v{ver}.exe" in runbook
 
     workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "build_windows.py" in workflow
     assert "set -x" not in workflow
     assert "printenv" not in workflow
+    assert "test_snap_and_sensitive_turns.py" in workflow
+    assert "test_phase2_live_voice.py" in workflow
+    assert "test_play_guide.py" in workflow
 
-    builder = _load_module("wfh_build_windows", "scripts/build_windows.py")
-    assert builder.read_project_version() == "0.1.7"
+    # Blocker #6 regression: frozen spec must bundle windows_capture/cv2/numpy (and fail build on error)
+    # while keeping live-voice Whisper/sounddevice packages excluded, and build_windows smoke-checks capture.
+    spec_text = (REPO_ROOT / "packaging" / "wow_companion.spec").read_text(encoding="utf-8")
+    excludes_block = spec_text.split("excludes", 1)[1].split("]", 1)[0]
+    assert '"numpy"' not in excludes_block
+    for dep in ('"windows_capture"', '"cv2"', '"numpy"'):
+        assert dep in spec_text
+    assert "raise SystemExit(" in spec_text
+    for excluded_dep in ('"faster_whisper"', '"ctranslate2"', '"sounddevice"'):
+        assert excluded_dep in spec_text
+    build_text = (REPO_ROOT / "scripts" / "build_windows.py").read_text(encoding="utf-8")
+    assert "--smoke-capture" in build_text
+    assert "--internal-smoke-imports" in build_text
 
-    sample = tmp_path / "WoWCompanion-win64-v0.1.7.zip"
+    sample = tmp_path / f"WoWCompanion-win64-v{ver}.zip"
     sample.write_bytes(b"synthetic-zip-payload")
     sums = tmp_path / "SHA256SUMS.txt"
     builder.write_checksums([sample], sums)
@@ -201,7 +221,7 @@ def test_packaging_artifacts_and_checksum_writer(tmp_path):
     assert len(lines) == 1
     digest, filename = lines[0].split("  ")
     assert len(digest) == 64
-    assert filename == "WoWCompanion-win64-v0.1.7.zip"
+    assert filename == f"WoWCompanion-win64-v{ver}.zip"
 
     parity = _load_module("wfh_parity_windows", "scripts/parity_test_windows.py")
     data_dir = tmp_path / "parity-data"

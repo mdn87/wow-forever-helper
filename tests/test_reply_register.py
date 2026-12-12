@@ -260,6 +260,35 @@ def test_register_prompt_fragments_and_reminder_budget():
     assert "`/way`" in tell_me_more_prompt("Synthetic Rare", "Testvale", waypoint_mode="tomtom")
 
 
+def test_the_dungeon_journal_rule_sits_only_beside_the_tool_lists_that_name_the_tool():
+    from wow_helper.active_engine import build_main_companion_prompt
+    from wow_helper.reply_register import _DEAN_PLAY_REGISTER_CORE, DUNGEON_JOURNAL_TOOL_RULE
+
+    exception = ("(for boss abilities and boss loot, use `lookup_dungeon_journal` first when that tool is "
+                 "available)")
+    # The shared core keeps "verify drops with web_lookup first", with only a conditional exception.
+    assert exception in _DEAN_PLAY_REGISTER_CORE and "ALWAYS call it first" in _DEAN_PLAY_REGISTER_CORE
+    assert DUNGEON_JOURNAL_TOOL_RULE not in _DEAN_PLAY_REGISTER_CORE
+    assert DUNGEON_JOURNAL_TOOL_RULE.startswith("Dungeon Journal: when `lookup_dungeon_journal` is available, "
+                                                "call it first for dungeon, raid and boss abilities and loot")
+    first = build_main_companion_prompt("hi", {}, [], first_turn=True)
+    for prompt in (ACTIVE_MAIN_SYSTEM_PROMPT, first):
+        assert prompt.count(DUNGEON_JOURNAL_TOOL_RULE) == 1
+        assert "the game's Dungeon Journal (`lookup_dungeon_journal`)" in prompt
+        # The rule follows the tool list it belongs to.
+        assert prompt.index("(`lookup_dungeon_journal`)") < prompt.index(DUNGEON_JOURNAL_TOOL_RULE)
+        assert "`/wpin` for map pins and `/wdj` to save the Dungeon Journal" in prompt
+        assert "only registers `/wpin` for map pins —" not in prompt
+    later = build_main_companion_prompt("hi", {}, [], first_turn=False)
+    assert DUNGEON_JOURNAL_TOOL_RULE not in later      # follow-up turns keep their short reminder
+    for lvl in ("quick", "medium", "thinking"):
+        simple = active_simple_system_prompt("Classic Forever", lvl)
+        # Simple chat has no journal tool: no rule, but the window, the commands and /wdj are named.
+        assert DUNGEON_JOURNAL_TOOL_RULE not in simple and exception in simple
+        assert "`Dungeon journal…` (or type `/dungeon` or `/boss` and a name in this chat)" in simple
+        assert "`/wpin` for map pins and `/wdj` to save the Dungeon Journal" in simple
+
+
 # -- Two-tier WoW Communication Qualification Corpus (5 failure modes, >=2 good + >=2 bad each) ---
 
 def test_wow_qualification_corpus_five_failure_modes_with_anti_overfitting_pairs():

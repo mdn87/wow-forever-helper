@@ -13,6 +13,8 @@ build/
 .runtime/
 play-sessions/
 captures/
+chat-snaps/
+snap-turn-*.jpg
 *.log
 *.sqlite
 *.sqlite3

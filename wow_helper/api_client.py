@@ -28,6 +28,7 @@ import urllib.request
 
 from .api_keys import CredentialStore, redact_secrets, sanitize_key, validate_base_url, validate_label
 from .chat import ChatError, read_json, write_json
+from .play_guide import SearchContext
 
 ACCESS_MODES = ("byos", "sponsored", "byok")
 API_PROTOCOLS = ("anthropic", "openai")
@@ -53,6 +54,7 @@ API_PRESETS = {
         "kickoff_model": "gpt-6-luna",
         "vision_model": "gpt-4.1-mini",
         "scout_model": "gpt-4.1-mini",
+        "vision": True,
     },
     "openai": {
         "label": "OpenAI Direct",
@@ -62,6 +64,7 @@ API_PRESETS = {
         "kickoff_model": "gpt-6-luna",
         "vision_model": "gpt-4.1-mini",
         "scout_model": "gpt-4.1-mini",
+        "vision": True,
     },
     "openrouter": {
         "label": "OpenRouter (multi-model)",
@@ -71,6 +74,7 @@ API_PRESETS = {
         "kickoff_model": "openai/gpt-5.4-nano",
         "vision_model": "openai/gpt-4.1-mini",
         "scout_model": "openai/gpt-4.1-mini",
+        "vision": True,
     },
     "gemini": {
         "label": "Google Gemini (OpenAI-compat)",
@@ -80,6 +84,7 @@ API_PRESETS = {
         "kickoff_model": "gemini-2.5-flash",
         "vision_model": "gemini-2.5-flash",
         "scout_model": "gemini-2.5-flash",
+        "vision": True,
     },
     "custom": {
         "label": "Custom HTTPS Endpoint",
@@ -89,6 +94,7 @@ API_PRESETS = {
         "kickoff_model": "gpt-6-luna",
         "vision_model": "gpt-4.1-mini",
         "scout_model": "gpt-4.1-mini",
+        "vision": True,
     },
     "anthropic": {
         "label": "Anthropic Direct (Claude — optional)",
@@ -98,8 +104,20 @@ API_PRESETS = {
         "kickoff_model": "claude-haiku-5-5",
         "vision_model": "claude-haiku-5-5",
         "scout_model": "claude-haiku-5-5",
+        "vision": True,
     },
 }
+
+_TEXT_ONLY_MODEL_TOKENS = (
+    "o1-mini",
+    "o3-mini",
+    "deepseek-chat",
+    "deepseek-reasoner",
+    "deepseek-v3",
+    "deepseek-r1",
+    "gpt-5.3-codex-spark",
+)
+SENSITIVE_QUERY_MAX_CHARS = 200
 
 RETIRED_MODEL_MIGRATIONS = {
     "gpt-4.1-nano": "gpt-6-luna",
@@ -161,8 +179,10 @@ _WEB_LOOKUP_TOOL_SPEC = {
 _WEB_LOOKUP_SYSTEM_PROMPT = (
     "You are a strict, read-only World of Warcraft fact-checker supporting a companion assistant. "
     "Use web_search (preferring wowhead.com/classic or warcraft.wiki.gg matching the requested edition) to verify "
-    "the exact fact before answering. Return ONLY NPC names, districts/subzones, UI setting paths, and (x, y) coordinates "
-    "that appear explicitly in the retrieved search results, along with the verified source URL(s). "
+    "the exact fact before answering. Return the requested facts and supporting URLs. For dungeons prioritize "
+    "encounter cues, what the specified role should do, and edition or difficulty differences. Never infer "
+    "boss mechanics from a different version. Include NPCs, UI paths and coordinates only when relevant "
+    "and explicitly supported by the sources. "
     "Edition nuance: Classic Forever plays in Classic Era (Vanilla) Azeroth for quests/NPCs/trainers/coordinates, "
     "but runs on WoW's modern Options client UI (`Esc → Options` with search bar, e.g. `Combat → Personal Resource Display` "
     "for the floating health/resource bar below the character model — do NOT tell Classic Forever players that modern "
@@ -178,11 +198,32 @@ _LOCAL_ONLY_QUERY_RE = re.compile(
     r"character\s+(?:summary|stats|snapshot)|snapshot|scouts?|discoveries|notes?|journal|combat\s+log|last\s+fight)|"
     r"(?:update|change|edit|add\s+to|remove\s+from|show|read)\s+(?:your\s+|the\s+|my\s+)?(?:agent\s+|companion\s+)?instructions?|"
     r"instructions\.md|remember\s+that|save\s+(?:this\s+|that\s+)?to\s+(?:your\s+)?memory|"
-    r"forget\s+(?:that|about|my\s+memory)|(?:what(?:'s|\s+is)\s+in\s+|list\s+|search\s+)?(?:your\s+)?memory(?:\s+library)?)\b",
+    r"forget\s+(?:that|about|my\s+memory)|(?:what(?:'s|\s+is)\s+in\s+|list\s+|search\s+)?(?:your\s+)?memory(?:\s+library)?|"
+    r"(?:send|submit|give|log|file|leave|record)\s+(?:some\s+|tester\s+|my\s+)?feedback|"
+    r"(?:report|file|log)\s+(?:a\s+)?bug|"
+    r"(?:tell|let|flag\s+(?:this|that)\s+(?:for|to))\s+(?:the\s+)?(?:dev|developer|author|host|creator)\b|"
+    r"tester\s+feedback)\b",
     re.IGNORECASE,
 )
 _TRIVIAL_ACK_RE = re.compile(
     r"^(?:thanks?|thank\s+you|thx|ty|ok|okay|k|cool|nice|got\s+it|sounds?\s+good|awesome|great|perfect|never\s*mind|nvm|lol|haha|hi|hello|hey)[!.?\s]*$",
+    re.IGNORECASE,
+)
+
+
+_SCREEN_REFERENTIAL_RE = re.compile(
+    r"\b(?:on\s+(?:my\s+)?screen|on\s+screen|in\s+this\s+(?:screenshot|snap|image|picture)|"
+    r"what(?:'s|\s+is)\s+(?:this|that)\b|look\s+at\s+(?:this|my)\b|"
+    r"this\s+(?:buff|debuff|icon|tooltip|bar|window|ui|hud|frame|dialog|panel|mob|target|health|mana|meter)|"
+    r"my\s+(?:hud|ui|screen|buffs?|debuffs?|action\s+bar|target\s+frame|minimap|cast\s+bar)|"
+    r"what\s+am\s+i\s+(?:looking\s+at|targeting|doing\s+here))\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_WORLD_FACT_RE = re.compile(
+    r"\b(?:where\s+(?:is|are|can\s+i|do\s+i|to\s+find|to\s+turn\s+in)|coords?|coordinates?|/way|/wpin|"
+    r"drop(?:s|\s+rate)?|who\s+drops|quest\s+(?:giver|chain|turn[- ]?in|pre[- ]?quest|start(?:er)?)|"
+    r"trainer|weapon\s+master|flight\s+(?:path|master)|vendor|rare\s+spawn|dungeon\s+entrance|"
+    r"wowhead|warcraft\s+wiki|classic\s+forever|classic\s+era|web\s+search|search\s+(?:the\s+)?web|look\s+up)\b",
     re.IGNORECASE,
 )
 
@@ -196,20 +237,93 @@ def _extract_player_question(prompt: str) -> str:
     return text.strip()
 
 
-def _needs_world_web_lookup(prompt: str) -> bool:
+def _resolve_question(prompt: str, question: str | None = None) -> str:
+    if question is not None:
+        return str(question).strip()
+    return _extract_player_question(prompt)
+
+
+def _companion_sensitive_query(question: str | None) -> str:
+    cleaned = " ".join(str(question or "").split()).strip()
+    return cleaned[:SENSITIVE_QUERY_MAX_CHARS]
+
+
+def _is_screen_only_question(question: str) -> bool:
+    q = str(question or "").strip()
+    if not q:
+        return False
+    if re.fullmatch(
+        r"(?:where (?:does|can i get|do i find)|who drops|what drops) (?:this|that|it)"
+        r"(?: item| gear| mount| weapon)?(?: drop)?(?: from)?[?.! ]*", q, re.I
+    ):
+        return True
+    return bool(_SCREEN_REFERENTIAL_RE.search(q) and not _EXPLICIT_WORLD_FACT_RE.search(q))
+
+
+def _needs_world_web_lookup(prompt: str, *, question: str | None = None) -> bool:
     """Default to live web verification for WoW chat questions (wrong info is worse than no info).
 
     Skips forced Round-0 web lookup only for purely local companion/character-state checks,
     trivial acknowledgements, or slash meta-commands.
     """
-    question = _extract_player_question(prompt)
-    if not question:
+    q = _resolve_question(prompt, question)
+    if not q:
         return False
-    if question.startswith("/") and not question.lower().startswith(("/way", "/wpin")):
+    if q.startswith("/") and not q.lower().startswith(("/way", "/wpin")):
         return False
-    if _TRIVIAL_ACK_RE.fullmatch(question):
+    if _TRIVIAL_ACK_RE.fullmatch(q):
         return False
-    if _LOCAL_ONLY_QUERY_RE.search(question):
+    if _LOCAL_ONLY_QUERY_RE.search(q) and not _EXPLICIT_WORLD_FACT_RE.search(q):
+        return False
+    return True
+
+
+# Questions the saved Dungeon Journal can answer: a dungeon, raid or boss, its abilities or its loot.
+_DUNGEON_JOURNAL_QUERY_RE = re.compile(
+    r"\b(?:dungeons?|raids?|bosse?s?|loot|instances?|encounters?|dungeon\s+journal|adventure\s+guide)\b",
+    re.IGNORECASE,
+)
+
+
+def _dungeon_journal_status(tool_runtime) -> str:
+    """The saved Dungeon Journal's status ("ok", "stale", ...) for this turn's runtime, or "" when unknown."""
+    from . import dungeon_journal
+    from .active_tools import DUNGEON_JOURNAL_TOOL_NAME
+
+    specs = getattr(tool_runtime, "tool_specs", None)
+    if tool_runtime is None or not specs or not any(spec.get("name") == DUNGEON_JOURNAL_TOOL_NAME for spec in specs):
+        return ""
+    try:
+        flavor = tool_runtime._meta().get("edition", "_forever_")
+        snap, mtime = tool_runtime._read_snapshot(flavor, reader=dungeon_journal.read_cached)
+        return str(dungeon_journal.report(snap, mtime, flavor=flavor)["status"])
+    except Exception:
+        # Only a hint for the first round: anything unreadable keeps the usual forced web lookup.
+        return ""
+
+
+def _journal_first(prompt: str, tool_runtime, *, question: str | None = None) -> bool:
+    """True when the model should be free to check the saved Dungeon Journal before any web lookup."""
+    q = _resolve_question(prompt, question)
+    if not q or not _DUNGEON_JOURNAL_QUERY_RE.search(q):
+        return False
+    return _dungeon_journal_status(tool_runtime) in ("ok", "stale")
+
+
+def _force_web_lookup_first(
+    prompt: str,
+    tool_runtime,
+    *,
+    question: str | None = None,
+    has_image: bool = False,
+) -> bool:
+    """Round 0 must call web_lookup, unless Dungeon Journal answers first or a screen-only image question exempts it."""
+    q = _resolve_question(prompt, question)
+    if not _needs_world_web_lookup(prompt, question=q):
+        return False
+    if _journal_first(prompt, tool_runtime, question=q):
+        return False
+    if has_image and _is_screen_only_question(q):
         return False
     return True
 
@@ -232,6 +346,10 @@ class APIBudgetError(APIError):
 
 class APIRateLimitError(APIError):
     """API rate limit reached (HTTP 429). Never retried automatically."""
+
+
+class APITurnCancelledError(APIError):
+    """Raised when a pre-send guard cancels an outbound request after grant/destination revocation."""
 
 
 def gateway_models_for_protocol(protocol: str) -> dict:
@@ -290,8 +408,27 @@ def default_api_config(preset: str = "gateway") -> dict:
         "vision_model": spec["vision_model"],
         "scout_model": spec["scout_model"],
         "vision_max_width": DEFAULT_VISION_MAX_WIDTH,
+        "vision": bool(spec.get("vision", True)),
         "privacy_acknowledged": False,
     }
+
+
+def supports_api_vision(api_config: dict | None, *, tier: str = "main", model_override: str = "") -> bool:
+    """Return True when the active API preset and model support inline image input."""
+    cfg = normalize_api_config(api_config)
+    if cfg.get("vision") is False:
+        return False
+    key_map = {
+        "kickoff": "kickoff_model",
+        "main": "main_model",
+        "vision": "vision_model",
+        "scout": "scout_model",
+    }
+    model = str(model_override or cfg.get(key_map.get(tier, "main_model")) or cfg.get("main_model") or "").casefold()
+    base = model.rsplit("/", 1)[-1]
+    if any(tok in base for tok in _TEXT_ONLY_MODEL_TOKENS):
+        return False
+    return True
 
 
 def normalize_api_config(raw: dict | None) -> dict:
@@ -327,6 +464,8 @@ def normalize_api_config(raw: dict | None) -> dict:
     width = raw.get("vision_max_width")
     if type(width) is int and 640 <= width <= 2560:
         cfg["vision_max_width"] = width
+    if type(raw.get("vision")) is bool:
+        cfg["vision"] = raw["vision"]
     if type(raw.get("privacy_acknowledged")) is bool:
         cfg["privacy_acknowledged"] = raw["privacy_acknowledged"]
     return cfg
@@ -456,7 +595,7 @@ def _extract_gateway_headers(resp_headers: dict) -> dict:
     return info
 
 
-def _raise_for_http_error(status: int, resp_headers: dict, raw_body: bytes, *, secret: str = ""):
+def _raise_for_http_error(status: int, resp_headers: dict, raw_body: bytes, *, secret: str = "", sensitive: bool = False):
     err_type = ""
     err_msg = ""
     try:
@@ -497,6 +636,8 @@ def _raise_for_http_error(status: int, resp_headers: dict, raw_body: bytes, *, s
         raise APIRateLimitError("API rate limit reached (429). Wait a moment before trying again — no automatic retry was made.")
     if status >= 500:
         raise APIError(f"AI API server error (HTTP {status}). Try again shortly.")
+    if sensitive:
+        raise APIError(f"AI API request failed (HTTP {status}).")
     suffix = f": {safe_msg}" if safe_msg else ""
     raise APIError(f"AI API request failed (HTTP {status}){suffix}")
 
@@ -572,9 +713,10 @@ def _anthropic_tools_payload(
     web_research: bool,
     schema: dict | None,
     delegate_web_lookup: bool = False,
+    allow_native_web_search: bool = True,
 ) -> list[dict]:
     tools = []
-    if web_research and not delegate_web_lookup:
+    if web_research and not delegate_web_lookup and allow_native_web_search:
         tools.append({
             "type": ANTHROPIC_WEB_SEARCH_TYPE,
             "name": "web_search",
@@ -584,7 +726,10 @@ def _anthropic_tools_payload(
         tools.append(deepcopy(_WEB_LOOKUP_TOOL_SPEC))
     if tool_runtime is not None:
         from .active_tools import COMPANION_TOOLS
-        for spec in COMPANION_TOOLS:
+        specs = getattr(tool_runtime, "tool_specs", None)
+        if specs is None:
+            specs = COMPANION_TOOLS
+        for spec in specs:
             tools.append({
                 "name": spec["name"],
                 "description": spec["description"],
@@ -614,7 +759,10 @@ def _openai_tools_payload(tool_runtime, *, include_web_lookup: bool = False) -> 
         })
     if tool_runtime is not None:
         from .active_tools import COMPANION_TOOLS
-        for spec in COMPANION_TOOLS:
+        specs = getattr(tool_runtime, "tool_specs", None)
+        if specs is None:
+            specs = COMPANION_TOOLS
+        for spec in specs:
             tools.append({
                 "type": "function",
                 "function": {
@@ -747,6 +895,54 @@ def check_api_access(
     }
 
 
+def submit_gateway_feedback(
+    api_config: dict,
+    api_key: str,
+    payload: dict,
+    *,
+    access_mode: str = "sponsored",
+    transport=None,
+    timeout: float = 20.0,
+) -> dict:
+    """POST one explicit, sanitized tester feedback report to the Sponsored Gateway (`/v1/feedback`).
+
+    Zero automatic retries; never forwards feedback to third-party LLM providers (OpenAI/Anthropic/OpenRouter).
+    """
+    cfg = normalize_api_config(api_config)
+    if access_mode != "sponsored" and cfg.get("preset") != "gateway":
+        raise APIError("Tester feedback upload is only available when connected to the Tester / Sponsored Gateway.")
+    key = sanitize_key(api_key)
+    base_url = validate_base_url(cfg["base_url"])
+    send = transport or _default_transport
+    url = _anthropic_endpoint(base_url, "v1/feedback")
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "x-api-key": key,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": USER_AGENT,
+    }
+    body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    status, resp_headers, raw = send("POST", url, headers, body_bytes, timeout)
+    if status >= 400:
+        _raise_for_http_error(status, resp_headers, raw, secret=key)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeError):
+        raise APIError("Gateway returned an unreadable feedback response.") from None
+    if not isinstance(data, dict) or not data.get("id"):
+        raise APIError("Gateway feedback response is missing a confirmation ID.")
+    return {
+        "ok": True,
+        "id": str(data.get("id") or ""),
+        "created_at": data.get("created_at"),
+        "status": str(data.get("status") or "new"),
+        "label": str(data.get("label") or ""),
+        "category": str(data.get("category") or ""),
+        "feature_area": str(data.get("feature_area") or ""),
+    }
+
+
 class DirectAPIRunner:
     """Runs Active Companion turns over Anthropic Messages or OpenAI-compatible HTTPS APIs."""
 
@@ -777,6 +973,10 @@ class DirectAPIRunner:
         model_override: str = "",
         prompt: str = "",
         system_prompt: str = "",
+        question: str | None = None,
+        search_context: SearchContext | None = None,
+        sensitive: bool = False,
+        voice_sensitive: bool = False,
         image_path: Path | str | None = None,
         web_research: bool = False,
         schema: dict | None = None,
@@ -784,6 +984,7 @@ class DirectAPIRunner:
         history_path: Path | None = None,
         max_tokens: int | None = None,
         timeout: float = 120.0,
+        pre_send_check=None,
     ) -> dict:
         cfg = normalize_api_config(api_config)
         key = sanitize_key(api_key) if api_key is not None else self.credentials.load()
@@ -797,6 +998,9 @@ class DirectAPIRunner:
             )
         model = self._model_for_tier(cfg, tier, override=model_override)
         image_b64 = encode_vision_image(image_path, max_width=cfg["vision_max_width"]) if image_path else None
+        is_sensitive = bool(sensitive or voice_sensitive or image_b64)
+        if voice_sensitive or not image_b64:
+            search_context = None
         limit = max_tokens or (700 if tier in ("kickoff", "vision") else 1800)
 
         if cfg["protocol"] == "anthropic":
@@ -808,6 +1012,10 @@ class DirectAPIRunner:
                 model=model,
                 prompt=prompt,
                 system_prompt=system_prompt,
+                question=question,
+                search_context=search_context,
+                sensitive=is_sensitive,
+                voice_sensitive=bool(voice_sensitive),
                 image_b64=image_b64,
                 web_research=web_research,
                 schema=schema,
@@ -815,6 +1023,7 @@ class DirectAPIRunner:
                 history_path=history_path,
                 max_tokens=limit,
                 timeout=timeout,
+                pre_send_check=pre_send_check,
             )
         return self._run_openai(
             cfg=cfg,
@@ -824,6 +1033,10 @@ class DirectAPIRunner:
             model=model,
             prompt=prompt,
             system_prompt=system_prompt,
+            question=question,
+            search_context=search_context,
+            sensitive=is_sensitive,
+            voice_sensitive=bool(voice_sensitive),
             image_b64=image_b64,
             web_research=web_research,
             schema=schema,
@@ -831,6 +1044,7 @@ class DirectAPIRunner:
             history_path=history_path,
             max_tokens=limit,
             timeout=timeout,
+            pre_send_check=pre_send_check,
         )
 
     def _run_anthropic(
@@ -843,6 +1057,10 @@ class DirectAPIRunner:
         model: str,
         prompt: str,
         system_prompt: str,
+        question: str | None = None,
+        search_context: SearchContext | None = None,
+        sensitive: bool = False,
+        voice_sensitive: bool = False,
         image_b64: str | None,
         web_research: bool,
         schema: dict | None,
@@ -850,6 +1068,7 @@ class DirectAPIRunner:
         history_path: Path | None,
         max_tokens: int,
         timeout: float,
+        pre_send_check=None,
     ) -> dict:
         url = _anthropic_endpoint(cfg["base_url"], "v1/messages")
         headers = {
@@ -892,18 +1111,38 @@ class DirectAPIRunner:
                 "with a JSON object matching its schema exactly."
             )
         scout_model = self._model_for_tier(cfg, "scout")
-        delegate_web_lookup = bool(
-            web_research
-            and tier != "scout"
-            and scout_model
-            and scout_model != model
+        raw_q = _resolve_question(prompt, question)
+        is_sensitive = bool(sensitive or image_b64)
+        # On sensitive turns, NEVER fall back to prompt extraction when trusted `question` is absent.
+        typed_q = (
+            _companion_sensitive_query(question if question is not None else "")
+            if is_sensitive
+            else _companion_sensitive_query(raw_q)
         )
-        force_web_lookup_first = bool(delegate_web_lookup and tier == "main" and _needs_world_web_lookup(prompt))
+        if is_sensitive:
+            # On sensitive turns, native web search is off and delegated lookup only runs
+            # with the companion-built typed question (never pixels or model-supplied text).
+            delegate_web_lookup = bool(web_research and tier != "scout" and bool(typed_q) and bool(scout_model))
+            effective_web_research = delegate_web_lookup
+        else:
+            delegate_web_lookup = bool(
+                web_research
+                and tier != "scout"
+                and scout_model
+                and scout_model != model
+            )
+            effective_web_research = web_research
+        force_web_lookup_first = bool(
+            delegate_web_lookup
+            and tier == "main"
+            and _force_web_lookup_first(prompt, tool_runtime, question=raw_q, has_image=bool(image_b64))
+        )
         tools = _anthropic_tools_payload(
             tool_runtime,
-            web_research=web_research,
+            web_research=effective_web_research,
             schema=schema,
             delegate_web_lookup=delegate_web_lookup,
+            allow_native_web_search=(not is_sensitive),
         )
 
         usage_totals = {
@@ -936,6 +1175,8 @@ class DirectAPIRunner:
                 elif force_web_lookup_first and round_idx == 0:
                     body["tool_choice"] = {"type": "tool", "name": WEB_LOOKUP_TOOL_NAME}
             payload_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            if callable(pre_send_check) and not pre_send_check():
+                raise APITurnCancelledError("Turn cancelled — destination or sharing changed.")
             status, resp_headers, raw = self.transport("POST", url, headers, payload_bytes, timeout)
             gw = _extract_gateway_headers(resp_headers)
             if gw:
@@ -944,7 +1185,7 @@ class DirectAPIRunner:
                     has_gateway_turn_cost = True
                 gateway_info.update(gw)
             if status >= 400:
-                _raise_for_http_error(status, resp_headers, raw, secret=api_key)
+                _raise_for_http_error(status, resp_headers, raw, secret=api_key, sensitive=is_sensitive)
             try:
                 resp = json.loads(raw.decode("utf-8"))
             except (ValueError, UnicodeError):
@@ -1003,7 +1244,8 @@ class DirectAPIRunner:
                     cname = str(call.get("name") or "")
                     cinput = call.get("input")
                     if cname == WEB_LOOKUP_TOOL_NAME and delegate_web_lookup:
-                        if web_lookups_used >= MAX_WEB_LOOKUPS_PER_TURN:
+                        # Sensitive lookups always repeat the same forced query.
+                        if web_lookups_used >= (1 if is_sensitive else MAX_WEB_LOOKUPS_PER_TURN):
                             res_text = json.dumps({
                                 "error": "Web lookup limit reached for this turn. Answer with what you have.",
                             })
@@ -1016,7 +1258,10 @@ class DirectAPIRunner:
                                 access_mode=access_mode,
                                 scout_model=scout_model,
                                 arguments=cinput,
+                                forced_query=(search_context.query(typed_q) if search_context else
+                                              typed_q if is_sensitive else None),
                                 timeout=min(timeout, 60.0),
+                                pre_send_check=pre_send_check,
                             )
                             if sub_usage:
                                 usage_totals["input_tokens"] += int(sub_usage.get("input_tokens") or 0)
@@ -1053,9 +1298,18 @@ class DirectAPIRunner:
             raise APIError("The AI API did not return a complete answer.")
 
         if tier == "main" and history_path is not None and final_text:
-            stored_user = (f"[screenshot inspected]\n{prompt}" if image_b64 else prompt)
+            if voice_sensitive:
+                prefix = "[screenshot inspected] [voice context used]" if image_b64 else "[voice context used]"
+                stored_user = f"{prefix}\n{raw_q}" if raw_q else prefix
+                stored_assistant = "[reply to voice-context turn — not saved]"
+            elif image_b64:
+                stored_user = f"[screenshot inspected]\n{raw_q}" if raw_q else "[screenshot inspected]"
+                stored_assistant = final_text
+            else:
+                stored_user = prompt
+                stored_assistant = final_text
             history.append({"role": "user", "text": stored_user})
-            history.append({"role": "assistant", "text": final_text})
+            history.append({"role": "assistant", "text": stored_assistant})
             _save_session_history(history_path, history)
 
         if has_gateway_turn_cost:
@@ -1081,11 +1335,18 @@ class DirectAPIRunner:
         access_mode: str,
         scout_model: str,
         arguments: object,
+        forced_query: str | None = None,
         timeout: float,
+        pre_send_check=None,
     ) -> tuple[str, bool, dict | None, dict | None]:
         """Run one compact web_search turn on the fast scout model (e.g. Haiku) for a Sonnet parent turn."""
-        args = arguments if isinstance(arguments, dict) else {}
-        query = str(args.get("query") or "").strip()[:400]
+        if callable(pre_send_check) and not pre_send_check():
+            raise APITurnCancelledError("Turn cancelled — destination or sharing changed.")
+        if forced_query is not None:
+            query = _companion_sensitive_query(forced_query)
+        else:
+            args = arguments if isinstance(arguments, dict) else {}
+            query = str(args.get("query") or "").strip()[:400]
         if not query:
             return json.dumps({"error": "Provide a non-empty WoW lookup query."}), True, None, None
         try:
@@ -1104,8 +1365,9 @@ class DirectAPIRunner:
                 history_path=None,
                 max_tokens=600,
                 timeout=timeout,
+                pre_send_check=pre_send_check,
             )
-        except (APIAuthError, APIBudgetError):
+        except (APIAuthError, APIBudgetError, APITurnCancelledError):
             raise
         except APIError as err:
             return json.dumps({"error": redact_secrets(str(err))[:300]}), True, None, None
@@ -1131,6 +1393,7 @@ class DirectAPIRunner:
         schema: dict | None,
         max_tokens: int,
         timeout: float,
+        pre_send_check=None,
     ) -> dict:
         """Run a single OpenAI Responses API turn (supports native web_search + strict JSON schema + store=False)."""
         url = _openai_endpoint(cfg["base_url"], "responses")
@@ -1167,6 +1430,8 @@ class DirectAPIRunner:
             }
 
         payload_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        if callable(pre_send_check) and not pre_send_check():
+            raise APITurnCancelledError("Turn cancelled — destination or sharing changed.")
         status, resp_headers, raw = self.transport("POST", url, headers, payload_bytes, timeout)
         gateway_info = _extract_gateway_headers(resp_headers)
         if status >= 400:
@@ -1248,15 +1513,26 @@ class DirectAPIRunner:
         access_mode: str,
         scout_model: str,
         arguments: object,
+        forced_query: str | None = None,
         timeout: float,
+        pre_send_check=None,
     ) -> tuple[str, bool, dict | None, dict | None]:
         """Run one compact web_search lookup via OpenAI Responses API on the fast scout model."""
-        args = arguments if isinstance(arguments, dict) else {}
-        query = str(args.get("query") or "").strip()[:400]
+        if callable(pre_send_check) and not pre_send_check():
+            raise APITurnCancelledError("Turn cancelled — destination or sharing changed.")
+        if forced_query is not None:
+            query = _companion_sensitive_query(forced_query)
+        else:
+            args = arguments if isinstance(arguments, dict) else {}
+            query = str(args.get("query") or "").strip()[:400]
         if not query:
             return json.dumps({"error": "Provide a non-empty WoW lookup query."}), True, None, None
         try:
-            sub = self._run_openai_responses(
+            # OpenRouter exposes its web plugin through Chat Completions. Give it only
+            # the isolated scout request, never the parent's messages, tools or image.
+            router = urllib.parse.urlsplit(cfg["base_url"]).hostname == "openrouter.ai"
+            lookup = self._run_openai if router else self._run_openai_responses
+            sub = lookup(
                 cfg=cfg,
                 api_key=api_key,
                 access_mode=access_mode,
@@ -1268,8 +1544,10 @@ class DirectAPIRunner:
                 schema=None,
                 max_tokens=600,
                 timeout=timeout,
+                pre_send_check=pre_send_check,
+                **({"image_b64": None, "tool_runtime": None, "history_path": None} if router else {}),
             )
-        except (APIAuthError, APIBudgetError):
+        except (APIAuthError, APIBudgetError, APITurnCancelledError):
             raise
         except APIError as err:
             return json.dumps({"error": redact_secrets(str(err))[:300]}), True, None, None
@@ -1291,6 +1569,10 @@ class DirectAPIRunner:
         model: str,
         prompt: str,
         system_prompt: str,
+        question: str | None = None,
+        search_context: SearchContext | None = None,
+        sensitive: bool = False,
+        voice_sensitive: bool = False,
         image_b64: str | None,
         web_research: bool,
         schema: dict | None,
@@ -1298,13 +1580,22 @@ class DirectAPIRunner:
         history_path: Path | None,
         max_tokens: int,
         timeout: float,
+        pre_send_check=None,
     ) -> dict:
         url = _openai_endpoint(cfg["base_url"], "chat/completions")
         host = urllib.parse.urlsplit(url).netloc.lower()
         responses_capable = _supports_openai_responses(cfg, access_mode, host)
+        raw_q = _resolve_question(prompt, question)
+        is_sensitive = bool(sensitive or image_b64)
+        # On sensitive turns, NEVER fall back to prompt extraction when trusted `question` is absent.
+        typed_q = (
+            _companion_sensitive_query(question if question is not None else "")
+            if is_sensitive
+            else _companion_sensitive_query(raw_q)
+        )
 
         # OpenAI Direct / OpenAI Gateway scouts with web_research use native Responses API web_search!
-        if tier == "scout" and web_research and responses_capable and tool_runtime is None and not image_b64:
+        if tier == "scout" and web_research and responses_capable and tool_runtime is None and not is_sensitive:
             return self._run_openai_responses(
                 cfg=cfg,
                 api_key=api_key,
@@ -1317,6 +1608,7 @@ class DirectAPIRunner:
                 schema=schema,
                 max_tokens=max_tokens,
                 timeout=timeout,
+                pre_send_check=pre_send_check,
             )
 
         headers = {
@@ -1329,7 +1621,7 @@ class DirectAPIRunner:
             headers["X-Title"] = "WoW Forever Helper"
         if access_mode == "sponsored" or cfg["preset"] == "gateway":
             headers["X-WFH-Tier"] = tier
-            if web_research and "openrouter.ai" in host:
+            if web_research and "openrouter.ai" in host and not is_sensitive:
                 headers["X-WFH-Web-Research"] = "1"
 
         sys_text = system_prompt or (
@@ -1352,8 +1644,18 @@ class DirectAPIRunner:
         else:
             messages.append({"role": "user", "content": prompt})
 
-        delegate_web_lookup = bool(web_research and responses_capable and tier != "scout" and schema is None)
-        force_web_lookup_first = bool(delegate_web_lookup and tier == "main" and _needs_world_web_lookup(prompt))
+        delegate_web_lookup = bool(
+            web_research
+            and (responses_capable or (is_sensitive and urllib.parse.urlsplit(url).hostname == "openrouter.ai"))
+            and tier != "scout"
+            and schema is None
+            and (not is_sensitive or bool(typed_q))
+        )
+        force_web_lookup_first = bool(
+            delegate_web_lookup
+            and tier == "main"
+            and _force_web_lookup_first(prompt, tool_runtime, question=raw_q, has_image=bool(image_b64))
+        )
         scout_model = self._model_for_tier(cfg, "scout")
         tools = _openai_tools_payload(tool_runtime, include_web_lookup=delegate_web_lookup)
         usage_totals = {
@@ -1394,10 +1696,12 @@ class DirectAPIRunner:
                         "schema": deepcopy(schema),
                     },
                 }
-            if web_research and "openrouter.ai" in host:
+            if web_research and "openrouter.ai" in host and not is_sensitive:
                 body["plugins"] = [{"id": "web", "max_results": 3}]
 
             payload_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            if callable(pre_send_check) and not pre_send_check():
+                raise APITurnCancelledError("Turn cancelled — destination or sharing changed.")
             status, resp_headers, raw = self.transport("POST", url, headers, payload_bytes, timeout)
             gw = _extract_gateway_headers(resp_headers)
             if gw:
@@ -1406,7 +1710,7 @@ class DirectAPIRunner:
                     has_gateway_turn_cost = True
                 gateway_info.update(gw)
             if status >= 400:
-                _raise_for_http_error(status, resp_headers, raw, secret=api_key)
+                _raise_for_http_error(status, resp_headers, raw, secret=api_key, sensitive=is_sensitive)
             try:
                 resp = json.loads(raw.decode("utf-8"))
             except (ValueError, UnicodeError):
@@ -1420,7 +1724,7 @@ class DirectAPIRunner:
             cached = int(details.get("cached_tokens") or 0)
             r_in = max(0, prompt_toks - cached)
             r_out = int(usage.get("completion_tokens") or 0)
-            r_searches = 1 if (web_research and "openrouter.ai" in host and round_idx == 0) else 0
+            r_searches = 1 if (web_research and "openrouter.ai" in host and not is_sensitive and round_idx == 0) else 0
             usage_totals["input_tokens"] += r_in
             usage_totals["cached_tokens"] += cached
             usage_totals["output_tokens"] += r_out
@@ -1465,7 +1769,8 @@ class DirectAPIRunner:
                         except ValueError:
                             parsed_args = {}
                     if name == WEB_LOOKUP_TOOL_NAME and delegate_web_lookup:
-                        if web_lookups_used >= MAX_WEB_LOOKUPS_PER_TURN:
+                        # Sensitive lookups always repeat the same forced query.
+                        if web_lookups_used >= (1 if is_sensitive else MAX_WEB_LOOKUPS_PER_TURN):
                             res_text = json.dumps({
                                 "error": "Web lookup limit reached for this turn. Answer with what you have.",
                             })
@@ -1477,7 +1782,10 @@ class DirectAPIRunner:
                                 access_mode=access_mode,
                                 scout_model=scout_model,
                                 arguments=parsed_args,
+                                forced_query=(search_context.query(typed_q) if search_context else
+                                              typed_q if is_sensitive else None),
                                 timeout=min(timeout, 60.0),
+                                pre_send_check=pre_send_check,
                             )
                             if sub_usage:
                                 usage_totals["input_tokens"] += int(sub_usage.get("input_tokens") or 0)
@@ -1506,9 +1814,18 @@ class DirectAPIRunner:
             raise APIError("The AI API did not return a complete answer.")
 
         if tier == "main" and history_path is not None and final_text:
-            stored_user = (f"[screenshot inspected]\n{prompt}" if image_b64 else prompt)
+            if voice_sensitive:
+                prefix = "[screenshot inspected] [voice context used]" if image_b64 else "[voice context used]"
+                stored_user = f"{prefix}\n{raw_q}" if raw_q else prefix
+                stored_assistant = "[reply to voice-context turn — not saved]"
+            elif image_b64:
+                stored_user = f"[screenshot inspected]\n{raw_q}" if raw_q else "[screenshot inspected]"
+                stored_assistant = final_text
+            else:
+                stored_user = prompt
+                stored_assistant = final_text
             history.append({"role": "user", "text": stored_user})
-            history.append({"role": "assistant", "text": final_text})
+            history.append({"role": "assistant", "text": stored_assistant})
             _save_session_history(history_path, history)
 
         if has_gateway_turn_cost:

@@ -26,7 +26,11 @@ PYTHON_DENY = re.compile(
 )
 
 # Addon Lua: anything that casts, moves, targets, chats, trades, accepts, equips, changes settings,
-# or executes code. The addon only reads state into SavedVariables.
+# or executes code. The addon only reads state into SavedVariables. One exception (operator request,
+# 2026-12-09): after the player types /wdj, the companion addon selects Dungeon Journal tiers, instances,
+# encounters, a difficulty and loot filters only to read them, then puts back the tier, difficulty and
+# filters. The journal's selected instance and encounter have no read call; they are put back only when
+# the game's own journal window exists. This list is unchanged by that exception.
 LUA_DENY = re.compile(
     r"\b(CastSpell\w*|CastPetAction|RunMacro\w*|RunScript|RunBinding|SendChatMessage|SendMail|"
     r"UseAction|UseContainerItem|UseInventoryItem|C_Container\.UseContainerItem|"

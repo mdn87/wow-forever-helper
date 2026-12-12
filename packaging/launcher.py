@@ -17,6 +17,18 @@ def dispatch(argv: list[str]) -> int:
         return int(cli_main(["chat"]) or 0)
 
     head = argv[0]
+    if head == "--internal-smoke-imports":
+        # Test the actual frozen import graph without creating a window, opening devices,
+        # reading game data or starting any agent.
+        from importlib.util import find_spec
+        from wow_helper import active_window, voice_transcript_ui
+        from wow_helper.feedback import app_version
+        if len(argv) != 2 or not getattr(sys, "frozen", False) or app_version() != argv[1]:
+            return 2
+        if any(find_spec(name) for name in ("sounddevice", "faster_whisper", "ctranslate2")):
+            return 3
+        return 0
+
     if head == "--internal-capture":
         from wow_helper import screen_capture
         old_argv = sys.argv

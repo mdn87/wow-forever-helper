@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 
@@ -307,6 +308,94 @@ def probe_provider(provider, *, runner=None, codex_exe=None, claude_cmd=None):
             "Manual links only — automatic browser link opening is not supported on Agy CLI sessions.",
         )
     return ProbeResult(False, "", "Unsupported provider.")
+
+
+def probe_text_lookup(provider, command, *, runner=None):
+    """Require all isolation flags for an independent search, even on an older PC."""
+    if provider not in ("claude", "codex"):
+        return False
+    version = (_run_probe(command + ["--version"], runner=runner) or "").strip()
+    if not version:
+        return False
+    key = ("text_lookup", provider, tuple(command), version[:80], PROTOCOL_VERSION)
+    if key in _PROBE_CACHE:
+        return _PROBE_CACHE[key]
+
+    def supports(args, flags):
+        output = _run_probe(command + args, runner=runner) or ""
+        return all(re.search(r"(?:^|\s)" + re.escape(flag) + r"(?=[\s,=]|$)", output) for flag in flags)
+
+    if provider == "claude":
+        ok = supports(["--help"], ("--no-session-persistence", "--setting-sources",
+                      "--disable-slash-commands", "--strict-mcp-config", "--mcp-config",
+                      "--permission-mode", "--permission-prompts", "--tools", "--allowedTools"))
+    else:
+        ok = (supports(["--help"], ("--search", "--disable", "--sandbox", "--ask-for-approval"))
+              and supports(["exec", "--help"], ("--ignore-user-config", "--ephemeral", "--skip-git-repo-check"))
+              and supports(["features", "list"], ("shell_tool", "apps", "memories")))
+    _PROBE_CACHE[key] = ok
+    return ok
+
+
+def probe_codex_resume_image(*, runner=None, codex_exe=None):
+    """Cached local probe checking whether `codex exec resume` supports `--image`."""
+    try:
+        exe = [codex_exe() if codex_exe else codex_executable()]
+    except ChatError:
+        return False
+    ver_out = _run_probe(exe + ["--version"], runner=runner)
+    if ver_out is None:
+        return False
+    version = ver_out.strip().splitlines()[0][:80] if ver_out.strip() else "unknown"
+    cache_key = ("codex_resume_image", tuple(exe), version, PROTOCOL_VERSION)
+    if cache_key in _PROBE_CACHE:
+        return bool(_PROBE_CACHE[cache_key])
+    resume_help = _run_probe(exe + ["exec", "resume", "--help"], runner=runner) or ""
+    ok = bool(re.search(r"(?:^|\s)--image(?:\s|,|=|$)", resume_help))
+    _PROBE_CACHE[cache_key] = ok
+    return ok
+
+
+def probe_claude_no_session_persistence(*, runner=None, claude_cmd=None):
+    """Cached local probe checking whether `claude` supports `--no-session-persistence` and `--strict-mcp-config`."""
+    from .agent_sessions import claude_command
+    try:
+        cmd = list(claude_cmd() if claude_cmd else claude_command())
+    except ChatError:
+        return False
+    ver_out = _run_probe(cmd + ["--version"], runner=runner)
+    if ver_out is None:
+        return False
+    version = ver_out.strip().splitlines()[0][:80] if ver_out.strip() else "unknown"
+    cache_key = ("claude_no_session_persistence", tuple(cmd), version, PROTOCOL_VERSION)
+    if cache_key in _PROBE_CACHE:
+        return bool(_PROBE_CACHE[cache_key])
+    help_out = _run_probe(cmd + ["--help"], runner=runner) or ""
+    ok = (
+        bool(re.search(r"(?:^|\s)--no-session-persistence(?:\s|,|=|$)", help_out))
+        and bool(re.search(r"(?:^|\s)--strict-mcp-config(?:\s|,|=|$)", help_out))
+    )
+    _PROBE_CACHE[cache_key] = ok
+    return ok
+
+
+def probe_codex_ephemeral(*, runner=None, codex_exe=None):
+    """Cached local probe checking whether `codex exec` supports `--ephemeral`."""
+    try:
+        exe = [codex_exe() if codex_exe else codex_executable()]
+    except ChatError:
+        return False
+    ver_out = _run_probe(exe + ["--version"], runner=runner)
+    if ver_out is None:
+        return False
+    version = ver_out.strip().splitlines()[0][:80] if ver_out.strip() else "unknown"
+    cache_key = ("codex_ephemeral", tuple(exe), version, PROTOCOL_VERSION)
+    if cache_key in _PROBE_CACHE:
+        return bool(_PROBE_CACHE[cache_key])
+    exec_help = _run_probe(exe + ["exec", "--help"], runner=runner) or ""
+    ok = bool(re.search(r"(?:^|\s)--ephemeral(?:\s|,|=|$)", exec_help))
+    _PROBE_CACHE[cache_key] = ok
+    return ok
 
 
 def effective_session_state(storage, provider, session_id, meta, *,

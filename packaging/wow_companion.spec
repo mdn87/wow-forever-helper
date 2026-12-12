@@ -7,8 +7,10 @@ Optional heavy local-Whisper voice dependencies (`faster-whisper`, `sounddevice`
 excluded from the base tester bundle to keep download size compact.
 """
 
+from importlib import metadata
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
+import tomllib
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules, copy_metadata
 
 SPEC_DIR = Path(SPECPATH).resolve()
 REPO_ROOT = SPEC_DIR.parent
@@ -40,13 +42,29 @@ hiddenimports = [
 
 datas += collect_data_files("tzdata")
 
-try:
-    wc_datas, wc_binaries, wc_hidden = collect_all("windows_capture")
-    datas += wc_datas
-    binaries += wc_binaries
-    hiddenimports += wc_hidden
-except Exception:
-    pass
+# The frozen app reads its own version from this package metadata (wow_helper.feedback.app_version),
+# and the in-app updater compares that version with the latest release. Stale metadata would make
+# the app offer the release it already runs, so the build stops unless it matches pyproject.toml.
+PROJECT_VERSION = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+if metadata.version("wow-forever-helper") != PROJECT_VERSION:
+    raise SystemExit("The installed wow-forever-helper metadata does not match pyproject.toml. "
+                     "Reinstall the package (pip install -e .) and build again.")
+datas += copy_metadata("wow-forever-helper")
+
+for _cap_pkg in ("windows_capture", "cv2", "numpy"):
+    try:
+        _pkg_datas, _pkg_binaries, _pkg_hidden = collect_all(
+            _cap_pkg,
+            filter_submodules=lambda name: "tests" not in name.split(".") and not name.endswith("_tests"),
+            exclude_datas=["**/tests/**", "**/*_tests.*"],
+        )
+    except Exception as _err:
+        raise SystemExit(
+            f"Required capture dependency '{_cap_pkg}' could not be collected for the Windows bundle: {_err}"
+        ) from _err
+    datas += _pkg_datas
+    binaries += _pkg_binaries
+    hiddenimports += _pkg_hidden
 
 excludes = [
     "pytest",
@@ -55,7 +73,6 @@ excludes = [
     "ctranslate2",
     "sounddevice",
     "lupa",
-    "numpy",
     "scipy",
     "torch",
     "matplotlib",
@@ -77,6 +94,15 @@ a = Analysis(
 )
 
 pyz = PYZ(a.pure)
+
+# Pip's installation provenance can contain an absolute path to the build checkout.
+a.datas = [item for item in a.datas if Path(item[0]).name != "direct_url.json"]
+def runtime_file(item):
+    path = Path(item[0])
+    return not ("numpy" in path.parts and path.name.split(".")[0].endswith("_tests"))
+
+a.binaries = list(filter(runtime_file, a.binaries))
+a.datas = list(filter(runtime_file, a.datas))
 
 exe = EXE(
     pyz,
