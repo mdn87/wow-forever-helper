@@ -231,6 +231,12 @@ def test_play_panel_retains_draft_and_staged_frame_across_both_actions(desktop, 
     clock, runner = Clock(1000), RecordingRunner()
     manager = _manager(tk, parent, tmp_path, runner, clock=clock)
     win = manager.window
+
+    def wait_for_reply(count):
+        # The fake runner records a call before the engine saves the reply. Tk may
+        # still be showing the previous idle state until it drains the busy events.
+        _wait(win, lambda: len(runner.calls) == count and not win.engine._main_inflight and not win._main_busy)
+
     try:
         _pump(win)
         win.engine.capture_fn = lambda flavor: Image.new("RGB", (160, 90), "white")
@@ -254,7 +260,7 @@ def test_play_panel_retains_draft_and_staged_frame_across_both_actions(desktop, 
         assert "Another task" in win.play.title.cget("text")
         assert runner.calls == [] and not win.engine.armed
         win.play.ask.invoke()
-        _wait(win, lambda: len(runner.calls) == 1 and not win._main_busy)
+        wait_for_reply(1)
         assert "Another task" in runner.calls[0]["prompt"]
         win.prep_button.invoke()
         win.play.ask.invoke()
@@ -264,7 +270,7 @@ def test_play_panel_retains_draft_and_staged_frame_across_both_actions(desktop, 
         win.play.roles.event_generate("<<ComboboxSelected>>")
         assert "mana" in win.play.detail.cget("text")
         win.play.ask.invoke()
-        _wait(win, lambda: len(runner.calls) == 2 and not win._main_busy)
+        wait_for_reply(2)
         assert "Example Depths" in runner.calls[1]["prompt"] and "dispels" in runner.calls[1]["prompt"]
         assert all(call["image_path"] is None for call in runner.calls)
         assert staged.is_file() and win.editor.get("1.0", "end-1c") == "Unsent example"
@@ -278,7 +284,7 @@ def test_play_panel_retains_draft_and_staged_frame_across_both_actions(desktop, 
         win.play.location.insert(0, "Level 12, Example Vale")
         win.play.restyle()
         win.play.ask.invoke()
-        _wait(win, lambda: len(runner.calls) == 3 and not win._main_busy)
+        wait_for_reply(3)
         assert "Example Vale" in runner.calls[-1]["prompt"] and "15 minutes" in runner.calls[-1]["prompt"]
         assert runner.calls[-1]["image_path"] is None and staged.is_file()
         win.set_advanced_mode(True)
