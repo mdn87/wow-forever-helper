@@ -1343,6 +1343,14 @@ class ActiveCompanionEngine:
             "session_id": cur.session_id,
         }
 
+    def _native_session_id(self, provider):
+        # Older files record the provider at session creation, which may differ from the
+        # CLI that issued the ID. Start fresh if ownership is unknown. Keep the local chat.
+        meta = self.meta or {}
+        if provider in ("claude", "codex", "agy") and meta.get("agent_session_provider") == provider:
+            return meta.get("agent_session_id")
+        return None
+
     def check_image_delivery(self, *, native_id=None, tier="main"):
         """Check whether the active destination can receive pixels before capture or send."""
         if self.is_api_mode:
@@ -3917,7 +3925,9 @@ class ActiveCompanionEngine:
         wants_image = (lease is not None) or need_fresh_capture
         will_be_voice = bool(self.share_voice_chat or is_answer60 or voice_card_id)
         if wants_image:
-            native_id = None if (force_fresh_thread or will_be_voice) else (self.meta.get("agent_session_id") if self.meta else None)
+            native_id = None if (force_fresh_thread or will_be_voice) else self._native_session_id(
+                self.destination_snapshot().provider
+            )
             delivery = self.check_image_delivery(native_id=native_id, tier="main")
             if not delivery["supported"]:
                 if lease is not None:
@@ -4214,12 +4224,12 @@ class ActiveCompanionEngine:
         api_mode = turn_access_mode in ("sponsored", "byok")
         simple = self.simple_mode
         waypoint_mode = self.config.get("waypoint_mode", "wpin")
+        turn_dest = ticket.destination if ticket is not None else self.destination_snapshot()
         # Voice-bearing CLI turns run strictly one-shot (no --resume) so provider threads never retain voice.
-        native_id = None if (force_fresh_thread or (is_voice_sensitive and not api_mode)) else self.meta.get("agent_session_id")
+        native_id = None if (force_fresh_thread or is_voice_sensitive) else self._native_session_id(turn_dest.provider)
         first_turn = (not bool(native_id)) if not api_mode else False
         is_sensitive = bool(image_path or is_voice_sensitive)
         allowed_tools = allowed_tools_for_turn(sensitive=is_sensitive, simple_mode=simple)
-        turn_dest = ticket.destination if ticket is not None else self.destination_snapshot()
         turn_origin = ticket.origin if ticket is not None else (
             origin if (isinstance(origin, str) and origin in VALID_ORIGINS) else ORIGIN_LOCAL
         )
@@ -4472,8 +4482,8 @@ class ActiveCompanionEngine:
                 if not self._closed and self.meta["id"] == session_id:
                     if res.get("lookup_notice"):
                         self._emit("notice", text=res["lookup_notice"])
-                    if res.get("native_id") and not is_voice_sensitive:
-                        self.meta["agent_session_id"] = res["native_id"]
+                    if res.get("native_id") and not is_voice_sensitive and not api_mode:
+                        self.meta.update(agent_session_id=res["native_id"], agent_session_provider=turn_provider)
                     if is_voice_sensitive:
                         self._append_transcript("assistant", "[reply to voice-context turn — not saved]", voice_derived=True)
                     else:

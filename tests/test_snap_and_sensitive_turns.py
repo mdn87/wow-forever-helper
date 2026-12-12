@@ -670,6 +670,8 @@ def test_section_1_4_unsupported_routes_preserve_chip_and_prompt_cleanly(tmp_pat
     try:
         engine.set_access_settings(access_mode="byos", provider="codex")
         engine.meta["agent_session_id"] = "00000000-0000-0000-0000-000000000000"
+        assert engine._native_session_id("codex") is None  # Legacy file, unknown ID owner.
+        engine.meta["agent_session_provider"] = "codex"
         engine.stage_snap_async()
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline and engine.snap_stage.current() is None:
@@ -1079,6 +1081,8 @@ def test_section_1_2a_and_1_6_ui_retry_destination_prompt_and_typing_during_capt
         caps_before_retry = capture_count[0]
 
         # Change destination before clicking Retry -> prompts first and does NOT send silently!
+        assert win.engine.meta["agent_session_provider"] == "claude"
+        win.engine._probe_codex_resume_fn = lambda: False
         win.engine.set_access_settings(access_mode="byos", provider="codex")
         _pump(win, steps=4)
         calls_before = len(runner.calls)
@@ -1093,6 +1097,9 @@ def test_section_1_2a_and_1_6_ui_retry_destination_prompt_and_typing_during_capt
         assert len(runner.calls) == calls_before + 1
         assert capture_count[0] == caps_before_retry + 1
         assert runner.calls[-1]["image_path"] is not None
+        assert runner.calls[-1]["provider"] == "codex"
+        assert runner.calls[-1]["native_id"] is None
+        assert win.engine.meta["agent_session_provider"] == "codex"
 
         # Text-only failure (with snap_on_send OFF -> then turned ON) stays text-only on Retry!
         win.set_snap_on_send(False)
@@ -1107,6 +1114,7 @@ def test_section_1_2a_and_1_6_ui_retry_destination_prompt_and_typing_during_capt
         _pump(win, steps=15)
         assert capture_count[0] == caps_before_plain_retry
         assert runner.calls[-1]["image_path"] is None
+        assert runner.calls[-1]["native_id"] == win.engine.meta["agent_session_id"] is not None
 
         # Simple chat mode hides Quick take even when a snap is staged, but keeps Snap + chip!
         win.set_simple_mode(True)

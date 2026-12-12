@@ -8,6 +8,8 @@ Open **WoW Companion** for the main window. A quick session can be as simple as 
 
 Fresh installs open in **Beginner mode**. Older settings may open in Advanced. To return to the middle mode, turn off **Advanced mode** and **Simple chat mode**. Press **Ctrl+K** to find any available command.
 
+Upgrading from v0.1.7 or earlier? Download the installer once. Your saved local chats stay available. The first CLI reply in an older chat starts a fresh provider conversation because earlier versions did not record which CLI issued the conversation ID.
+
 - **What next?** picks one relaxed task from your saved quest log. It favors local hand-ins and manageable solo objectives. **Another** cycles locally. **Ask for directions** sends a question. If the snapshot is missing or over 15 minutes old, enter your level and zone for a short outing, or type `/reload` in WoW with the addon enabled and click **Sync**.
 - **Dungeon prep** takes a dungeon or boss name and your role. **Ask for prep** requests your job, up to two warning signs with responses and a tip to share. **Local journal** opens the saved journal without an AI request. These shortcuts leave the draft and any staged snap alone.
 - **Settings** groups commands under **Game & setup**, **Voice & gear**, **Scouts & privacy**, **Appearance** and **Modes & help**. The observer is optional. **Simple chat** (`--simple`) starts fresh on launch or relog. **Advanced mode** exposes more controls. **Legacy** (`--legacy`) opens the earlier Play/Dev workspace.
