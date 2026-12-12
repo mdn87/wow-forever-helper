@@ -310,6 +310,33 @@ def probe_provider(provider, *, runner=None, codex_exe=None, claude_cmd=None):
     return ProbeResult(False, "", "Unsupported provider.")
 
 
+def probe_text_lookup(provider, command, *, runner=None):
+    """Require all isolation flags for an independent search, even on an older PC."""
+    if provider not in ("claude", "codex"):
+        return False
+    version = (_run_probe(command + ["--version"], runner=runner) or "").strip()
+    if not version:
+        return False
+    key = ("text_lookup", provider, tuple(command), version[:80], PROTOCOL_VERSION)
+    if key in _PROBE_CACHE:
+        return _PROBE_CACHE[key]
+
+    def supports(args, flags):
+        output = _run_probe(command + args, runner=runner) or ""
+        return all(re.search(r"(?:^|\s)" + re.escape(flag) + r"(?=[\s,=]|$)", output) for flag in flags)
+
+    if provider == "claude":
+        ok = supports(["--help"], ("--no-session-persistence", "--setting-sources",
+                      "--disable-slash-commands", "--strict-mcp-config", "--mcp-config",
+                      "--permission-mode", "--permission-prompts", "--tools", "--allowedTools"))
+    else:
+        ok = (supports(["--help"], ("--search", "--disable", "--sandbox", "--ask-for-approval"))
+              and supports(["exec", "--help"], ("--ignore-user-config", "--ephemeral", "--skip-git-repo-check"))
+              and supports(["features", "list"], ("shell_tool", "apps", "memories")))
+    _PROBE_CACHE[key] = ok
+    return ok
+
+
 def probe_codex_resume_image(*, runner=None, codex_exe=None):
     """Cached local probe checking whether `codex exec resume` supports `--image`."""
     try:

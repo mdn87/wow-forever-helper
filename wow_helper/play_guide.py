@@ -14,6 +14,24 @@ _LOCAL = re.compile(r"\b(here|nearby|near me|this (?:zone|area|map)|around me|wh
 _PERSONAL = re.compile(r"\b(my (?:level|class|spec|build|gear)|for me|should i|can i|what next|what do i do)\b", re.I)
 _QUEST = re.compile(r"\b(?:my|this|that|the current) quest\b", re.I)
 
+# Search vocabulary for Classic's outdoor zones and capitals. These constants, never
+# the addon's zone string, are eligible to leave the companion. ID reference:
+# https://warcraft.wiki.gg/wiki/UiMapID
+_CLASSIC_ZONES = {
+    1411: "Durotar", 1412: "Mulgore", 1413: "The Barrens",
+    1416: "Alterac Mountains", 1417: "Arathi Highlands", 1418: "Badlands", 1419: "Blasted Lands",
+    1420: "Tirisfal Glades", 1421: "Silverpine Forest", 1422: "Western Plaguelands",
+    1423: "Eastern Plaguelands", 1424: "Hillsbrad Foothills", 1425: "The Hinterlands",
+    1426: "Dun Morogh", 1427: "Searing Gorge", 1428: "Burning Steppes", 1429: "Elwynn Forest",
+    1430: "Deadwind Pass", 1431: "Duskwood", 1432: "Loch Modan", 1433: "Redridge Mountains",
+    1434: "Stranglethorn Vale", 1435: "Swamp of Sorrows", 1436: "Westfall", 1437: "Wetlands",
+    1438: "Teldrassil", 1439: "Darkshore", 1440: "Ashenvale", 1441: "Thousand Needles",
+    1442: "Stonetalon Mountains", 1443: "Desolace", 1444: "Feralas", 1445: "Dustwallow Marsh",
+    1446: "Tanaris", 1447: "Azshara", 1448: "Felwood", 1449: "Un'Goro Crater", 1450: "Moonglade",
+    1451: "Silithus", 1452: "Winterspring", 1453: "Stormwind City", 1454: "Orgrimmar",
+    1455: "Ironforge", 1456: "Thunder Bluff", 1457: "Darnassus", 1458: "Undercity",
+}
+
 
 def _game_id(value):
     return value if type(value) is int and 0 < value < 10_000_000 else None
@@ -106,7 +124,10 @@ class SearchContext:
             return ""
         terms = ["WoW", wtf.EDITION_LABELS.get(self.edition, "")]
         if _game_id(self.map_id):
-            terms.append(f"map ID {self.map_id}")
+            zone = _CLASSIC_ZONES.get(self.map_id) if self.edition in (
+                "_forever_", "_classic_beta_", "_classic_era_", "_classic_"
+            ) else None
+            terms.append(zone or f"map ID {self.map_id}")
         if _game_id(self.quest_id):
             terms.append(f"quest ID {self.quest_id}")
         if type(self.level) is int and 1 <= self.level <= 100:

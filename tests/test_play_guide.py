@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from wow_helper import active_engine, api_client, quests
+from wow_helper import active_engine, api_client, capabilities, quests
 from wow_helper.play_guide import PlayGuide, SearchContext, dungeon_question, play_guidance
 
 
@@ -67,10 +67,55 @@ def test_prep_requests_only_a_short_role_specific_brief():
             dungeon_question(name, role, "_forever_")
 
 
+def test_map_search_uses_only_known_zone_labels_and_named_drop_questions():
+    from dataclasses import replace
+
+    local = replace(guide(), map_id=1429)
+    question = "Where is the trainer near me?"
+    context = SearchContext.for_question(question, "_forever_", local, 1000)
+    assert context.query(question) == "WoW Classic Forever Elwynn Forest — " + question
+    assert "Elwynn Forest" not in replace(context, edition="_retail_").query(question)
+    assert "Forest" not in SearchContext.for_question("Where is a trainer?", "_forever_", local, 1000).query(question)
+    assert not api_client._force_web_lookup_first("", None, question="Where does this drop?", has_image=True)
+    assert api_client._force_web_lookup_first("", None, question="Where does Example Silk drop?", has_image=True)
+    assert active_engine._cli_model("codex", "sonnet") == ""
+    assert active_engine._cli_model("codex", "gpt-5.4") == "gpt-5.4"
+
+
+@pytest.mark.parametrize("provider,missing", [
+    ("claude", "--disable-slash-commands"), ("claude", "--setting-sources"),
+    ("codex", "--ignore-user-config"), ("codex", "shell_tool"),
+])
+def test_older_cli_missing_any_lookup_guard_cannot_search(provider, missing):
+    import subprocess
+
+    outputs = {
+        ("--help",): ("--no-session-persistence --setting-sources --disable-slash-commands --strict-mcp-config "
+                      "--mcp-config --permission-mode --permission-prompts --tools --allowedTools "
+                      "--search --disable --sandbox --ask-for-approval"),
+        ("exec", "--help"): "--ignore-user-config --ephemeral --skip-git-repo-check",
+        ("features", "list"): "shell_tool stable true\napps stable true\nmemories stable false",
+    }
+    version = "old"
+
+    def fake(cmd, **kwargs):
+        action = tuple(cmd[1:])
+        result = version if action == ("--version",) else outputs[action]
+        if version == "old":
+            result = result.replace(missing, "")
+        return subprocess.CompletedProcess(cmd, 0, stdout=result, stderr="")
+
+    capabilities.clear_probe_cache()
+    assert not capabilities.probe_text_lookup(provider, ["synthetic"], runner=fake)
+    version = "new"
+    assert capabilities.probe_text_lookup(provider, ["synthetic"], runner=fake)
+    capabilities.clear_probe_cache()
+
+
 @pytest.mark.parametrize("provider", ["claude", "codex"])
 def test_two_distinct_cli_requests_with_snap(tmp_path, monkeypatch, provider):
     runner = active_engine.ActiveTurnRunner(tmp_path)
-    runner.cli_runner._claude_ephemeral_fn = runner.cli_runner._codex_ephemeral_fn = lambda: True
+    monkeypatch.setattr(active_engine, "probe_text_lookup", lambda *a: True)
     monkeypatch.setattr(active_engine, "claude_command", lambda: ["claude"])
     monkeypatch.setattr(active_engine, "codex_executable", lambda: "codex")
     lookups, mains = [], []
@@ -95,6 +140,7 @@ def test_two_distinct_cli_requests_with_snap(tmp_path, monkeypatch, provider):
     assert "private" not in (text + str(args)).casefold()
     assert not set(args).intersection({"--resume", "resume", "--image", "prior", "Read", "--conversation"})
     assert ("--no-session-persistence" if provider == "claude" else "--ephemeral") in args
+    assert args[args.index("--model") + 1] == ("haiku" if provider == "claude" else "gpt-5.4-mini")
     if provider == "claude":
         assert args[args.index("--tools") + 1] == "WebSearch" and "--strict-mcp-config" in args
     else:
@@ -111,6 +157,19 @@ def test_two_distinct_cli_requests_with_snap(tmp_path, monkeypatch, provider):
     monkeypatch.setattr(active_engine, "_run_bounded_pipe_process", lambda *a, **k: (1, b"", b"private error"))
     runner.run_turn(**kwargs)
     assert "unverified" in mains[-1]["prompt"] and "private error" not in mains[-1]["prompt"]
+    def result(text):
+        return 0, json.dumps({"type": "result", "result": text}).encode(), b""
+
+    monkeypatch.setattr(active_engine, "_run_bounded_pipe_process", lambda *a, **k: result("An uncited hint"))
+    assert "unverified" in runner.run_turn(**kwargs)["lookup_notice"]
+    assert "An uncited hint" in mains[-1]["prompt"]
+    monkeypatch.setattr(active_engine, "_run_bounded_pipe_process",
+                        lambda *a, **k: result("x" * 3200 + "\nhttps://example.org/source"))
+    runner.run_turn(**kwargs)
+    assert "https://example.org/source" in mains[-1]["prompt"]
+    monkeypatch.setattr(active_engine, "probe_text_lookup", lambda *a: False)
+    monkeypatch.setattr(active_engine, "_run_bounded_pipe_process", lambda *a, **k: pytest.fail("unsafe lookup"))
+    assert "Update" in runner.run_turn(**kwargs)["lookup_notice"]
 
 
 @pytest.mark.parametrize("voice", [False, True])

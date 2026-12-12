@@ -84,7 +84,8 @@ def smoke_check_bundle(bundle_dir: Path) -> None:
         raise RuntimeError(f"Missing required bundled files: {', '.join(missing)}")
 
     before_files = _snapshot_tree(bundle_dir)
-    if any(name.endswith("/direct_url.json") or "/numpy/" in name and "/tests/" in name
+    if any(name.endswith("/direct_url.json") or "/numpy/" in name and (
+               "/tests/" in name or Path(name).name.split(".")[0].endswith("_tests"))
            for name in before_files):
         raise RuntimeError("The bundle includes pip installation paths or NumPy test data.")
 

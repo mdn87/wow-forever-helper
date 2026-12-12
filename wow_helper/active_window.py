@@ -10,7 +10,7 @@ import uuid
 import webbrowser
 
 from . import composer_state, reply_status, starters, wtf
-from .active_engine import ActiveCompanionEngine, apply_privacy_masks
+from .active_engine import ActiveCompanionEngine, CLI_LOOKUP_MODELS, apply_privacy_masks
 from .active_state import (
     ACTIVE_CONFIG_PATH,
     ACTIVE_DEFAULT_BOUNDS,
@@ -2402,7 +2402,7 @@ class ActiveCompanionWindow:
             elif will_attach and not voice_share and dest.provider in ("codex", "claude") and not (
                 simple and self.engine.simple_thinking == "quick"
             ):
-                line += " · Separate web lookup (text only, with game context)"
+                line += f" · Web via {CLI_LOOKUP_MODELS[dest.provider]} (text only, with game context)"
             elif will_attach and simple and self.engine.simple_thinking == "quick":
                 line += " · Quick skips web search"
             elif will_attach and not voice_share:

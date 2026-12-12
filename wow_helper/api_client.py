@@ -252,6 +252,11 @@ def _is_screen_only_question(question: str) -> bool:
     q = str(question or "").strip()
     if not q:
         return False
+    if re.fullmatch(
+        r"(?:where (?:does|can i get|do i find)|who drops|what drops) (?:this|that|it)"
+        r"(?: item| gear| mount| weapon)?(?: drop)?(?: from)?[?.! ]*", q, re.I
+    ):
+        return True
     return bool(_SCREEN_REFERENTIAL_RE.search(q) and not _EXPLICIT_WORLD_FACT_RE.search(q))
 
 

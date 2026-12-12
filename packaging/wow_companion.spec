@@ -55,8 +55,8 @@ for _cap_pkg in ("windows_capture", "cv2", "numpy"):
     try:
         _pkg_datas, _pkg_binaries, _pkg_hidden = collect_all(
             _cap_pkg,
-            filter_submodules=lambda name: "tests" not in name.split("."),
-            exclude_datas=["**/tests/**"],
+            filter_submodules=lambda name: "tests" not in name.split(".") and not name.endswith("_tests"),
+            exclude_datas=["**/tests/**", "**/*_tests.*"],
         )
     except Exception as _err:
         raise SystemExit(
@@ -97,6 +97,12 @@ pyz = PYZ(a.pure)
 
 # Pip's installation provenance can contain an absolute path to the build checkout.
 a.datas = [item for item in a.datas if Path(item[0]).name != "direct_url.json"]
+def runtime_file(item):
+    path = Path(item[0])
+    return not ("numpy" in path.parts and path.name.split(".")[0].endswith("_tests"))
+
+a.binaries = list(filter(runtime_file, a.binaries))
+a.datas = list(filter(runtime_file, a.datas))
 
 exe = EXE(
     pyz,
