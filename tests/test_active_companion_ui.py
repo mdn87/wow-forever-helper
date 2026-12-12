@@ -453,20 +453,21 @@ def test_beginner_mode_cutline_coach_soft_cap_smart_focus_and_live_roundtrip(des
     win = manager.window
     try:
         _pump(win, steps=8)
-        # 1. Fresh launch starts in Beginner Mode with hidden Mask/Snap and trimmed Settings menu.
+        # 1. Fresh launch starts in Beginner Mode with hidden Mask, visible Snap, and Beginner Settings menu.
         assert win.engine.advanced_mode is False
         assert win.engine.show_tooltips is True
         assert not win.mask_button.winfo_manager()
-        assert not win.snap_button.winfo_manager()
+        assert win.snap_button.winfo_manager()
         labels = _menu_labels(win.options_menu)
         assert labels[0] == "WoW setup & addon health…"
         assert "Live gear compare…  Ctrl+Alt+F9" in labels
         assert "Voice input…  Keypad -" in labels
         assert "Hands-free voice (Lugos Voice)…" in labels
+        assert "Privacy mask regions…" in labels
         assert "Show tooltips & tips" in labels
         assert "Advanced mode" in labels
         for hidden_label in (
-            "Research mode", "Map pins", "Privacy mask regions…",
+            "Research mode", "Map pins",
             "Switch / resume session…", "New Play session",
             "Session calibration review…", "Scout nearby now",
             "Allow post-fight combat log tool",
@@ -592,12 +593,12 @@ def test_beginner_mode_cutline_coach_soft_cap_smart_focus_and_live_roundtrip(des
         bar_children = list(win.toolbar.pack_slaves())
         assert bar_children.index(win.mask_button) < bar_children.index(win.observe_button)
 
-        # Return to Beginner -> masks & saved go_crazy preserved, menu rebuilds cleanly with valid Hide/Restart indices!
+        # Return to Beginner -> masks & saved go_crazy preserved, Snap stays visible, menu rebuilds cleanly!
         win.set_advanced_mode(False)
         win.refresh_menu()
         win.root.update()
         assert not win.mask_button.winfo_manager()
-        assert not win.snap_button.winfo_manager()
+        assert win.snap_button.winfo_manager()
         assert win.engine.config["preset"] == "go_crazy"
         assert win.engine.preset()["label"] == "Balanced"
         assert len(win.engine.config["privacy_masks"]) == 1
@@ -651,13 +652,10 @@ def test_beginner_handsfree_voice_refusals_mode_switch_tooltips_and_bugfixes(des
         # 1. Every Advanced-only spoken utterance returns the EXACT Decision #4 refusal and NEVER leaks to chat!
         advanced_only_phrases = [
             "press mask",
-            "press snap",
             "go crazy",
             "quiet mode",
             "balanced mode",
-            "snap once",
             "scout nearby now",
-            "open privacy mask regions",
             "open session calibration review",
             "open switch session",
             "open new play session",
@@ -676,9 +674,14 @@ def test_beginner_handsfree_voice_refusals_mode_switch_tooltips_and_bugfixes(des
 
         # Even with commands_only=True, Advanced-only utterances STILL return the exact Advanced-mode refusal!
         manager.handsfree.set_commands_only(True)
-        res = _say(manager, bridge_root, "open privacy mask regions")
+        res = _say(manager, bridge_root, "open session calibration review")
         assert res["status"] == "rejected" and res["detail"] == ADVANCED_MODE_REFUSAL
         manager.handsfree.set_commands_only(False)
+
+        # Spoken "take a snap" works in Beginner mode and stages locally without sending!
+        snap_res = _say(manager, bridge_root, "take a snap")
+        assert snap_res["status"] == "done" and "not sent" in snap_res["detail"].lower()
+        assert len(runner.calls) == initial_calls
 
         # 2. Beginner-retained features & new helpers succeed!
         assert _say(manager, bridge_root, "refresh snapshot")["status"] == "done"

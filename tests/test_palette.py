@@ -14,7 +14,7 @@ from wow_helper.palette import (
 )
 
 ADVANCED_ONLY = (
-    "Research mode", "Map pins", "Privacy mask regions…", "Switch / resume session…", "New Play session",
+    "Research mode", "Map pins", "Switch / resume session…", "New Play session",
     "Session calibration review…", "Scout nearby now", "Allow post-fight combat log tool",
 )
 

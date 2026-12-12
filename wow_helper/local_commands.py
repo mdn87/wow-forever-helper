@@ -13,7 +13,7 @@ import time
 
 from . import character, dungeon_journal, quests, savedvars, wtf
 
-NAMES = ("quests", "char", "character", "status", "addons", "notes", "copy", "dungeon", "boss", "update", "updates")
+NAMES = ("quests", "char", "character", "status", "addons", "notes", "copy", "dungeon", "boss", "update", "updates", "snap", "voice")
 # Commands the engine already answers; listed so a near miss can be pointed at them.
 KNOWN_ELSEWHERE = ("help", "feedback", "bug", "commands", "instructions", "memory", "wowcompanion")
 # Real game and addon chat commands that sit within the cutoff of a name above. Typed
@@ -28,6 +28,8 @@ READ_FAILED = "Snapshot could not be read."
 IN_GAME_ONLY = "Type /wdj in the game's chat, not here. Then /reload so the companion can read it."
 
 _PLAIN = re.compile(r"/(quests|character|char|status|copy)", re.IGNORECASE)
+_SNAP = re.compile(r"/snap", re.IGNORECASE)
+_VOICE = re.compile(r"/voice", re.IGNORECASE)
 _OPENER = re.compile(r"/(addons|notes)(?:[ \t]+(\S.*))?", re.IGNORECASE)
 _UPDATES = re.compile(r"/updates?", re.IGNORECASE)
 _LOOKUP = re.compile(r"/(dungeon|boss)(?:[ \t]+(\S.*))?", re.IGNORECASE)
@@ -50,8 +52,30 @@ def help_lines():
         "- `/dungeon [name]` — open the Dungeon journal, or show one dungeon or raid from the saved game journal",
         "- `/boss [name]` — open the Dungeon journal, or show one boss's abilities and loot",
         "- `/copy` — copy the last reply",
+        "- `/snap` — stage one fresh, privacy-masked WoW screenshot for your next question",
+        "- `/voice` — open Live voice settings and transcript (never starts listening automatically)",
         "- `/update` (or `/updates`) — open Check for updates",
     ]
+
+
+def matches(text):
+    """Pure predicate: True when `text` is handled locally by this module without an AI turn."""
+    if not isinstance(text, str):
+        return False
+    message = text.strip()
+    if not message:
+        return False
+    if (
+        _GAME_ONLY.fullmatch(message)
+        or _PLAIN.fullmatch(message)
+        or _SNAP.fullmatch(message)
+        or _VOICE.fullmatch(message)
+        or _OPENER.fullmatch(message)
+        or _UPDATES.fullmatch(message)
+        or _LOOKUP.fullmatch(message)
+    ):
+        return True
+    return unknown_slash(message) is not None
 
 
 def handle(engine, text, *, now=None):
@@ -83,6 +107,14 @@ def handle(engine, text, *, now=None):
         # Opens the window only; checking, downloading and installing stay on its own buttons.
         engine._emit("open_updates")
         return "Opened Check for updates."
+    if _SNAP.fullmatch(message):
+        # Stages one masked frame locally; nothing leaves the machine.
+        engine._emit("stage_snap")
+        return "Capturing one privacy-masked WoW screenshot to stage locally…"
+    if _VOICE.fullmatch(message):
+        # Opens the Live voice dialog only; never starts listening or sharing automatically.
+        engine._emit("open_live_voice")
+        return "Opened Live voice settings and transcript."
     match = _LOOKUP.fullmatch(message)
     if match:
         query = (match.group(2) or "").strip()[:QUERY_LIMIT].strip()[:dungeon_journal.NAME_MAX].strip()

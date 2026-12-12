@@ -208,10 +208,12 @@ def test_simple_mode_minimal_ui_buttons_menu_and_handsfree_voice(desktop, tmp_pa
         ]
         assert "AI access & API key…" in labels
         assert "New chat" in labels
+        assert "Privacy mask regions…" in labels
         assert "Simple chat mode" in labels
+        assert win.snap_button.winfo_manager()
         for omitted in (
             "Start / Pause 30s observer", "Research mode", "Scout nearby now",
-            "Privacy mask regions…", "Session calibration review…",
+            "Session calibration review…",
         ):
             assert omitted not in labels
 

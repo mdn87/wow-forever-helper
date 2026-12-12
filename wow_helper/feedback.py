@@ -409,19 +409,40 @@ def _compact_trace_event(rec: dict, now: float) -> dict:
     return entry
 
 
+_VOICE_PLACEHOLDER_MARKERS = (
+    "[voice context used]",
+    "[reply to voice-context turn — not saved]",
+    "[Tell me more about a voice card]",
+)
+
+
+def _is_voice_transcript_entry(item: dict) -> bool:
+    if not isinstance(item, dict):
+        return False
+    if item.get("voice_derived"):
+        return True
+    txt = str(item.get("text") or "")
+    return any(marker in txt for marker in _VOICE_PLACEHOLDER_MARKERS)
+
+
 def _extract_recent_turns(
     transcript: list[dict],
     *,
     now: float,
     turn_count: int = 2,
     exclude_last_user_text: str = "",
-) -> list[dict]:
-    """Return the last N user/assistant turns scrubbed for privacy, excluding the current feedback prompt."""
+) -> tuple[list[dict], int]:
+    """Return (scrubbed plain turns, omitted_voice_count), omitting all voice-derived turns (§2.7)."""
     cap = max(1, min(MAX_RECENT_TURNS, int(turn_count or 2)))
-    rows = [
-        item for item in (transcript or [])
-        if isinstance(item, dict) and item.get("role") in ("user", "assistant")
-    ]
+    omitted_voice = 0
+    rows = []
+    for item in (transcript or []):
+        if not isinstance(item, dict) or item.get("role") not in ("user", "assistant"):
+            continue
+        if _is_voice_transcript_entry(item):
+            omitted_voice += 1
+            continue
+        rows.append(item)
     needle = str(exclude_last_user_text or "").strip()
     if rows and needle and rows[-1].get("role") == "user":
         last_txt = str(rows[-1].get("text") or "").strip()
@@ -444,7 +465,7 @@ def _extract_recent_turns(
             fold = split_reply_fold(raw_text)
             entry["has_more_fold"] = bool(fold.has_detail)
         out.append(entry)
-    return out
+    return out, omitted_voice
 
 
 def _collect_scouts_tracking(
@@ -463,7 +484,7 @@ def _collect_scouts_tracking(
     eff = effective_preset(config)
     adv = bool(config.get("advanced_mode", False))
 
-    items = list(discoveries.items) if discoveries is not None else []
+    items = [i for i in (list(discoveries.items) if discoveries is not None else []) if i.get("origin") != "voice"]
     active_items = [i for i in items if i.get("status") not in ("dismissed", "expired")]
     expired_items = [i for i in items if i.get("status") == "expired"]
     dismissed_items = [i for i in items if i.get("status") == "dismissed"]
@@ -638,6 +659,7 @@ def collect_behavioral_context(
     now: float | None = None,
     identity_terms: tuple[str, ...] | list[str] | None = None,
     install_roots=None,
+    omitted_voice_cards: int = 0,
 ) -> dict:
     """Build a bounded, privacy-sanitized, feature-aware behavioral tracking payload.
 
@@ -893,13 +915,15 @@ def collect_behavioral_context(
     terms = identity_terms
     if terms is None:
         terms = local_identity_terms(install_roots, narrative=nar)
+    omitted_voice_total = max(0, int(omitted_voice_cards or 0))
     if want_turns:
-        turns = _extract_recent_turns(
+        turns, omitted_voice_turns = _extract_recent_turns(
             transcript,
             now=ts_now,
             turn_count=turn_count,
             exclude_last_user_text=exclude_last_user_text,
         )
+        omitted_voice_total += omitted_voice_turns
         if turns and terms is None:
             # The player's names are unknown, so their chat cannot be cleaned: keep only the shape.
             for turn in turns:
@@ -911,6 +935,11 @@ def collect_behavioral_context(
                 payload["chat_traces"] = [
                     _compact_trace_event(r, ts_now) for r in traces if r.get("kind") in _CHAT_TRACE_KINDS
                 ][-8:]
+    else:
+        omitted_voice_total += sum(1 for item in transcript if _is_voice_transcript_entry(item))
+
+    if omitted_voice_total > 0:
+        payload["voice_omitted"] = f"{omitted_voice_total} voice-derived items omitted"
 
     clean = sanitize_feedback_value(payload, extra_redact_terms=tuple(terms or ()))
     encoded = json.dumps(clean, ensure_ascii=False)
@@ -1185,6 +1214,7 @@ def submit_feedback(
     now: float | None = None,
     identity_terms: tuple[str, ...] | list[str] | None = None,
     install_roots=None,
+    omitted_voice_cards: int = 0,
 ) -> dict:
     """Sanitize, attach feature-aware behavioral tracking, persist locally, and upload to Gateway when configured."""
     ts_now = time.time() if now is None else float(now)

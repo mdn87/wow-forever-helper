@@ -524,10 +524,8 @@ class Interpreter:
     def active_snap_once(self):
         if not self._is_active():
             return None
-        if not self.window.engine.advanced_mode:
-            return Outcome("refused", ADVANCED_MODE_REFUSAL)
         self.later(self.window.snap_once)
-        return Outcome("done", "Capturing one WoW frame now.")
+        return Outcome("done", "Staging one privacy-masked WoW screenshot locally (not sent yet).")
 
     def active_pause(self):
         if not self._is_active():
@@ -548,8 +546,11 @@ class Interpreter:
     def active_nearby(self):
         if not self._is_active():
             return None
-        items = self.window._ordered_discoveries() if hasattr(self.window, "_ordered_discoveries") else []
+        all_items = self.window._ordered_discoveries() if hasattr(self.window, "_ordered_discoveries") else []
+        items = [item for item in all_items if item.get("origin") != "voice"]
         if not items:
+            if any(item.get("origin") == "voice" for item in all_items):
+                return Outcome("refused", "Voice content stays on screen and isn't read back.")
             return Outcome("done", "No active nearby discoveries yet.")
         prox_map = getattr(self.window, "_discovery_proximity", {}) or {}
         lines = []
@@ -562,8 +563,11 @@ class Interpreter:
     def active_tell_more(self):
         if not self._is_active():
             return None
-        items = self.window._ordered_discoveries() if hasattr(self.window, "_ordered_discoveries") else []
+        all_items = self.window._ordered_discoveries() if hasattr(self.window, "_ordered_discoveries") else []
+        items = [item for item in all_items if item.get("origin") != "voice"]
         if not items:
+            if any(item.get("origin") == "voice" for item in all_items):
+                return Outcome("refused", "Voice cards stay on screen; click Tell me more in the window.")
             return Outcome("refused", "There is no active discovery to expand.")
         top = items[0]
         self.later(lambda did=top["id"]: self.window.engine.engage_discovery(did, "tell_me_more"))
@@ -572,8 +576,11 @@ class Interpreter:
     def active_dismiss(self):
         if not self._is_active():
             return None
-        items = self.window._ordered_discoveries() if hasattr(self.window, "_ordered_discoveries") else []
+        all_items = self.window._ordered_discoveries() if hasattr(self.window, "_ordered_discoveries") else []
+        items = [item for item in all_items if item.get("origin") != "voice"]
         if not items:
+            if any(item.get("origin") == "voice" for item in all_items):
+                return Outcome("refused", "Voice cards stay on screen; dismiss them in the window.")
             return Outcome("done", "No active discovery to dismiss.")
         target = next((item for item in items if not item.get("pinned")), None)
         if target is None:
@@ -584,7 +591,9 @@ class Interpreter:
     def active_clear_unpinned(self):
         if not self._is_active():
             return None
-        items = self.window.engine.discoveries.active() if self.window.engine.discoveries else []
+        items = self.window.engine.all_active_discoveries() if hasattr(self.window.engine, "all_active_discoveries") else (
+            self.window.engine.discoveries.active() if self.window.engine.discoveries else []
+        )
         unpinned = sum(1 for item in items if not item.get("pinned"))
         if not unpinned:
             return Outcome("done", "No unpinned scout cards to clear.")
@@ -778,6 +787,9 @@ class Interpreter:
                     self.window.mask_button,
                     self.window.snap_button,
                 ]
+                save_btn = getattr(self.window, "save_note_btn", None)
+                if save_btn is not None:
+                    active_buttons.append(save_btn)
                 candidates += [(text_of(b), b) for b in active_buttons if visible(b)]
             elif self._is_play():
                 play_buttons = [
@@ -814,6 +826,9 @@ class Interpreter:
         if (spoken_label(text_of(button)) == 'send once with provider billing settings'
                 and target != 'send once with provider billing settings'):
             return Outcome("refused", "Say the full billing action to use extra provider usage, or say keep draft.")
+        if self._is_active() and spoken_label(text_of(button)) == "save note":
+            if getattr(self.window, "_latest_reply_is_voice_derived", lambda: False)():
+                return Outcome("refused", "Replies that used voice aren't saved.")
         if not enabled(button):
             return Outcome("refused", f"{spoken_label(text_of(button)).capitalize()} is unavailable right now.")
         self.later(button.invoke)
@@ -1029,10 +1044,16 @@ class Interpreter:
     def read_reply(self):
         if self._is_active():
             replies = getattr(self.window, "_reply_messages", None) or []
-            reply = next((str(m) for m in reversed(replies) if str(m).strip()), "")
-            if not reply:
-                return Outcome("refused", "There is no reply to read yet.")
-            return Outcome("done", reply.strip()[:MAX_SPOKEN])
+            flags = getattr(self.window, "_reply_voice_flags", None) or []
+            for idx in range(len(replies) - 1, -1, -1):
+                txt = str(replies[idx] or "").strip()
+                if not txt:
+                    continue
+                is_voice = bool(flags[idx]) if idx < len(flags) else False
+                if is_voice:
+                    return Outcome("refused", "Voice content stays on screen and isn't read back.")
+                return Outcome("done", txt[:MAX_SPOKEN])
+            return Outcome("refused", "There is no reply to read yet.")
         view = self.view()
         messages = view.history_cache.get(view.selection_key, []) if view is not None else []
         reply = next((m.text for m in reversed(messages) if m.role == "assistant" and m.text.strip()), "")
@@ -1044,6 +1065,12 @@ class Interpreter:
         top = self.dialog()
         if top is not None:
             owner = self._dialog_object(top)
+            if (
+                getattr(owner, "voice_private", False)
+                or getattr(top, "voice_private", False)
+                or type(owner).__name__ == "LiveVoiceDialog"
+            ):
+                return Outcome("refused", "Voice content stays on screen and isn't read back.")
             parts = [str(owner.notice.get())] if owner is not None and hasattr(owner, "notice") else []
             editors = getattr(owner, "editors", {}) or {}
             if editors:

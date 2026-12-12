@@ -26,7 +26,7 @@ from .runtime_paths import runtime_root
 ACTIVE_ROOT = runtime_root() / "active-sessions"
 ACTIVE_CONFIG_PATH = runtime_root() / "active-companion.json"
 
-ACTIVE_MIN_WIDTH, ACTIVE_MIN_HEIGHT = 420, 560
+ACTIVE_MIN_WIDTH, ACTIVE_MIN_HEIGHT = 420, 620
 ACTIVE_MINIMUM = (ACTIVE_MIN_WIDTH, ACTIVE_MIN_HEIGHT)
 ACTIVE_DEFAULT_BOUNDS = {"x": 48, "y": 40, "width": 600, "height": 840}
 SCOUTS_MIN_WIDTH, SCOUTS_MIN_HEIGHT = 300, 260
@@ -158,6 +158,10 @@ def default_active_config():
         "scouts_hide_red": True,
         "agent_workspace_dir": "",
         "scout_memory_auto_save": True,
+        "snap_on_send": False,
+        "live_voice_mic_device": None,
+        "live_voice_bleed_guard": False,
+        "live_voice_model": "base.en",
         "privacy_masks": [],
         "active_session_id": None,
         "last_kickoff_at": 0.0,
@@ -228,9 +232,16 @@ def normalize_active_config(raw):
         cfg["frame_retention"] = raw["frame_retention"]
     if type(raw.get("max_session_frame_bytes")) is int and 1_000_000 <= raw["max_session_frame_bytes"] <= 2_000_000_000:
         cfg["max_session_frame_bytes"] = raw["max_session_frame_bytes"]
-    for key in ("combat_log_enabled", "topmost", "scouts_detached", "scouts_hide_red", "scout_memory_auto_save"):
+    for key in ("combat_log_enabled", "topmost", "scouts_detached", "scouts_hide_red", "scout_memory_auto_save", "snap_on_send", "live_voice_bleed_guard"):
         if type(raw.get(key)) is bool:
             cfg[key] = raw[key]
+    mic_dev = raw.get("live_voice_mic_device")
+    if mic_dev is None or (type(mic_dev) is int and 0 <= mic_dev <= 256):
+        cfg["live_voice_mic_device"] = mic_dev
+    elif isinstance(mic_dev, str) and 0 < len(mic_dev.strip()) <= 160:
+        cfg["live_voice_mic_device"] = mic_dev.strip()
+    # Spike S2 Go/No-Go: live voice offers base.en only.
+    cfg["live_voice_model"] = "base.en"
     ws_dir = raw.get("agent_workspace_dir")
     if isinstance(ws_dir, str) and len(ws_dir.strip()) <= 400:
         cfg["agent_workspace_dir"] = ws_dir.strip()

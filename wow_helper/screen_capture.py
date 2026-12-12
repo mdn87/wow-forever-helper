@@ -10,6 +10,45 @@ import uuid
 from .chat import ChatError
 
 MAX_PIXELS = 40_000_000
+MAX_MASKS = 8
+MAX_OPTIONS_CHARS = 2048
+
+
+def _normalize_masks(masks):
+    out = []
+    if not isinstance(masks, (list, tuple)):
+        return out
+    for box in masks[:MAX_MASKS]:
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            continue
+        try:
+            x1, y1, x2, y2 = (float(v) for v in box)
+        except (TypeError, ValueError):
+            continue
+        x1, x2 = max(0.0, min(1.0, x1)), max(0.0, min(1.0, x2))
+        y1, y2 = max(0.0, min(1.0, y1)), max(0.0, min(1.0, y2))
+        if x2 > x1 and y2 > y1:
+            out.append([round(x1, 4), round(y1, 4), round(x2, 4), round(y2, 4)])
+    return out
+
+
+def apply_privacy_masks(image, masks):
+    """Flatten normalized [x1, y1, x2, y2] privacy mask boxes to solid dark pixels before saving/sending."""
+    clean_masks = _normalize_masks(masks)
+    if not clean_masks:
+        return image
+    from PIL import ImageDraw
+    out = image.copy().convert("RGB")
+    draw = ImageDraw.Draw(out)
+    w, h = out.size
+    for x1_n, y1_n, x2_n, y2_n in clean_masks:
+        x1 = max(0, min(w - 1, round(x1_n * w)))
+        y1 = max(0, min(h - 1, round(y1_n * h)))
+        x2 = max(0, min(w - 1, round(x2_n * w)))
+        y2 = max(0, min(h - 1, round(y2_n * h)))
+        if x2 > x1 and y2 > y1:
+            draw.rectangle((x1, y1, x2, y2), fill="#101010")
+    return out
 
 
 def saved_image(storage, name):
@@ -22,15 +61,30 @@ def saved_image(storage, name):
     return path
 
 
-def _save(image, path):
+def _save(image, path, *, fmt="PNG"):
     from PIL import Image
     if image.width * image.height > MAX_PIXELS or min(image.size) < 2:
         raise ChatError("Choose an image smaller than 40 megapixels.")
     # Copy pixels into a fresh image so imports do not retain EXIF or text metadata.
     clean = Image.new("RGB", image.size)
     clean.paste(image.convert("RGB"))
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    clean.save(path, format="PNG")
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        if fmt == "JPEG":
+            clean.save(tmp, format="JPEG", quality=85, optimize=True)
+        else:
+            clean.save(tmp, format="PNG")
+        os.replace(tmp, path)
+    except Exception:
+        for candidate in (tmp, path):
+            try:
+                if candidate.exists():
+                    candidate.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def import_image(storage, source):
@@ -146,30 +200,65 @@ def crop_region(image, region, expected_size):
         raise ChatError("The game size or region changed. Review a fresh preview before comparing.") from None
 
 
-def capture_game(storage, flavor, *, region=None, expected_size=None):
-    if os.name != "nt":
+def _cleanup_partial(path):
+    path = Path(path)
+    for candidate in (path.with_name(path.name + ".tmp"), path):
+        try:
+            if candidate.exists():
+                candidate.unlink()
+        except OSError:
+            pass
+
+
+def _run_capture_worker(path, flavor, *, options=None, runner=None):
+    if os.name != "nt" and runner is None:
         raise ChatError("Live capture requires Windows. Open an image instead.")
     from .runtime_paths import self_module_command
-    path = Path(storage) / "captures" / (str(uuid.uuid4()) + ".png")
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     args = self_module_command(
         "wow_helper.screen_capture", str(path), flavor,
         internal_flag="--internal-capture", prefer_windowless=False,
     )
-    if region is not None:
-        args.append(json.dumps({'region': region, 'size': expected_size}))
+    if options:
+        args.append(json.dumps(options))
+    run_fn = runner or subprocess.run
+    kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:
         # Isolate native capture so an unresponsive game cannot hang a worker.
-        result = subprocess.run(args,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+        result = run_fn(args, **kwargs)
     except (OSError, subprocess.TimeoutExpired):
+        _cleanup_partial(path)
         raise ChatError("Capture did not finish. Keep WoW visible or open an image instead.") from None
     if result.returncode == 3:
+        _cleanup_partial(path)
         raise ChatError("The game size or region changed. Review a fresh preview before comparing.")
     if result.returncode != 0 or not path.is_file():
+        _cleanup_partial(path)
         raise ChatError("Capture failed. Open one visible WoW window for the selected edition, or open an image.")
+    return path
+
+
+def capture_game(storage, flavor, *, region=None, expected_size=None, masks=None):
+    path = Path(storage) / "captures" / (str(uuid.uuid4()) + ".png")
+    options = {}
+    if region is not None:
+        options["region"] = region
+        options["size"] = expected_size
+    clean_masks = _normalize_masks(masks)
+    if clean_masks:
+        options["masks"] = clean_masks
+    _run_capture_worker(path, flavor, options=options or None)
     return path.name
+
+
+def capture_masked_jpeg(dest_dir, flavor, masks=None, *, runner=None):
+    """Capture one fresh game frame and apply privacy masks inside the worker before first write."""
+    path = Path(dest_dir) / f"snap-{uuid.uuid4().hex}.jpg"
+    options = {"format": "JPEG", "masks": _normalize_masks(masks)}
+    return _run_capture_worker(path, flavor, options=options, runner=runner)
 
 
 def main():
@@ -177,20 +266,32 @@ def main():
     from .activities import FLAVORS
     if len(sys.argv) not in (3, 4) or sys.argv[2] not in FLAVORS.values():
         return 2
+    dest = Path(sys.argv[1])
     try:
-        window = game_window(sys.argv[2])
-        image = grab_window(window)
+        options = {}
         if len(sys.argv) == 4:
-            if len(sys.argv[3]) > 1000:
+            if len(sys.argv[3]) > MAX_OPTIONS_CHARS:
                 return 2
             options = json.loads(sys.argv[3])
+            if not isinstance(options, dict):
+                return 2
+        fmt = options.get("format", "PNG")
+        if fmt not in ("PNG", "JPEG"):
+            return 2
+        window = game_window(sys.argv[2])
+        image = grab_window(window)
+        if "region" in options:
             try:
-                image = crop_region(image, options['region'], options['size'])
+                image = crop_region(image, options["region"], options.get("size"))
             except ChatError:
                 return 3
-        _save(image, Path(sys.argv[1]))
+        masks = options.get("masks")
+        if masks:
+            image = apply_privacy_masks(image, masks)
+        _save(image, dest, fmt=fmt)
         return 0
     except Exception:
+        _cleanup_partial(dest)
         return 1
 
 

@@ -1,6 +1,7 @@
 """Quick actions: type to filter the Settings menu's live entries, local chat commands and copy-only commands."""
 
 import importlib
+import inspect
 import re
 import unicodedata
 
@@ -150,7 +151,17 @@ def extra_rows(window):
         lines = importlib.import_module(__package__ + ".local_commands").help_lines()
     except (ImportError, AttributeError):
         lines = []
-    rows += command_rows(lines, window.send_text)
+    from .snap_stage import ORIGIN_QUICK_ACTION
+    try:
+        sig = inspect.signature(window.send_text)
+        takes_origin = any(
+            p.kind is inspect.Parameter.VAR_KEYWORD or p.name == "origin"
+            for p in sig.parameters.values()
+        )
+    except (TypeError, ValueError):
+        takes_origin = False
+    sender = (lambda cmd: window.send_text(cmd, origin=ORIGIN_QUICK_ACTION)) if takes_origin else window.send_text
+    rows += command_rows(lines, sender)
     from .command_library import find_commands
     for entry in find_commands():
         first = entry.command.splitlines()[0] if entry.command.strip() else ""

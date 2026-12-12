@@ -54,6 +54,17 @@ from .journal_ui import JournalDialog, style_journal_tree
 from .markdown_text import extract_commands, valid_http_url
 from .palette import PALETTE_LABEL
 from .reply_register import fold_toggle_label, split_reply_fold
+from .snap_stage import (
+    ORIGIN_ANSWER60,
+    ORIGIN_CARD_ANSWER,
+    ORIGIN_COMPOSER,
+    ORIGIN_HANDSFREE,
+    ORIGIN_LOCAL,
+    ORIGIN_QUICK_ACTION,
+    ORIGIN_RETRY,
+    ORIGIN_STARTER,
+    origin_allows_pixels,
+)
 from .theme import (
     BusyBar,
     apply_text_size,
@@ -579,13 +590,13 @@ class ActiveCompanionView:
         self.window._resize_editor()
 
     def send_message(self, text, *, request_id=None, on_delivery=None, clear_draft=False, **_kwargs):
-        ok = self.window.send_text(text, clear_draft=clear_draft)
+        ok = self.window.send_text(text, clear_draft=clear_draft, origin=ORIGIN_HANDSFREE)
         if on_delivery is not None:
             on_delivery("started" if ok else None, None if ok else "Companion is busy.")
         return ok
 
     def send_handsfree(self, text, *, request_id=None, on_delivery=None):
-        ok = self.window.send_text(text, clear_draft=False)
+        ok = self.window.send_text(text, clear_draft=False, origin=ORIGIN_HANDSFREE)
         if on_delivery is not None:
             on_delivery("started" if ok else None, None if ok else "Companion is busy.")
         return ok
@@ -938,6 +949,7 @@ class ActiveCompanionWindow:
         self._clarify_widget = None
         self._clarify_question = None
         self._reply_messages = []
+        self._reply_voice_flags = []
         self._reply_folds = []
         self._reply_fold_map = {}
         self._reply_fold_counter = 0
@@ -957,7 +969,16 @@ class ActiveCompanionWindow:
         self._busy_resume_at = 0.0
         self.unread = reply_status.Unread()
         self._retry_text = ""
+        self._failed_turn = None
+        self._retry_dest_confirm_pending = False
         self._refused_sends = []
+        self._draft_revision = 0
+        self._last_editor_text = ""
+        self._empty_masks_notice_shown = False
+        self._pending_image_unsupported = None
+        self._snap_capturing = False
+        self._live_voice_dialog = None
+        self._last_voice_poll_at = 0.0
         self._history = composer_state.History([])
         self._history_shown = None
         self._draft_saved = (None, "")
@@ -999,6 +1020,7 @@ class ActiveCompanionWindow:
         self.combat_log_var = tk.BooleanVar(master=self.root, value=engine.config.get("combat_log_enabled", False))
         self.scouts_detached_var = tk.BooleanVar(master=self.root, value=engine.scouts_detached)
         self.scouts_hide_red_var = tk.BooleanVar(master=self.root, value=engine.scouts_hide_red)
+        self.snap_on_send_var = tk.BooleanVar(master=self.root, value=engine.snap_on_send)
         set_tooltips_enabled(self.root, engine.show_tooltips)
         self.root.attributes("-topmost", self.topmost.get())
         self.root.protocol("WM_DELETE_WINDOW", lambda: manager.close_window(self))
@@ -1086,13 +1108,14 @@ class ActiveCompanionWindow:
             ),
         )
 
-        # Quick-Action Bar: bring everyday tools out of menus onto the main interface
+        # Quick-Action Bar: FlowRow keeps buttons whole even at minimum width & 150% text
         self.action_bar = tk.Frame(surface, bg=colors.BACKGROUND, padx=8, pady=2)
         self.action_bar.pack(fill="x")
+        self._action_flow = self.action_bar._companion_flow = FlowRow(self.action_bar, gap=4, line_gap=3)
         self.scouts_toggle_button = ttk.Button(
             self.action_bar, text="Scouts", style="Agent.TButton", command=self.toggle_scouts_panel,
         )
-        self.scouts_toggle_button.pack(side="left", padx=(0, 4))
+        self._action_flow.add(self.scouts_toggle_button)
         attach_tooltip(
             self.scouts_toggle_button,
             lambda: (
@@ -1104,22 +1127,23 @@ class ActiveCompanionWindow:
         self.scout_now_button = ttk.Button(
             self.action_bar, text="Scout", style="Agent.TButton", command=self.scout_nearby_now,
         )
+        self._action_flow.add(self.scout_now_button, visible=engine.advanced_mode)
         attach_tooltip(self.scout_now_button, "Run nearby zone scouts right now")
         self.commands_button = ttk.Button(
             self.action_bar, text="Commands", style="Agent.TButton",
             command=lambda: self.manager.show_command_library(self),
         )
-        self.commands_button.pack(side="left", padx=(0, 4))
+        self._action_flow.add(self.commands_button)
         attach_tooltip(self.commands_button, "Open the WoW /console & slash command library")
         self.sync_button = ttk.Button(
             self.action_bar, text="Sync", style="Agent.TButton", command=self.refresh_snapshot_now,
         )
-        self.sync_button.pack(side="left", padx=(0, 4))
+        self._action_flow.add(self.sync_button)
         attach_tooltip(self.sync_button, "Refresh your local WoW SavedVariables snapshot now")
         self.gear_button = ttk.Button(
             self.action_bar, text="Gear", style="Agent.TButton", command=lambda: self.view.show_live_gear(),
         )
-        self.gear_button.pack(side="left", padx=(0, 4))
+        self._action_flow.add(self.gear_button)
         attach_tooltip(self.gear_button, "Live gear compare (Ctrl+Alt+F9)")
 
         # Dynamic mode-aware Settings menu (child submenus created once and reused across rebuilds)
@@ -1188,13 +1212,13 @@ class ActiveCompanionWindow:
         self._coach_title_var = tk.StringVar(master=self.root, value="")
         self._coach_title_label = tk.Label(
             self._coach_frame, textvariable=self._coach_title_var, bg=colors.TITLE, fg=colors.ACCENT,
-            font=ui_font(8, "bold"), anchor="w", justify="left", wraplength=scaled_px(540),
+            font=ui_font(8, "bold"), anchor="w", justify="left", wraplength=scaled_px(340),
         )
         self._coach_title_label.pack(fill="x")
         self._coach_body_var = tk.StringVar(master=self.root, value="")
         self._coach_body_label = tk.Label(
             self._coach_frame, textvariable=self._coach_body_var, bg=colors.TITLE, fg=colors.TEXT,
-            font=ui_font(8), anchor="w", justify="left", wraplength=scaled_px(540),
+            font=ui_font(8), anchor="w", justify="left", wraplength=scaled_px(340),
         )
         self._coach_body_label.pack(fill="x", pady=(1, 4))
         self._coach_btn_row = tk.Frame(self._coach_frame, bg=colors.TITLE)
@@ -1298,10 +1322,10 @@ class ActiveCompanionWindow:
         comp = self._composer = tk.Frame(self.chat_host, bg=colors.PANEL, pady=4)
         comp.pack(side="bottom", fill="x")
         self.editor = tk.Text(
-            comp, height=2, width=1, wrap="word", bd=0, highlightthickness=1,
+            comp, height=3, width=1, wrap="word", bd=0, highlightthickness=1,
             highlightbackground=colors.EDGE, padx=6, pady=4, undo=True,
         )
-        self.editor.pack(side="left", fill="x", expand=True)
+        self.editor.pack(side="left", fill="both", expand=True)
         self.editor.bind("<Return>", self._on_enter)
         self.editor.bind("<KeyRelease-Return>", self._on_release_enter)
         self.editor.bind("<Shift-Return>", lambda _e: None)
@@ -1321,19 +1345,205 @@ class ActiveCompanionWindow:
         self.send_button.pack(side="top", fill="x")
         attach_tooltip(self.send_button, "Send your question (Enter sends, Shift+Enter adds a new line)")
         self.snap_button = ttk.Button(btn_col, text="Snap", style="Agent.TButton", command=self.snap_once)
-        attach_tooltip(self.snap_button, "Capture one fresh WoW screenshot right now")
+        self.snap_button.pack(side="top", fill="x", pady=(3, 0))
+        attach_tooltip(
+            self.snap_button,
+            "Capture one privacy-masked WoW screenshot locally for your next question (nothing is sent yet)",
+        )
 
-        # Shown above the composer only after a reply failed. Each click is one explicit resend.
+        # Compact Snap-on-send & staged-screenshot strip directly above the composer
+        self.snap_strip = tk.Frame(self.chat_host, bg=colors.PANEL, padx=0, pady=1)
+        self.snap_strip.pack(side="bottom", fill="x", after=self._composer)
+        self._snap_controls_row = tk.Frame(self.snap_strip, bg=colors.PANEL)
+        self._snap_controls_row.pack(fill="x")
+        self._snap_controls_flow = self._snap_controls_row._companion_flow = FlowRow(
+            self._snap_controls_row, gap=4, line_gap=2,
+        )
+        self.snap_on_send_check = ttk.Checkbutton(
+            self._snap_controls_row,
+            text="Snap on send",
+            variable=self.snap_on_send_var,
+            command=self.toggle_snap_on_send,
+        )
+        self._snap_controls_flow.add(self.snap_on_send_check)
+        attach_tooltip(
+            self.snap_on_send_check,
+            "Automatically capture one fresh privacy-masked WoW screenshot when sending a typed chat question",
+        )
+        self.snap_chip_label = tk.Label(
+            self._snap_controls_row,
+            text="HUD snap ready",
+            bg=colors.TITLE,
+            fg=colors.ACCENT,
+            font=ui_font(8, "bold"),
+            padx=5,
+            pady=1,
+        )
+        self._snap_controls_flow.add(self.snap_chip_label, visible=False)
+        self.quick_take_button = ttk.Button(
+            self._snap_controls_row,
+            text="Quick take",
+            style="Agent.TButton",
+            command=self.run_quick_take,
+        )
+        self._snap_controls_flow.add(self.quick_take_button, visible=False)
+        attach_tooltip(
+            self.quick_take_button,
+            lambda: f"Quick take → {self.engine.destination_snapshot().vision_label} (updates HUD summary only; no scouts)",
+        )
+        self.snap_clear_button = ttk.Button(
+            self._snap_controls_row,
+            text="×",
+            style="Window.TButton",
+            command=self.clear_staged_snap,
+        )
+        self._snap_controls_flow.add(self.snap_clear_button, visible=False)
+        attach_tooltip(self.snap_clear_button, "Discard the staged screenshot")
+
+        self.snap_dest_var = tk.StringVar(master=self.root, value="")
+        self.snap_dest_label = tk.Label(
+            self.snap_strip,
+            textvariable=self.snap_dest_var,
+            bg=colors.PANEL,
+            fg=colors.MUTED,
+            font=ui_font(8),
+            anchor="w",
+            justify="left",
+            wraplength=scaled_px(380),
+        )
+        self.voice_dest_var = tk.StringVar(master=self.root, value="")
+        self.voice_dest_label = tk.Label(
+            self.snap_strip,
+            textvariable=self.voice_dest_var,
+            bg=colors.PANEL,
+            fg=colors.MUTED,
+            font=ui_font(8),
+            anchor="w",
+            justify="left",
+            wraplength=scaled_px(380),
+        )
+
+        # Inline Live Voice strip (shown above snap_strip ONLY while listening or transcript non-empty)
+        self.live_voice_strip = tk.Frame(
+            self.chat_host, bg=colors.TITLE, padx=6, pady=2,
+            highlightthickness=1, highlightbackground=colors.EDGE,
+        )
+        self.voice_strip_status_var = tk.StringVar(master=self.root, value="Mic ○ · Discord ○")
+        self.voice_device_var = self.voice_strip_status_var
+        self.voice_strip_status_label = tk.Label(
+            self.live_voice_strip,
+            textvariable=self.voice_strip_status_var,
+            bg=colors.TITLE,
+            fg=colors.ACCENT,
+            font=ui_font(8, "bold"),
+            anchor="w",
+            justify="left",
+            wraplength=scaled_px(360),
+        )
+        self.voice_device_label = self.voice_strip_status_label
+        self.voice_strip_status_label.pack(fill="x", pady=(0, 1))
+        self._voice_controls_row = tk.Frame(self.live_voice_strip, bg=colors.TITLE)
+        self._voice_controls_row.pack(fill="x")
+        self._voice_strip_flow = self._voice_controls_row._companion_flow = FlowRow(
+            self._voice_controls_row, gap=4, line_gap=2,
+        )
+        self.voice_answer60_btn = ttk.Button(
+            self._voice_controls_row, text="Answer 60s", style="Primary.TButton", command=self.answer_last_60s,
+        )
+        self._voice_strip_flow.add(self.voice_answer60_btn)
+        attach_tooltip(
+            self.voice_answer60_btn,
+            "Answer what was discussed in the last 60 seconds (requires Share voice with chat)",
+        )
+        self.voice_pause_btn = ttk.Button(
+            self._voice_controls_row, text="Pause", style="Agent.TButton", command=self.toggle_voice_pause,
+        )
+        self._voice_strip_flow.add(self.voice_pause_btn)
+        self.voice_clear_btn = ttk.Button(
+            self._voice_controls_row, text="Clear", style="Agent.TButton", command=self.clear_live_voice,
+        )
+        self._voice_strip_flow.add(self.voice_clear_btn)
+        self.voice_view_btn = ttk.Button(
+            self._voice_controls_row, text="View…", style="Agent.TButton", command=self.show_live_voice,
+        )
+        self._voice_strip_flow.add(self.voice_view_btn)
+
+        # Non-blocking inline bar when the current model/route cannot receive images
+        self.image_unsupported_bar = tk.Frame(
+            self.chat_host, bg=colors.TITLE, padx=6, pady=4,
+            highlightthickness=1, highlightbackground=colors.ACCENT,
+        )
+        self._image_unsupported_var = tk.StringVar(master=self.root, value="")
+        self._image_unsupported_label = tk.Label(
+            self.image_unsupported_bar,
+            textvariable=self._image_unsupported_var,
+            bg=colors.TITLE,
+            fg=colors.TEXT,
+            font=ui_font(8),
+            anchor="w",
+            justify="left",
+            wraplength=scaled_px(380),
+        )
+        self._image_unsupported_label.pack(fill="x", pady=(0, 3))
+        self._image_unsupported_btn_row = tk.Frame(self.image_unsupported_bar, bg=colors.TITLE)
+        self._image_unsupported_btn_row.pack(fill="x")
+        self._image_unsupported_flow = self._image_unsupported_btn_row._companion_flow = FlowRow(
+            self._image_unsupported_btn_row, gap=4, line_gap=2,
+        )
+        self.send_without_snap_button = ttk.Button(
+            self._image_unsupported_btn_row,
+            text="Send without screenshot",
+            style="Primary.TButton",
+            command=self._confirm_send_without_screenshot,
+        )
+        self._image_unsupported_flow.add(self.send_without_snap_button)
+        self.fresh_thread_snap_button = ttk.Button(
+            self._image_unsupported_btn_row,
+            text="Start fresh thread with screenshot",
+            style="Agent.TButton",
+            command=self._confirm_send_fresh_thread,
+        )
+        self._image_unsupported_flow.add(self.fresh_thread_snap_button, visible=False)
+        self.cancel_unsupported_button = ttk.Button(
+            self._image_unsupported_btn_row,
+            text="Cancel",
+            style="Agent.TButton",
+            command=self._hide_image_unsupported,
+        )
+        self._image_unsupported_flow.add(self.cancel_unsupported_button)
+
+        # Shown above the snap strip only after a reply failed. Each click is one explicit resend.
         self.retry_bar = tk.Frame(self.chat_host, bg=colors.PANEL)
+        self._retry_confirm_var = tk.StringVar(master=self.root, value="")
+        self._retry_confirm_label = tk.Label(
+            self.retry_bar,
+            textvariable=self._retry_confirm_var,
+            bg=colors.PANEL,
+            fg=colors.ACCENT,
+            font=ui_font(8),
+            anchor="w",
+            justify="left",
+            wraplength=scaled_px(380),
+        )
+        self._retry_btn_row = tk.Frame(self.retry_bar, bg=colors.PANEL)
+        self._retry_btn_row.pack(fill="x")
+        self._retry_flow = self._retry_btn_row._companion_flow = FlowRow(self._retry_btn_row, gap=4, line_gap=2)
         self.retry_button = ttk.Button(
-            self.retry_bar, text="Retry", style="Agent.TButton", command=self.retry_failed_turn,
+            self._retry_btn_row, text="Retry", style="Agent.TButton", command=self.retry_failed_turn,
         )
-        self.retry_button.pack(side="left", padx=(0, 4))
+        self._retry_flow.add(self.retry_button)
         attach_tooltip(self.retry_button, "Ask the same question again (each click sends it once)")
-        self.edit_question_button = ttk.Button(
-            self.retry_bar, text="Edit question", style="Agent.TButton", command=self.edit_failed_turn,
+        self.retry_confirm_button = ttk.Button(
+            self._retry_btn_row,
+            text="Send to new destination",
+            style="Primary.TButton",
+            command=lambda: self.retry_failed_turn(confirmed_destination=True),
         )
-        self.edit_question_button.pack(side="left", padx=(0, 4))
+        self._retry_flow.add(self.retry_confirm_button, visible=False)
+        self.edit_question_button = ttk.Button(
+            self._retry_btn_row, text="Edit question", style="Agent.TButton", command=self.edit_failed_turn,
+        )
+        self._retry_flow.add(self.edit_question_button)
         attach_tooltip(self.edit_question_button, "Put the question back in the box so you can change it")
 
         self.busy_bar = BusyBar(self.chat_host, side="bottom", fill="x", pady=(2, 0))
@@ -1469,6 +1679,9 @@ class ActiveCompanionWindow:
              "command": lambda: self.view.show_live_gear(), "advanced_only": False},
             {"kind": "command", "label": "Voice input…  Keypad -",
              "command": lambda: self.manager.show_voice_input(self), "advanced_only": False},
+            {"kind": "command", "label": "Live voice (Mic + Discord)…",
+             "command": self.show_live_voice, "advanced_only": False, "simple_visible": True,
+             "voice_aliases": ("live voice", "voice transcript", "discord voice")},
             {"kind": "command", "label": "Hands-free voice (Lugos Voice)…",
              "command": lambda: self.manager.show_handsfree_voice(self), "advanced_only": False},
             {"kind": "checkbutton", "label": "Allow post-fight combat log tool",
@@ -1490,7 +1703,7 @@ class ActiveCompanionWindow:
             {"kind": "cascade", "label": "Map pins", "menu": self.waypoint_menu, "advanced_only": True,
              "voice_aliases": tuple(WAYPOINT_MODE_LABELS.values()) + ("map pins", "tomtom", "wpin", "way")},
             {"kind": "command", "label": "Privacy mask regions…",
-             "command": self.show_privacy_masks, "advanced_only": True,
+             "command": self.show_privacy_masks, "advanced_only": False, "simple_visible": True,
              "voice_aliases": ("privacy mask", "privacy masks", "privacy mask regions", "mask regions")},
             {"kind": "command", "label": "Switch / resume session…",
              "command": self.show_sessions, "advanced_only": True,
@@ -1558,7 +1771,7 @@ class ActiveCompanionWindow:
 
     def advanced_only_button_targets(self):
         """Return hidden toolbar/composer button labels that require Advanced mode."""
-        return [("Mask", "button"), ("Snap", "button")]
+        return [("Mask", "button")]
 
     def _rebuild_options_menu(self, *, refresh=True):
         simple = self.engine.simple_mode
@@ -1612,12 +1825,13 @@ class ActiveCompanionWindow:
         if simple:
             for widget in (
                 self.observer_status_label, self.observe_button,
-                self.action_bar, self.mask_button, self.scout_now_button,
-                self.scouts_toggle_button, self.snap_button,
+                self.action_bar, self.mask_button,
                 self.ribbon_frame, self._coach_frame, self.cards_frame,
             ):
                 if widget.winfo_manager():
                     widget.pack_forget()
+            self._action_flow.show(self.scout_now_button, False)
+            self._action_flow.show(self.scouts_toggle_button, False)
             if self._scouts_window is not None and not self._scouts_window.closed and self._scouts_window.visible:
                 self._scouts_window.hide()
             if not self.simple_bar.winfo_manager():
@@ -1634,29 +1848,25 @@ class ActiveCompanionWindow:
                 self.observe_button.pack(side="right", padx=(4, 0))
             if not self.action_bar.winfo_manager():
                 self.action_bar.pack(fill="x", before=self.body)
-            if not self.scouts_toggle_button.winfo_manager():
-                self.scouts_toggle_button.pack(side="left", padx=(0, 4), before=self.commands_button)
+            self._action_flow.show(self.scouts_toggle_button, True)
+            self._action_flow.show(self.scout_now_button, adv)
             if not self.ribbon_frame.winfo_manager():
                 self.ribbon_frame.pack(fill="x", padx=6, pady=(4, 2), before=self.chat_host)
             if adv:
-                if not self.scout_now_button.winfo_manager():
-                    self.scout_now_button.pack(side="left", padx=(0, 4), before=self.commands_button)
                 if not self.mask_button.winfo_manager():
                     self.mask_button.pack(side="right", padx=(4, 0), before=self.observe_button)
-                if not self.snap_button.winfo_manager():
-                    self.snap_button.pack(side="top", fill="x", pady=(3, 0))
             else:
-                if self.scout_now_button.winfo_manager():
-                    self.scout_now_button.pack_forget()
                 if self.mask_button.winfo_manager():
                     self.mask_button.pack_forget()
-                if self.snap_button.winfo_manager():
-                    self.snap_button.pack_forget()
             self._sync_scouts_toolbar()
             if self.engine.scouts_detached and hasattr(self, "opacity"):
                 self._ensure_scouts_window(show=True)
             self.caption = f"WoW Companion · {self.engine.meta['name']}"
             self._apply_caption()
+
+        if not self.snap_button.winfo_manager():
+            self.snap_button.pack(side="top", fill="x", pady=(3, 0))
+        self._sync_snap_strip()
 
         if rebuild_menu:
             self._rebuild_options_menu(refresh=True)
@@ -1920,6 +2130,20 @@ class ActiveCompanionWindow:
         self._cards_canvas.configure(bg=colors.PANEL)
         self._cards_inner.configure(bg=colors.PANEL)
         self.clarify_host.configure(bg=colors.PANEL)
+        self.snap_strip.configure(bg=colors.PANEL)
+        self._snap_controls_row.configure(bg=colors.PANEL)
+        self.snap_chip_label.configure(bg=colors.TITLE, fg=colors.ACCENT)
+        self.snap_dest_label.configure(bg=colors.PANEL, fg=colors.MUTED)
+        self.voice_dest_label.configure(bg=colors.PANEL, fg=colors.MUTED)
+        self.live_voice_strip.configure(bg=colors.TITLE, highlightbackground=colors.EDGE)
+        self._voice_controls_row.configure(bg=colors.TITLE)
+        self.voice_strip_status_label.configure(bg=colors.TITLE, fg=colors.ACCENT)
+        self.image_unsupported_bar.configure(bg=colors.TITLE, highlightbackground=colors.ACCENT)
+        self._image_unsupported_label.configure(bg=colors.TITLE, fg=colors.TEXT)
+        self._image_unsupported_btn_row.configure(bg=colors.TITLE)
+        self.retry_bar.configure(bg=colors.PANEL)
+        self._retry_btn_row.configure(bg=colors.PANEL)
+        self._retry_confirm_label.configure(bg=colors.PANEL, fg=colors.ACCENT)
         self.transcript.configure(highlightbackground=colors.EDGE)
         self.editor.configure(highlightbackground=colors.EDGE)
         self._apply_appearance()
@@ -2079,14 +2303,286 @@ class ActiveCompanionWindow:
         )
         self._sync_observer_chrome()
 
+    def set_snap_on_send(self, enabled):
+        val = self.engine.set_snap_on_send(bool(enabled))
+        self.snap_on_send_var.set(val)
+        if val and not self.engine.config.get("privacy_masks") and not self._empty_masks_notice_shown:
+            self._empty_masks_notice_shown = True
+            self.set_notice(
+                "No privacy masks set — open Settings → Privacy mask regions… to hide chat or whispers before sending."
+            )
+        self._sync_snap_strip()
+        return val
+
+    def toggle_snap_on_send(self):
+        return self.set_snap_on_send(self.snap_on_send_var.get())
+
     def snap_once(self):
         now = self.engine.clock()
-        if self._last_manual_snap_at > 0.0 and 0.0 <= (now - self._last_manual_snap_at) < 8.0:
-            self.set_notice("Wait a few seconds before requesting another manual screen check.")
-            return
+        if self._last_manual_snap_at > 0.0 and 0.0 <= (now - self._last_manual_snap_at) < 1.5:
+            self.set_notice("Wait a moment before taking another snap.")
+            return False
         self._last_manual_snap_at = now
-        self.engine.trigger_visual_tick(force=True)
-        self.status.set("Capturing and analyzing one WoW frame locally…")
+        self._hide_image_unsupported()
+        self._snap_capturing = True
+        self._sync_snap_strip(capturing=True)
+        ok = self.engine.stage_snap_async()
+        if ok:
+            self.status.set("Staging one privacy-masked WoW screenshot locally (not sent yet)…")
+        else:
+            self._snap_capturing = False
+            self._sync_snap_strip(capturing=False)
+        return ok
+
+    def clear_staged_snap(self):
+        self._snap_capturing = False
+        self._hide_image_unsupported()
+        self.engine.clear_staged_snap()
+        self._sync_snap_strip(capturing=False)
+        if not self._main_busy:
+            self.status.set(self._ready_status_text())
+
+    def run_quick_take(self):
+        if self.engine.simple_mode:
+            return False
+        ok = self.engine.run_quick_take()
+        if ok:
+            dest = self.engine.destination_snapshot()
+            self.status.set(f"Running Quick take → {dest.vision_label}…")
+        return ok
+
+    def _sync_snap_strip(self, *, capturing=None):
+        if self.closed or not self.root.winfo_exists():
+            return
+        if capturing is not None:
+            self._snap_capturing = bool(capturing)
+        self.snap_on_send_var.set(self.engine.snap_on_send)
+        info = self.engine.staged_snap_info()
+        dest = self.engine.destination_snapshot()
+        simple = self.engine.simple_mode
+
+        if self._snap_capturing and info is None:
+            self.snap_chip_label.configure(text="Snapping HUD…")
+            self._snap_controls_flow.show(self.snap_chip_label, True)
+            self._snap_controls_flow.show(self.quick_take_button, False)
+            self._snap_controls_flow.show(self.snap_clear_button, True)
+        elif info is not None:
+            self.snap_chip_label.configure(text="HUD snap ready (fresh on send)" if info["stale_age"] else "HUD snap ready")
+            self._snap_controls_flow.show(self.snap_chip_label, True)
+            short_vision = dest.vision_label if len(dest.vision_label) <= 30 else (dest.vision_label[:29] + "…")
+            self.quick_take_button.configure(text=f"Quick take → {short_vision}")
+            self._snap_controls_flow.show(self.quick_take_button, not simple)
+            self._snap_controls_flow.show(self.snap_clear_button, True)
+        else:
+            self._snap_controls_flow.show(self.snap_chip_label, False)
+            self._snap_controls_flow.show(self.quick_take_button, False)
+            self._snap_controls_flow.show(self.snap_clear_button, False)
+
+        will_attach = (info is not None) or self.engine.snap_on_send
+        voice_share = self.engine.share_voice_chat
+        if will_attach or voice_share:
+            if will_attach and voice_share:
+                prefix = "Screen + Voice"
+            elif will_attach:
+                prefix = "Screen"
+            else:
+                prefix = "Voice"
+            fresh_note = (
+                " (fresh screenshot)"
+                if will_attach and ((info is not None and info["stale_age"]) or (info is None and self.engine.snap_on_send))
+                else ""
+            )
+            line = f"{prefix} -> {dest.label}{fresh_note}"
+            if dest.researcher_label:
+                q_scope = "typed question only" if voice_share else "your question only"
+                line += f" · + web search via {dest.researcher_label}, {q_scope}"
+            self.snap_dest_var.set(line)
+            if not self.snap_dest_label.winfo_manager():
+                self.snap_dest_label.pack(fill="x", pady=(1, 0))
+            self.voice_dest_var.set(f"Voice -> {dest.label}" if voice_share else "")
+            if self.voice_dest_label.winfo_manager():
+                self.voice_dest_label.pack_forget()
+        else:
+            self.snap_dest_var.set("")
+            self.voice_dest_var.set("")
+            if self.snap_dest_label.winfo_manager():
+                self.snap_dest_label.pack_forget()
+            if self.voice_dest_label.winfo_manager():
+                self.voice_dest_label.pack_forget()
+        self._snap_controls_flow.layout()
+        self._sync_voice_strip()
+
+    def _sync_voice_strip(self):
+        if self.closed or not self.root.winfo_exists():
+            return
+        st = self.engine.voice_status_summary()
+        dest = self.engine.destination_snapshot()
+        will_attach = (self.engine.staged_snap_info() is not None) or self.engine.snap_on_send
+        if st["share_voice_chat"] and not will_attach:
+            vline = f"Voice -> {dest.label}"
+            if dest.researcher_label:
+                vline += f" · + web search via {dest.researcher_label}, typed question only"
+            self.snap_dest_var.set(vline)
+            self.voice_dest_var.set(vline)
+            if not self.snap_dest_label.winfo_manager():
+                self.snap_dest_label.pack(fill="x", pady=(1, 0))
+        elif st["share_voice_chat"] and will_attach:
+            # Combined onto snap_dest_label ("Screen + Voice -> ...") so bottom chrome stays compact.
+            self.voice_dest_var.set(f"Voice -> {dest.label}")
+            if "Voice" not in self.snap_dest_var.get():
+                self._sync_snap_strip()
+                return
+        elif not st["share_voice_chat"] and not will_attach:
+            self.snap_dest_var.set("")
+            self.voice_dest_var.set("")
+            if self.snap_dest_label.winfo_manager():
+                self.snap_dest_label.pack_forget()
+        elif not st["share_voice_chat"] and will_attach and "Voice" in self.snap_dest_var.get():
+            self._sync_snap_strip()
+            return
+
+        show_strip = bool(st["listening"] or st["transcript_count"] > 0)
+        if show_strip:
+            mic_lbl = str(st["mic_label"] or "Default mic")
+            attach_tooltip(self.voice_strip_status_label, f"Mic: {mic_lbl} · Source: {st['source_label']}")
+            self.voice_answer60_btn.configure(state="normal" if st["share_voice_chat"] else "disabled")
+            self.voice_pause_btn.configure(
+                text="Resume" if st["paused"] else "Pause",
+                state="normal" if st["listening"] else "disabled",
+            )
+            self._refresh_voice_strip_levels(st)
+            if not self.live_voice_strip.winfo_manager():
+                self.live_voice_strip.pack(side="bottom", fill="x", after=self.snap_strip, pady=(1, 0))
+            self._voice_strip_flow.layout()
+        else:
+            if self.live_voice_strip.winfo_manager():
+                self.live_voice_strip.pack_forget()
+
+    def _refresh_voice_strip_levels(self, status=None):
+        if self.closed or not self.root.winfo_exists():
+            return
+        st = status if isinstance(status, dict) else self.engine.voice_status_summary()
+        levels = st.get("levels") or {}
+        mic_lbl = str(st.get("mic_label") or "Default mic")
+        short_mic = mic_lbl if len(mic_lbl) <= 26 else (mic_lbl[:25] + "…")
+        if not st["listening"]:
+            n = int(st.get("transcript_count") or 0)
+            self.voice_strip_status_var.set(f"Voice ({n} line{'s' if n != 1 else ''}) · {short_mic}")
+        elif st["paused"]:
+            self.voice_strip_status_var.set(f"Voice paused · {short_mic}")
+        elif st.get("last_error"):
+            err_short = str(st["last_error"])[:42]
+            self.voice_strip_status_var.set(f"Voice issue: {err_short}")
+        else:
+            mic_dot = "●" if float(levels.get("mic") or 0.0) >= 0.008 else "○"
+            n = int(st.get("transcript_count") or 0)
+            count_part = f" · {n} line{'s' if n != 1 else ''}" if n > 0 else ""
+            mode = st.get("source_mode")
+            d_status = st.get("discord_status")
+            if mode == "mic_only":
+                self.voice_strip_status_var.set(f"Mic {mic_dot}{count_part} · {short_mic}")
+            elif mode == "discord_only":
+                if d_status == "waiting_for_discord":
+                    self.voice_strip_status_var.set(f"Waiting for Discord{count_part} · Mic off")
+                else:
+                    p_dot = "●" if float(levels.get("partner") or 0.0) >= 0.008 else "○"
+                    self.voice_strip_status_var.set(f"Discord {p_dot}{count_part} · Mic off")
+            elif d_status == "waiting_for_discord":
+                self.voice_strip_status_var.set(f"Mic {mic_dot} · Waiting for Discord{count_part} · {short_mic}")
+            else:
+                p_dot = "●" if float(levels.get("partner") or 0.0) >= 0.008 else "○"
+                label = "Audio" if mode == "endpoint" else "Discord"
+                self.voice_strip_status_var.set(f"Mic {mic_dot} · {label} {p_dot}{count_part} · {short_mic}")
+
+    def show_live_voice(self):
+        from .voice_transcript_ui import LiveVoiceDialog
+        dlg = self._live_voice_dialog
+        if dlg is not None and dlg.root.winfo_exists():
+            dlg.refresh_devices()
+            dlg.refresh()
+            dlg.refresh_transcript()
+            dlg.root.deiconify()
+            dlg.root.lift()
+            return dlg
+        self._live_voice_dialog = LiveVoiceDialog(self)
+        return self._live_voice_dialog
+
+    def answer_last_60s(self):
+        typed = self.editor.get("1.0", "end-1c").strip()
+        rev = self._sync_draft_revision() if typed else None
+        self._hide_image_unsupported()
+        self._clear_clarifying_card()
+        self._clear_starters()
+        ok = self.engine.submit_answer_60s(typed, draft_revision=rev)
+        if ok:
+            self._transcript_stick_bottom = True
+            self._schedule_scroll_bottom(reset_retries=True)
+            if rev is not None and getattr(self.engine, "_last_consumed_draft_rev", None) == rev:
+                self._consume_draft_if_matching(rev)
+        return ok
+
+    def toggle_voice_pause(self):
+        if not self.engine.local_listening:
+            return False
+        paused = not self.engine.local_listening_paused
+        self.engine.pause_local_listening(paused)
+        self._sync_voice_strip()
+        return paused
+
+    def clear_live_voice(self):
+        self.engine.clear_voice_transcript()
+        self._sync_voice_strip()
+        return True
+
+    def _show_image_unsupported(self, payload):
+        self._pending_image_unsupported = dict(payload or {})
+        msg = str(self._pending_image_unsupported.get("message") or "This model can't see images — send without screenshot?")
+        self._image_unsupported_var.set(msg)
+        self._image_unsupported_flow.show(
+            self.fresh_thread_snap_button,
+            bool(self._pending_image_unsupported.get("can_fresh_thread")),
+        )
+        if not self.image_unsupported_bar.winfo_manager():
+            self.image_unsupported_bar.pack(side="bottom", fill="x", after=self.snap_strip, pady=(2, 0))
+        self._image_unsupported_flow.layout()
+
+    def _hide_image_unsupported(self):
+        self._pending_image_unsupported = None
+        if self.image_unsupported_bar.winfo_manager():
+            self.image_unsupported_bar.pack_forget()
+
+    def _confirm_send_without_screenshot(self):
+        pending = self._pending_image_unsupported
+        if not pending:
+            return False
+        self._hide_image_unsupported()
+        if pending.get("origin") == ORIGIN_RETRY:
+            self._hide_retry()
+        return self.send_text(
+            pending.get("text", ""),
+            clear_draft=(pending.get("draft_revision") is not None),
+            origin=pending.get("origin"),
+            draft_revision=pending.get("draft_revision"),
+            force_text_only=True,
+            answer_60s=bool(pending.get("answer_60s")),
+        )
+
+    def _confirm_send_fresh_thread(self):
+        pending = self._pending_image_unsupported
+        if not pending:
+            return False
+        self._hide_image_unsupported()
+        if pending.get("origin") == ORIGIN_RETRY:
+            self._hide_retry()
+        return self.send_text(
+            pending.get("text", ""),
+            clear_draft=(pending.get("draft_revision") is not None),
+            origin=pending.get("origin"),
+            draft_revision=pending.get("draft_revision"),
+            force_fresh_thread=True,
+            capture_fresh_for_retry=bool(pending.get("capture_fresh_for_retry")),
+            answer_60s=bool(pending.get("answer_60s")),
+        )
 
     def show_privacy_masks(self):
         if self._mask_dialog is not None and not self._mask_dialog.closed:
@@ -2591,7 +3087,7 @@ class ActiveCompanionWindow:
                 self._scroll_bottom_retries += 1
                 self._schedule_scroll_bottom(reset_retries=False)
 
-    def _append_chat_line(self, role, text, *, scroll=True):
+    def _append_chat_line(self, role, text, *, scroll=True, voice_derived=False):
         should_stick = (role == "user") or self._transcript_stick_bottom or self._is_transcript_at_bottom()
         prev_auto = self._transcript_auto_scrolling
         self._transcript_auto_scrolling = True
@@ -2652,10 +3148,12 @@ class ActiveCompanionWindow:
                     parent_turn["has_body"] = True
                     self._active_turn_card = None
                 self._reply_messages.append(text)
+                self._reply_voice_flags.append(bool(voice_derived))
                 self.view.history_cache[self.view.selection_key] = [
-                    Message(str(i), "assistant", m, 0.0) for i, m in enumerate(self._reply_messages)
+                    Message(str(i), "assistant", m, 0.0)
+                    for i, m in enumerate(self._reply_messages)
                 ]
-                self._refresh_reply_bar(text)
+                self._refresh_reply_bar(text, voice_derived=bool(voice_derived))
                 self._sync_collapse_turns_button()
             else:
                 labels = {
@@ -2704,8 +3202,14 @@ class ActiveCompanionWindow:
             self.transcript._md_links = {}
             self.transcript.configure(state="disabled")
             self._reply_messages.clear()
+            self._reply_voice_flags.clear()
             for entry in self.engine.meta.get("transcript", []):
-                self._append_chat_line(entry.get("role", "system"), entry.get("text", ""), scroll=False)
+                self._append_chat_line(
+                    entry.get("role", "system"),
+                    entry.get("text", ""),
+                    scroll=False,
+                    voice_derived=bool(entry.get("voice_derived", False)),
+                )
         finally:
             self._transcript_auto_scrolling = False
         if not self._reply_messages:
@@ -2727,11 +3231,12 @@ class ActiveCompanionWindow:
         self.view.journal_id = self.id
         self._sync_starters()
 
-    def _refresh_reply_bar(self, reply_text):
+    def _refresh_reply_bar(self, reply_text, *, voice_derived=False):
         from tkinter import ttk
         for btn in self._cmd_buttons:
             btn.destroy()
         self._cmd_buttons = []
+        self.save_note_btn.configure(state="disabled" if voice_derived else "normal")
         latest_rec = self._reply_fold_map.get(self._latest_reply_fold_id) if self._latest_reply_fold_id else None
         if latest_rec is not None:
             self.more_reply_btn.configure(text="Less" if latest_rec["expanded"] else "More")
@@ -2750,22 +3255,35 @@ class ActiveCompanionWindow:
         if not self.reply_bar.winfo_manager():
             self.reply_bar.pack(side="bottom", before=self._transcript_frame, fill="x", pady=(2, 0))
 
+    def _latest_reply_is_voice_derived(self):
+        if not self._reply_messages:
+            return False
+        if len(self._reply_voice_flags) == len(self._reply_messages):
+            return bool(self._reply_voice_flags[-1])
+        return False
+
     def copy_last_reply(self):
         if self._reply_messages:
             self._copy_text(self._reply_messages[-1])
 
     def save_last_reply_note(self):
         if not self._reply_messages:
-            return
+            return False
+        if self._latest_reply_is_voice_derived():
+            self.status.set("Replies that used voice aren't saved.")
+            return False
+        body = self._reply_messages[-1]
         try:
             JournalService(self.engine.journal_storage).add(
                 self.view.journal_id, self.engine.meta["name"][:80],
-                self._reply_messages[-1][:8000], str(uuid.uuid4()),
+                body[:8000], str(uuid.uuid4()),
             )
             self.engine.store.append_trace(self.engine.meta["id"], "saved_note")
             self.status.set("Saved reply. Read it in ⚙ → Saved notes…")
+            return True
         except ChatError as error:
             self.status.set(str(error))
+            return False
 
     def _proximity_key(self):
         char = self.engine.narrative.data["character"]
@@ -2774,7 +3292,9 @@ class ActiveCompanionWindow:
         return (char.get("zone"), xy, char.get("level"))
 
     def _ordered_discoveries(self):
-        active = self.engine.discoveries.active() if self.engine.discoveries else []
+        active = self.engine.all_active_discoveries() if hasattr(self.engine, "all_active_discoveries") else (
+            self.engine.discoveries.active() if self.engine.discoveries else []
+        )
         char = self.engine.narrative.data["character"]
         cur_zone, cur_coords, cur_level = char.get("zone"), char.get("coords"), char.get("level")
         prox_map = {item["id"]: discovery_proximity(item, cur_zone, cur_coords) for item in active}
@@ -2944,9 +3464,7 @@ class ActiveCompanionWindow:
             text=label,
             style="Primary.TButton" if (nearby and not scouts_open) else "Agent.TButton",
         )
-        if not self.scouts_toggle_button.winfo_manager():
-            target = self.scout_now_button if self.scout_now_button.winfo_manager() else self.commands_button
-            self.scouts_toggle_button.pack(side="left", padx=(0, 4), before=target)
+        self._action_flow.show(self.scouts_toggle_button, True)
 
     def toggle_scouts_panel(self):
         """Show or hide Scouts directly from the main interface without opening Settings."""
@@ -3523,9 +4041,10 @@ class ActiveCompanionWindow:
             else:
                 nearby_prefix = ""
             lvl_prefix = f"[{diff['badge']}] " if diff.get("badge") else ""
+            voice_prefix = "[From voice] " if item.get("origin") == "voice" else ""
             title_lbl = self.tk.Label(
                 hdr,
-                text=f"{chevron} {nearby_prefix}{lvl_prefix}{cat_label}: {item['title']}{coord_tag}",
+                text=f"{chevron} {voice_prefix}{nearby_prefix}{lvl_prefix}{cat_label}: {item['title']}{coord_tag}",
                 bg=card_bg,
                 fg=title_fg,
                 font=fonts["title"],
@@ -3573,11 +4092,16 @@ class ActiveCompanionWindow:
                     )
                     pin_cmd_btn.pack(side="left", padx=(0, 4))
                     self._bind_cards_wheel(pin_cmd_btn)
+                is_voice_card = item.get("origin") == "voice"
+                can_expand_voice = (not is_voice_card) or self.engine.share_voice_chat
                 more_btn = ttk.Button(
                     btns, text="Tell me more", style="Agent.TButton",
+                    state="normal" if can_expand_voice else "disabled",
                     command=lambda cid=did: self.engine.engage_discovery(cid, "tell_me_more"),
                 )
                 more_btn.pack(side="left", padx=(0, 4))
+                if is_voice_card and not can_expand_voice:
+                    attach_tooltip(more_btn, "Turn on Share voice with chat in Live voice… to expand voice cards")
                 self._bind_cards_wheel(more_btn)
                 if item.get("sources"):
                     url = item["sources"][0]
@@ -3707,7 +4231,7 @@ class ActiveCompanionWindow:
 
         def reply_chip(answer):
             self._clear_clarifying_card()
-            self.send_text(answer, clear_draft=False)
+            self.send_text(answer, clear_draft=False, origin=ORIGIN_CARD_ANSWER)
 
         for label in ("Questing", "Dungeon next", "Town / bags"):
             ttk.Button(row, text=label, style="Agent.TButton", command=lambda a=label: reply_chip(a)).pack(side="left", padx=(0, 4))
@@ -3772,9 +4296,31 @@ class ActiveCompanionWindow:
     def _on_release_enter(self, _event=None):
         self._held_enter = False
 
+    def _sync_draft_revision(self):
+        cur = self.editor.get("1.0", "end-1c")
+        if cur != self._last_editor_text:
+            self._last_editor_text = cur
+            self._draft_revision += 1
+        return self._draft_revision
+
+    def _consume_draft_if_matching(self, expected_revision):
+        if expected_revision is None or self.closed or not self.editor.winfo_exists():
+            return False
+        self._sync_draft_revision()
+        if self._draft_revision != expected_revision:
+            return False
+        self.editor.delete("1.0", "end")
+        self.editor.edit_reset()
+        self._last_editor_text = ""
+        self._draft_revision += 1
+        self.save_draft()
+        self._resize_editor()
+        return True
+
     def _resize_editor(self):
+        self._sync_draft_revision()
         lines = int(self.editor.index("end-1c").split(".")[0])
-        new_h = max(2, min(6, lines))
+        new_h = max(3, min(6, lines))
         if str(self.editor.cget("height")) != str(new_h):
             self.editor.configure(height=new_h)
             if self._transcript_stick_bottom:
@@ -3785,25 +4331,48 @@ class ActiveCompanionWindow:
         text = self.editor.get("1.0", "end-1c").strip()
         if not text:
             return False
-        return self.send_text(text, clear_draft=True)
+        rev = self._sync_draft_revision()
+        return self.send_text(text, clear_draft=True, origin=ORIGIN_COMPOSER, draft_revision=rev)
 
-    def send_text(self, text, *, clear_draft=False):
+    def send_text(
+        self,
+        text,
+        *,
+        clear_draft=False,
+        origin=None,
+        draft_revision=None,
+        force_text_only=False,
+        force_fresh_thread=False,
+        capture_fresh_for_retry=False,
+        answer_60s=False,
+        voice_card_id=None,
+    ):
         raw = str(text or "").strip()
-        if not raw:
+        if not raw and not answer_60s and not voice_card_id:
             return False
+        self._hide_image_unsupported()
         self._clear_clarifying_card()
         self._clear_starters()
-        ok = self.engine.send_user_message(raw)
+        sent_rev = None
+        if clear_draft:
+            sent_rev = draft_revision if draft_revision is not None else self._sync_draft_revision()
+        ok = self.engine.submit_turn(
+            raw,
+            origin=origin,
+            draft_revision=sent_rev,
+            force_text_only=force_text_only,
+            force_fresh_thread=force_fresh_thread,
+            capture_fresh_for_retry=capture_fresh_for_retry,
+            answer_60s=answer_60s,
+            voice_card_id=voice_card_id,
+        )
         if ok:
             self._transcript_stick_bottom = True
             self._schedule_scroll_bottom(reset_retries=True)
             self._history.reset()
             self._history_shown = None
-            if clear_draft:
-                self.editor.delete("1.0", "end")
-                self.editor.edit_reset()
-                self.save_draft()
-                self._resize_editor()
+            if clear_draft and getattr(self.engine, "_last_consumed_draft_rev", None) == sent_rev:
+                self._consume_draft_if_matching(sent_rev)
         else:
             # A refused send leaves the typed text where it is; the message_rejected event that
             # follows finds this entry and knows the text came from the player, not from a card button.
@@ -3816,6 +4385,7 @@ class ActiveCompanionWindow:
         self.editor.insert("1.0", text)
         self.editor.mark_set("insert", "end-1c")
         self.editor.see("insert")
+        self._sync_draft_revision()
         self._resize_editor()
 
     # -- Unsent draft: kept in composer.json so a hide, restart or crash does not lose it -----------
@@ -3933,34 +4503,80 @@ class ActiveCompanionWindow:
 
     # -- Failed reply: one explicit Retry per click ----------------------------------------------
 
-    def _show_retry(self, text):
+    def _show_retry(self, text, *, failed_turn=None):
         text = str(text or "").strip()
         if not text:
             return
+        self._clear_starters()
         self._retry_text = text
+        self._failed_turn = failed_turn
+        self._retry_dest_confirm_pending = False
+        self._retry_confirm_var.set("")
+        if self._retry_confirm_label.winfo_manager():
+            self._retry_confirm_label.pack_forget()
+        self._retry_flow.show(self.retry_confirm_button, False)
+        wants_new_snap = bool(
+            failed_turn is not None
+            and failed_turn.had_image
+            and origin_allows_pixels(failed_turn.origin)
+        )
+        self.retry_button.configure(text="Retry with new screenshot" if wants_new_snap else "Retry")
+        self._retry_flow.show(self.retry_button, True)
         if not self.retry_bar.winfo_manager():
-            self.retry_bar.pack(side="bottom", fill="x", after=self._composer, pady=(2, 0))
+            self.retry_bar.pack(side="bottom", fill="x", after=self.snap_strip, pady=(2, 0))
             if self._transcript_stick_bottom:
                 self._schedule_scroll_bottom(reset_retries=True)
+        self._retry_flow.layout()
 
     def _hide_retry(self):
         self._retry_text = ""
+        self._failed_turn = None
+        self._retry_dest_confirm_pending = False
+        self._retry_confirm_var.set("")
+        if self._retry_confirm_label.winfo_manager():
+            self._retry_confirm_label.pack_forget()
+        self._retry_flow.show(self.retry_confirm_button, False)
         if self.retry_bar.winfo_manager():
             self.retry_bar.pack_forget()
 
-    def retry_failed_turn(self):
+    def retry_failed_turn(self, *, confirmed_destination=False):
         """Ask the failed question again. Runs only from the player's click, once per click."""
         text = self._retry_text
-        if not text:
+        failed = self._failed_turn
+        if not text and not (failed is not None and (failed.answer_60s or failed.voice_card_id)):
             self._hide_retry()
             return False
         if self._main_busy:
             self.status.set(RETRY_WAIT)
             return False
+        if failed is not None and not confirmed_destination:
+            cur_dest = self.engine.destination_snapshot()
+            cur_sid = self.engine.meta["id"] if self.engine.meta else None
+            if (not failed.destination.matches(cur_dest)) or (failed.session_id != cur_sid):
+                self._retry_dest_confirm_pending = True
+                self._retry_confirm_var.set(f"Destination changed to {cur_dest.label} — send?")
+                if not self._retry_confirm_label.winfo_manager():
+                    self._retry_confirm_label.pack(fill="x", before=self._retry_btn_row, pady=(0, 2))
+                self._retry_flow.show(self.retry_button, False)
+                self._retry_flow.show(self.retry_confirm_button, True)
+                self._retry_flow.layout()
+                return False
+        capture_fresh = bool(
+            failed is not None
+            and failed.had_image
+            and origin_allows_pixels(failed.origin)
+            and not failed.voice_card_id
+        )
         self._hide_retry()
-        ok = self.send_text(text)
+        ok = self.send_text(
+            text,
+            origin=ORIGIN_RETRY,
+            capture_fresh_for_retry=capture_fresh,
+            answer_60s=bool(failed.answer_60s) if failed is not None else False,
+            voice_card_id=failed.voice_card_id if failed is not None else None,
+        )
         if not ok:
-            self._show_retry(text)
+            self._show_retry(text, failed_turn=failed)
         return ok
 
     def edit_failed_turn(self):
@@ -4019,7 +4635,7 @@ class ActiveCompanionWindow:
                 starters.AI: "Open AI access & API key",
             }.get(starter.action, f"Asks: {starter.prompt}"))
             flow.add(button)
-        bar.pack(side="bottom", fill="x", after=self._composer)
+        bar.pack(side="bottom", fill="x", after=self.snap_strip)
         self._starters_shown = wanted
 
     def _press_starter(self, starter):
@@ -4028,7 +4644,7 @@ class ActiveCompanionWindow:
         elif starter.action == starters.AI:
             self.show_api_access()
         elif starter.prompt:
-            return self.send_text(starter.prompt)
+            return self.send_text(starter.prompt, origin=ORIGIN_STARTER)
         return None
 
     def _on_palette_shortcut(self, _event=None):
@@ -4089,9 +4705,16 @@ class ActiveCompanionWindow:
                 break
             self._handle_engine_event(evt)
         self._refresh_busy_status()
+        if self.engine.snap_stage.current() is not None:
+            self._sync_snap_strip()
+        if self.engine.local_listening:
+            self._refresh_voice_strip_levels()
 
         now = self.engine.clock()
         preset = self.engine.preset()
+        if (self.engine.local_listening or self.engine.auto_voice_scouts) and (now - self._last_voice_poll_at) >= 2.0:
+            self._last_voice_poll_at = now
+            self.engine.poll_voice_health()
         if self.engine.armed and preset["capture_interval_sec"] > 0:
             if (now - self._last_visual_tick_at) >= preset["capture_interval_sec"]:
                 self._last_visual_tick_at = now
@@ -4113,7 +4736,7 @@ class ActiveCompanionWindow:
             role = evt.get("role", "assistant")
             # Decided before the line is added: was the player placed to see a reply arrive?
             unseen = role in ("assistant", "companion_note") and not self._reply_in_view()
-            self._append_chat_line(role, evt.get("text", ""))
+            self._append_chat_line(role, evt.get("text", ""), voice_derived=bool(evt.get("voice_derived", False)))
             if unseen:
                 # A passive cue in the companion's own caption text. It never shows or focuses a window.
                 self.unread.mark()
@@ -4139,7 +4762,26 @@ class ActiveCompanionWindow:
                     current = rejected
                 self.status.set(REJECTED_KEPT if current == rejected else REJECTED_DROPPED)
         elif kind == "turn_failed":
-            self._show_retry(evt.get("text", ""))
+            self._show_retry(evt.get("text", ""), failed_turn=evt.get("failed_turn"))
+        elif kind == "stage_snap":
+            self.snap_once()
+        elif kind == "snap_stage_changed":
+            self._sync_snap_strip(capturing=bool(evt.get("capturing")))
+            if evt.get("just_staged"):
+                if not self._main_busy:
+                    self.status.set("HUD snap staged locally — ask your question or click Quick take.")
+                if evt.get("empty_masks") and not self._empty_masks_notice_shown:
+                    self._empty_masks_notice_shown = True
+                    self.set_notice(
+                        "No privacy masks set — open Settings → Privacy mask regions… to hide chat or whispers before sending."
+                    )
+        elif kind == "snap_settings_changed":
+            self.snap_on_send_var.set(bool(evt.get("snap_on_send")))
+            self._sync_snap_strip()
+        elif kind == "draft_consumed":
+            self._consume_draft_if_matching(evt.get("draft_revision"))
+        elif kind == "image_unsupported":
+            self._show_image_unsupported(evt)
         elif kind == "clarifying_question":
             self._append_chat_line("question", evt.get("text", ""))
             self._show_clarifying_card(evt.get("text", ""))
@@ -4165,6 +4807,7 @@ class ActiveCompanionWindow:
             self._render_coach()
         elif kind == "simple_thinking_changed":
             self._sync_thinking_buttons()
+            self._sync_snap_strip()
             if not self._main_busy:
                 self.status.set(self._ready_status_text())
         elif kind == "tooltips_changed":
@@ -4197,6 +4840,15 @@ class ActiveCompanionWindow:
             self.manager.show_dungeon_journal(self, query=evt.get("query", ""))
         elif kind == "open_updates":
             self.manager.show_updates(self)
+        elif kind == "open_live_voice":
+            self.show_live_voice()
+        elif kind in ("voice_state_changed", "voice_transcript_updated"):
+            self._sync_voice_strip()
+            dlg = self._live_voice_dialog
+            if dlg is not None and dlg.root.winfo_exists():
+                if kind == "voice_state_changed":
+                    dlg.refresh()
+                dlg.refresh_transcript()
         elif kind == "copy_last_reply":
             self.copy_last_reply()
         elif kind == "open_feedback":
@@ -4222,6 +4874,7 @@ class ActiveCompanionWindow:
             self._expanded_discoveries.clear()
             self._clear_clarifying_card()
             self._hide_retry()
+            self._hide_image_unsupported()
             self._history.reset()
             self._history_shown = None
             self._render_session_history()
@@ -4230,11 +4883,13 @@ class ActiveCompanionWindow:
                 self._note_draft()
             self._render_discoveries(preserve_scroll=False)
             self._sync_observer_chrome()
+            self._sync_snap_strip(capturing=False)
             self._render_coach()
         elif kind in ("access_changed", "api_usage_updated"):
             if kind == "access_changed" and not self.engine.needs_ai_setup():
                 self._ai_setup_dismissed = False
             self._sync_observer_chrome()
+            self._sync_snap_strip()
             self._sync_starters()
             self._render_coach()
             if not self._main_busy:
@@ -4284,14 +4939,22 @@ class ActiveCompanionWindow:
         if event.widget is not self.root or self.closed:
             return
         wrap = max(180, event.width - 40)
+        inner_wrap = max(160, event.width - 60)
         if getattr(self, "_wrap_width", None) != wrap:
             self._wrap_width = wrap
-            self.ribbon_label.configure(wraplength=wrap)
-            self.ribbon_detail_label.configure(wraplength=wrap)
-            self._coach_title_label.configure(wraplength=wrap)
-            self._coach_body_label.configure(wraplength=wrap)
+            self.ribbon_label.configure(wraplength=inner_wrap)
+            self.ribbon_detail_label.configure(wraplength=inner_wrap)
+            self._coach_title_label.configure(wraplength=inner_wrap)
+            self._coach_body_label.configure(wraplength=inner_wrap)
             self.status_label.configure(wraplength=wrap)
             self.notice_label.configure(wraplength=wrap)
+            self.snap_dest_label.configure(wraplength=wrap)
+            self.voice_dest_label.configure(wraplength=wrap)
+            self.voice_device_label.configure(wraplength=inner_wrap)
+            self.voice_strip_status_label.configure(wraplength=max(140, inner_wrap - 16))
+            self._image_unsupported_label.configure(wraplength=inner_wrap)
+            self._retry_confirm_label.configure(wraplength=wrap)
+            self.observer_status_label.configure(wraplength=max(100, wrap - 180))
         if self.root.state() == "normal" and self.root.winfo_width() > 1:
             self.capture_bounds()
             self.manager.schedule_save()
@@ -4327,8 +4990,9 @@ class ActiveCompanionWindow:
             self._scouts_window,
             self._mask_dialog, self._sessions_dialog, self._review_dialog,
             self._confirm_dialog, self._api_access_dialog, self._legacy_gate_dialog,
+            self._live_voice_dialog,
         ):
-            if dlg is not None and not dlg.closed:
+            if dlg is not None and not getattr(dlg, "closed", False):
                 dlg.close()
         self.manager.handsfree.window_closed(self)
         self.opacity.close()
@@ -4562,12 +5226,23 @@ class ActiveCompanionManager:
             dialog.root.lift()
         return dialog
 
+    def _shared_voice_dictation(self):
+        from .speech_service import SpeechService
+        from .voice_input import Dictation, MicHub
+        if self.engine.mic_hub is None:
+            self.engine.mic_hub = MicHub(device=self.engine.voice_mic_device)
+            self.engine._owns_mic_hub = True
+        if self.engine.speech_service is None:
+            self.engine.speech_service = SpeechService()
+            self.engine._owns_speech_service = True
+        return Dictation(mic_hub=self.engine.mic_hub, speech_service=self.engine.speech_service)
+
     def show_voice_input(self, window):
         from .voice_ui import VoiceDialog
         if self._voice_dialog:
             self._voice_dialog.root.lift()
         else:
-            self._voice_dialog = VoiceDialog(self, window)
+            self._voice_dialog = VoiceDialog(self, window, dictation_factory=self._shared_voice_dictation)
 
     def show_handsfree_voice(self, window):
         from .voice_ui import HandsFreeDialog

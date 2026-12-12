@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 
@@ -307,6 +308,25 @@ def probe_provider(provider, *, runner=None, codex_exe=None, claude_cmd=None):
             "Manual links only — automatic browser link opening is not supported on Agy CLI sessions.",
         )
     return ProbeResult(False, "", "Unsupported provider.")
+
+
+def probe_codex_resume_image(*, runner=None, codex_exe=None):
+    """Cached local probe checking whether `codex exec resume` supports `--image`."""
+    try:
+        exe = [codex_exe() if codex_exe else codex_executable()]
+    except ChatError:
+        return False
+    ver_out = _run_probe(exe + ["--version"], runner=runner)
+    if ver_out is None:
+        return False
+    version = ver_out.strip().splitlines()[0][:80] if ver_out.strip() else "unknown"
+    cache_key = ("codex_resume_image", tuple(exe), version, PROTOCOL_VERSION)
+    if cache_key in _PROBE_CACHE:
+        return bool(_PROBE_CACHE[cache_key])
+    resume_help = _run_probe(exe + ["exec", "resume", "--help"], runner=runner) or ""
+    ok = bool(re.search(r"(?:^|\s)--image(?:\s|,|=|$)", resume_help))
+    _PROBE_CACHE[cache_key] = ok
+    return ok
 
 
 def effective_session_state(storage, provider, session_id, meta, *,

@@ -121,24 +121,12 @@ def command(provider, native_id=None, *, effort="medium", model="", schema=None,
     raise ChatError("Choose Codex, Claude, or Agy for the new session.")
 
 
-def output(path):
-    """Read bounded JSON events, excluding tool output and provider diagnostics."""
-    try:
-        with Path(path).open("rb") as stream:
-            first = stream.read(65_536)
-            stream.seek(0, 2)
-            size = stream.tell()
-            if size > 2_000_000:
-                stream.seek(size - 2_000_000)
-                stream.readline()
-                data = first.rsplit(b"\n", 1)[0] + b"\n" + stream.read(2_000_000)
-            else:
-                stream.seek(0)
-                data = stream.read(2_000_000)
-    except OSError:
+def output_from_bytes(data):
+    """Parse bounded NDJSON/JSON agent CLI events directly from bytes in RAM."""
+    if not data:
         return None, "", None, False
     native_id, texts, structured, failed = None, {}, None, False
-    for line in data.splitlines():
+    for line in bytes(data).splitlines():
         try:
             event = json.loads(line)
         except (ValueError, UnicodeError):
@@ -183,6 +171,25 @@ def output(path):
         except ValueError:
             pass
     return native_id, body, structured, failed
+
+
+def output(path):
+    """Read bounded JSON events, excluding tool output and provider diagnostics."""
+    try:
+        with Path(path).open("rb") as stream:
+            first = stream.read(65_536)
+            stream.seek(0, 2)
+            size = stream.tell()
+            if size > 2_000_000:
+                stream.seek(size - 2_000_000)
+                stream.readline()
+                data = first.rsplit(b"\n", 1)[0] + b"\n" + stream.read(2_000_000)
+            else:
+                stream.seek(0)
+                data = stream.read(2_000_000)
+    except OSError:
+        return None, "", None, False
+    return output_from_bytes(data)
 
 
 @contextmanager
