@@ -1537,7 +1537,12 @@ def test_review_low18_screen_capture_worker_requires_windowless_on_windows(tmp_p
     _synthetic_frame().save(out, format="JPEG")
     monkeypatch.setattr(runtime_paths, "self_module_command", fake_self_module_command)
     monkeypatch.setattr(screen_capture.subprocess, "run", lambda *a, **kw: FakeDone())
-    screen_capture._run_capture_worker(out, "_forever_", runner=None)
+    if screen_capture.os.name != "nt":
+        with pytest.raises(ChatError, match="Live capture requires Windows"):
+            screen_capture._run_capture_worker(out, "_forever_", runner=None)
+        assert not seen
+    runner = None if screen_capture.os.name == "nt" else screen_capture.subprocess.run
+    screen_capture._run_capture_worker(out, "_forever_", runner=runner)
     assert seen["module"] == "wow_helper.screen_capture"
     assert seen["kwargs"]["prefer_windowless"] is True
     assert seen["kwargs"]["require_windowless"] == (screen_capture.os.name == "nt")

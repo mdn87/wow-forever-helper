@@ -255,6 +255,8 @@ if os.name == "nt":
         ]
 
     class WAVEFORMATEX(Structure):
+        # mmreg.h packs this header to 18 bytes. Its extension starts immediately after cbSize.
+        _pack_ = 1
         _fields_ = [
             ("wFormatTag", wintypes.WORD),
             ("nChannels", wintypes.WORD),
@@ -266,6 +268,7 @@ if os.name == "nt":
         ]
 
     class WAVEFORMATEXTENSIBLE(Structure):
+        _pack_ = 1
         _fields_ = [
             ("Format", WAVEFORMATEX),
             ("wValidBitsPerSample", wintypes.WORD),
@@ -374,6 +377,8 @@ if os.name == "nt":
         if tag == WAVE_FORMAT_IEEE_FLOAT:
             return sr, ch, bps, True
         if tag == WAVE_FORMAT_EXTENSIBLE:
+            if wf.cbSize < ctypes.sizeof(WAVEFORMATEXTENSIBLE) - ctypes.sizeof(WAVEFORMATEX):
+                raise ValueError("Incomplete extended audio format.")
             ext = ctypes.cast(wf_ptr, POINTER(WAVEFORMATEXTENSIBLE)).contents
             is_float = ext.SubFormat.to_bytes() == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
             return sr, ch, bps, is_float

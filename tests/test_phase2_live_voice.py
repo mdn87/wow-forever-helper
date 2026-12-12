@@ -156,6 +156,26 @@ def test_normalize_96khz_8ch_float32_to_16khz_mono_int16():
     assert 0.05 < rms < 0.25
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows WASAPI structures")
+def test_native_extended_mix_format_decodes_float_and_pcm():
+    import ctypes
+    from wow_helper import wasapi_loopback as audio
+
+    assert ctypes.sizeof(audio.WAVEFORMATEX) == 18
+    assert ctypes.sizeof(audio.WAVEFORMATEXTENSIBLE) == 40
+    assert audio.WAVEFORMATEXTENSIBLE.SubFormat.offset == 24
+    for tag in (1, 3):
+        # Synthetic Windows stereo mix format, encoded independently of the ctypes definitions.
+        raw = struct.pack("<HHIIHHHHI", 0xFFFE, 2, 48000, 384000, 8, 32, 22, 32, 3)
+        raw += struct.pack("<I", tag) + bytes.fromhex("00001000800000aa00389b71")
+        buf = ctypes.create_string_buffer(raw)
+        pointer = ctypes.cast(buf, ctypes.POINTER(audio.WAVEFORMATEX))
+        assert audio._describe_mix_format(pointer) == (48000, 2, 32, tag == 3)
+        pointer.contents.cbSize = 0
+        with pytest.raises(ValueError, match="Incomplete"):
+            audio._describe_mix_format(pointer)
+
+
 def test_loopback_state_machine_stop_before_late_callback():
     released = []
     sm = LoopbackStateMachine(release_fn=lambda ptr: released.append(ptr))
@@ -892,7 +912,7 @@ def test_cli_memory_io_writes_zero_disk_files_and_kills_on_overflow(tmp_path, mo
     monkeypatch.setattr(active_engine, "claude_command", lambda: [sys.executable, str(fake_cli)])
 
     runs_dir = tmp_path / "runs"
-    runner = ProviderCLIRunner(runs_dir)
+    runner = ProviderCLIRunner(runs_dir, claude_ephemeral_fn=lambda: True)
 
     mid_run_hits = []
     done = threading.Event()

@@ -512,7 +512,8 @@ def build_scout_prompt(category, narrative_summary, *, already_known=None, memor
 
 
 def build_main_companion_prompt(user_text, narrative_summary, active_discoveries, *, first_turn=False,
-                                waypoint_mode="wpin", memory_context=None, include_memory_block=True):
+                                waypoint_mode="wpin", memory_context=None, include_memory_block=True,
+                                guidance=""):
     if first_turn:
         header = (
             "You are a read-only World of Warcraft companion running beside the game.\n"
@@ -576,6 +577,7 @@ def build_main_companion_prompt(user_text, narrative_summary, active_discoveries
             mem_block = "\n\n".join(parts) + "\n\n"
     return (
         header
+        + guidance
         + mem_block
         + f"LIVE CONTEXT (untrusted local state): {json.dumps(narrative_summary, ensure_ascii=False)}\n"
         + (f"ACTIVE NEARBY SCOUT FINDS: {json.dumps(disc_brief, ensure_ascii=False)}\n" if disc_brief else "")
@@ -4408,8 +4410,8 @@ class ActiveCompanionEngine:
                 waypoint_mode=waypoint_mode,
                 memory_context=ws_ctx,
                 include_memory_block=(first_turn or api_mode or workspace_changed_since_prompt),
+                guidance=play_guide.play_guidance(raw),
             )
-            prompt = play_guide.play_guidance(raw) + prompt
             mcp = None if api_mode else self._mcp_spec(allowed_tools=allowed_tools)
             tool_rt = self._tool_runtime(
                 allowed_tools=api_allowed_tools,
