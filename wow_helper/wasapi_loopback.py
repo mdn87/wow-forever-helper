@@ -610,6 +610,42 @@ class ProcessLoopbackCapture:
                 raise OSError(f"GetNextPacketSize failed (0x{hr & 0xFFFFFFFF:08x})")
         return bytes(out), discontinuity
 
+    def drain_buffered(self) -> int:
+        """Discard all currently queued WASAPI packets without returning PCM (used on epoch fence/Clear)."""
+        if self.sm.state != "running" or not self.sm._capture_ptr:
+            return 0
+        cap = self.sm._capture_ptr
+        get_next = _vtable_fn(cap, 5, c_long, POINTER(wintypes.UINT))
+        get_buf = _vtable_fn(
+            cap, 3, c_long,
+            POINTER(c_void_p), POINTER(wintypes.UINT), POINTER(wintypes.DWORD),
+            POINTER(c_uint64), POINTER(c_uint64),
+        )
+        rel_buf = _vtable_fn(cap, 4, c_long, wintypes.UINT)
+        drained = 0
+        pkt = wintypes.UINT(0)
+        hr = get_next(cap, byref(pkt))
+        if hr < 0:
+            return 0
+        while pkt.value > 0 and self.sm.state == "running":
+            data_ptr = c_void_p(0)
+            num_frames = wintypes.UINT(0)
+            flags = wintypes.DWORD(0)
+            dev_pos = c_uint64(0)
+            qpc_pos = c_uint64(0)
+            hr = get_buf(cap, byref(data_ptr), byref(num_frames), byref(flags), byref(dev_pos), byref(qpc_pos))
+            if hr < 0:
+                break
+            try:
+                drained += int(num_frames.value)
+            finally:
+                rel_buf(cap, num_frames.value)
+            pkt.value = 0
+            hr = get_next(cap, byref(pkt))
+            if hr < 0:
+                break
+        return drained
+
     def stop(self) -> None:
         self.sm.stop(stop_client_fn=lambda ptr: _vtable_fn(ptr, 11, c_long)(ptr))
 
@@ -701,6 +737,9 @@ class EndpointLoopbackCapture:
     def read_chunk(self) -> tuple[bytes, bool]:
         # Reuse identical paired GetBuffer/ReleaseBuffer logic via ProcessLoopbackCapture implementation.
         return ProcessLoopbackCapture.read_chunk(self)
+
+    def drain_buffered(self) -> int:
+        return ProcessLoopbackCapture.drain_buffered(self)
 
     def stop(self) -> None:
         self.sm.stop(stop_client_fn=lambda ptr: _vtable_fn(ptr, 11, c_long)(ptr))

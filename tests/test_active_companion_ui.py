@@ -458,7 +458,10 @@ def test_beginner_mode_cutline_coach_soft_cap_smart_focus_and_live_roundtrip(des
         assert win.engine.show_tooltips is True
         assert not win.mask_button.winfo_manager()
         assert win.snap_button.winfo_manager()
-        labels = _menu_labels(win.options_menu)
+        top = _menu_labels(win.options_menu)
+        assert len(top) == 9
+        assert top[1:6] == ["Game & setup", "Voice & gear", "Scouts & privacy", "Appearance", "Modes & help"]
+        labels = [label for menu in win._settings_groups.values() for label in _menu_labels(menu)]
         assert labels[0] == "WoW setup & addon health…"
         assert "Live gear compare…  Ctrl+Alt+F9" in labels
         assert "Voice input…  Keypad -" in labels
@@ -474,23 +477,20 @@ def test_beginner_mode_cutline_coach_soft_cap_smart_focus_and_live_roundtrip(des
         ):
             assert hidden_label not in labels
 
-        # 2. Inline Smart Focus Coach: snapshot exists -> auto-skips step 1 and shows step 2!
-        assert win._coach_frame.winfo_manager()
-        assert win._coach_step_id == "start_observing"
-        # Clicking Coach action arms observing -> advances cleanly to step 3 (draft-only sample question).
-        win._run_coach_action()
+        # 2. With a snapshot, the player can get advice without turning the observer on.
+        assert not win._coach_frame.winfo_manager()
+        win.next_button.invoke()
         win.root.update()
-        assert win.engine.armed is True
-        assert win._coach_step_id == "ask_first_question"
-        win._run_coach_action()
-        assert "watch out for" in win.editor.get("1.0", "end-1c").lower()
-        # Unified tooltip toggle OFF immediately hides Coach strip; turning ON restores it!
+        assert win.play.mode == "next" and win.play.frame.winfo_ismapped()
+        assert not win.engine.armed and not win.editor.get("1.0", "end-1c")
         win.set_tooltips_enabled(False)
         win.root.update()
-        assert not win._coach_frame.winfo_manager()
+        assert not win._coach_frame.winfo_manager() and win.play.frame.winfo_ismapped()
         win.set_tooltips_enabled(True)
+        win.next_button.invoke()
+        win.observe_button.invoke()
         win.root.update()
-        assert win._coach_frame.winfo_manager()
+        assert win.play.frame is None and win.engine.armed
 
         # 3. Beginner 10-card soft cap + mid-read stability + truthful Clear counts.
         ids = []
@@ -893,9 +893,9 @@ def test_scouts_popout_window_difficulty_colors_red_filter_and_narrow_layout(des
         win.root.update()
         assert win._scouts_window is None
         assert win.scouts_toggle_button.winfo_manager()
-        assert win.commands_button.winfo_manager()
+        assert win.next_button.winfo_manager()
         assert win.sync_button.winfo_manager()
-        assert win.gear_button.winfo_manager()
+        assert win.prep_button.winfo_manager()
         assert win.cards_frame.winfo_manager()
         assert len(win._discovery_widgets) == 4
         assert all(w.master is win._cards_inner for w in win._discovery_widgets)
@@ -927,7 +927,7 @@ def test_scouts_popout_window_difficulty_colors_red_filter_and_narrow_layout(des
         win.root.update()
 
         # 7. Command library reachable from Settings menu AND `/commands <query>` in chat; Search online drafts cleanly!
-        assert "Command library…" in _menu_labels(win.options_menu)
+        assert "Command library…" in _menu_labels(win._settings_groups["Game & setup"])
         assert win.send_text("/commands flicker") is True
         _pump(win, steps=6)
         dlg = manager._command_library_dialog

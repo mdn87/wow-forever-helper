@@ -80,7 +80,8 @@ def run_audio_worker(*, mode: str, pid: int = 0, initial_epoch: int = 1, timeout
     """Entry point executed inside the disposable windowless pythonw child process."""
     out = sys.stdout.buffer
     write_lock = threading.Lock()
-    state = {"epoch": int(initial_epoch), "stop": False}
+    state_lock = threading.Lock()
+    state = {"epoch": int(initial_epoch), "stop": False, "flush_pending": False}
 
     def stdin_loop():
         try:
@@ -94,12 +95,16 @@ def run_audio_worker(*, mode: str, pid: int = 0, initial_epoch: int = 1, timeout
                     continue
                 cmd = msg.get("cmd")
                 if cmd == "stop":
-                    state["stop"] = True
+                    with state_lock:
+                        state["stop"] = True
                     return
                 if cmd == "set_epoch" and isinstance(msg.get("epoch"), int):
-                    state["epoch"] = max(0, int(msg["epoch"]))
+                    with state_lock:
+                        state["epoch"] = max(0, int(msg["epoch"]))
+                        state["flush_pending"] = True
         except Exception:
-            state["stop"] = True
+            with state_lock:
+                state["stop"] = True
 
     ctl = threading.Thread(target=stdin_loop, daemon=True)
     ctl.start()
@@ -112,15 +117,40 @@ def run_audio_worker(*, mode: str, pid: int = 0, initial_epoch: int = 1, timeout
     try:
         capture = ProcessLoopbackCapture(pid) if mode == "process" else EndpointLoopbackCapture()
         info = capture.start(timeout_sec=timeout_sec)
-        _write_frame(out, write_lock, KIND_READY, state["epoch"], json.dumps(info).encode("utf-8"))
-        while not state["stop"]:
-            ep = state["epoch"]
+        with state_lock:
+            init_ep = state["epoch"]
+        _write_frame(out, write_lock, KIND_READY, init_ep, json.dumps(info).encode("utf-8"))
+        while True:
+            with state_lock:
+                if state["stop"]:
+                    break
+                need_flush = state["flush_pending"]
+                ep = state["epoch"]
+                if need_flush:
+                    state["flush_pending"] = False
+            if need_flush:
+                # Fence Clear/Pause: drain and discard unread WASAPI device backlog before emitting new-epoch audio.
+                drain_fn = getattr(capture, "drain_buffered", None)
+                if callable(drain_fn):
+                    drain_fn()
+                else:
+                    capture.read_chunk()
+                continue
             pcm, disc = capture.read_chunk()
+            with state_lock:
+                if state["stop"]:
+                    break
+                if state["epoch"] != ep or state["flush_pending"]:
+                    # Epoch bumped while reading this chunk: discard rather than retagging pre-Clear backlog!
+                    continue
             if disc:
                 _write_frame(out, write_lock, KIND_DISCONTINUITY, ep, b"")
             if pcm:
                 # Emit bounded chunks (at most ~32 KB per frame)
                 for off in range(0, len(pcm), 32000):
+                    with state_lock:
+                        if state["epoch"] != ep or state["flush_pending"] or state["stop"]:
+                            break
                     _write_frame(out, write_lock, KIND_PCM, ep, pcm[off : off + 32000])
             else:
                 time.sleep(0.015)

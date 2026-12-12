@@ -51,13 +51,20 @@ if metadata.version("wow-forever-helper") != PROJECT_VERSION:
                      "Reinstall the package (pip install -e .) and build again.")
 datas += copy_metadata("wow-forever-helper")
 
-try:
-    wc_datas, wc_binaries, wc_hidden = collect_all("windows_capture")
-    datas += wc_datas
-    binaries += wc_binaries
-    hiddenimports += wc_hidden
-except Exception:
-    pass
+for _cap_pkg in ("windows_capture", "cv2", "numpy"):
+    try:
+        _pkg_datas, _pkg_binaries, _pkg_hidden = collect_all(
+            _cap_pkg,
+            filter_submodules=lambda name: "tests" not in name.split("."),
+            exclude_datas=["**/tests/**"],
+        )
+    except Exception as _err:
+        raise SystemExit(
+            f"Required capture dependency '{_cap_pkg}' could not be collected for the Windows bundle: {_err}"
+        ) from _err
+    datas += _pkg_datas
+    binaries += _pkg_binaries
+    hiddenimports += _pkg_hidden
 
 excludes = [
     "pytest",
@@ -66,7 +73,6 @@ excludes = [
     "ctranslate2",
     "sounddevice",
     "lupa",
-    "numpy",
     "scipy",
     "torch",
     "matplotlib",
@@ -88,6 +94,9 @@ a = Analysis(
 )
 
 pyz = PYZ(a.pure)
+
+# Pip's installation provenance can contain an absolute path to the build checkout.
+a.datas = [item for item in a.datas if Path(item[0]).name != "direct_url.json"]
 
 exe = EXE(
     pyz,

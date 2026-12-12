@@ -402,11 +402,24 @@ class LiveVoiceDialog(JournalDialog):
         self.source_combo.configure(values=[row[0] for row in src_choices])
 
         cur_mode = self.engine.voice_source_mode
+        cur_root = getattr(self.engine, "selected_discord_root", None)
         chosen = src_choices[0][0]
-        for label, mode, _root in src_choices:
-            if mode == cur_mode:
-                chosen = label
+        exact_match = None
+        mode_match = None
+        for label, mode, root in src_choices:
+            if mode != cur_mode:
+                continue
+            if mode_match is None:
+                mode_match = label
+            if (
+                isinstance(cur_root, dict)
+                and isinstance(root, dict)
+                and root.get("pid") == cur_root.get("pid")
+                and str(root.get("image_path") or "").casefold() == str(cur_root.get("image_path") or "").casefold()
+            ):
+                exact_match = label
                 break
+        chosen = exact_match or mode_match or chosen
         self.source_var.set(chosen)
         self._update_source_disclosure()
 
@@ -471,7 +484,11 @@ class LiveVoiceDialog(JournalDialog):
             mode, root = self._selected_source()
             try:
                 self.engine.set_local_listening(
-                    True, source_mode=mode, discord_root=root, mic_device=self._selected_mic(),
+                    True,
+                    source_mode=mode,
+                    discord_root=root,
+                    mic_device=self._selected_mic(),
+                    preserve_pause=True,
                 )
             except ChatError as err:
                 self.notice.set(str(err))
@@ -580,7 +597,7 @@ class LiveVoiceDialog(JournalDialog):
             self.model_var.set("Model: base.en (local offline CPU · ready)")
         else:
             self.model_var.set(
-                "Model: base.en not downloaded yet — run `python -m wow_helper.voice_transcription --setup --model base.en`."
+                "Model: base.en not downloaded yet — run `python -m wow_helper.voice_transcription --download-model --model base.en`."
             )
 
         dest_line = f"Destination: {status['chat_dest_label']}"

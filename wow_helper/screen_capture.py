@@ -218,8 +218,12 @@ def _run_capture_worker(path, flavor, *, options=None, runner=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     args = self_module_command(
         "wow_helper.screen_capture", str(path), flavor,
-        internal_flag="--internal-capture", prefer_windowless=False,
+        internal_flag="--internal-capture",
+        prefer_windowless=True,
+        require_windowless=(os.name == "nt" and runner is None),
     )
+    if not args:
+        raise ChatError("Windowless Python (pythonw.exe) is unavailable for capture.")
     if options:
         args.append(json.dumps(options))
     run_fn = runner or subprocess.run
@@ -261,9 +265,33 @@ def capture_masked_jpeg(dest_dir, flavor, masks=None, *, runner=None):
     return _run_capture_worker(path, flavor, options=options, runner=runner)
 
 
+def _run_smoke_capture(dest: Path) -> int:
+    """Verify frozen/source capture dependencies (windows_capture/cv2/numpy) and masked JPEG output."""
+    from PIL import Image
+    import windows_capture  # noqa: F401
+    from .graphics_capture import grab_window  # noqa: F401
+    assert hasattr(windows_capture, "WindowsCapture")
+    img = Image.new("RGB", (64, 64), (240, 220, 180))
+    masked = apply_privacy_masks(img, [[0.0, 0.0, 0.5, 0.5]])
+    _save(masked, dest, fmt="JPEG")
+    with Image.open(dest) as written:
+        px = written.convert("RGB").getpixel((8, 8))
+    if max(px) > 25:
+        _cleanup_partial(dest)
+        return 1
+    return 0
+
+
 def main():
     from .graphics_capture import grab_window
     from .activities import FLAVORS
+    if len(sys.argv) == 3 and sys.argv[1] == "--smoke-capture":
+        dest = Path(sys.argv[2])
+        try:
+            return _run_smoke_capture(dest)
+        except Exception:
+            _cleanup_partial(dest)
+            return 1
     if len(sys.argv) not in (3, 4) or sys.argv[2] not in FLAVORS.values():
         return 2
     dest = Path(sys.argv[1])

@@ -714,7 +714,8 @@ class ActiveToolsServer:
 
 def serve_active_tools(session_root, session_id, *, settings_path=None, config_path=ACTIVE_CONFIG_PATH,
                        journal_storage=CHAT_STATE, source=None, target=None, token=None,
-                       allowed_tools=None, allowed_tools_csv=None, tools_sig=None):
+                       allowed_tools=None, allowed_tools_csv=None, tools_sig=None,
+                       require_signed_allowlist=False):
     source = source if source is not None else getattr(sys.stdin, "buffer", None)
     target = target if target is not None else getattr(sys.stdout, "buffer", None)
     if source is None or target is None:
@@ -723,6 +724,10 @@ def serve_active_tools(session_root, session_id, *, settings_path=None, config_p
     if not expected:
         return 2
     resolved_allowed = allowed_tools
+    if require_signed_allowlist and (allowed_tools_csv is None or not tools_sig):
+        return 2
+    if tools_sig is not None and allowed_tools_csv is None:
+        return 2
     if allowed_tools_csv is not None:
         try:
             resolved_allowed = verify_allowed_tools(expected, allowed_tools_csv, tools_sig)

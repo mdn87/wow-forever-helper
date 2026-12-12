@@ -19,6 +19,7 @@ from .active_state import (
     ADVANCED_MODE_REFUSAL,
     BEGINNER_SCOUT_SOFT_CAP,
     COACH_MILESTONES,
+    MAX_PRIVACY_MASKS,
     PRESETS,
     SCOUTS_DEFAULT_SIZE,
     SCOUTS_MINIMUM,
@@ -53,6 +54,7 @@ from .journal import JournalService
 from .journal_ui import JournalDialog, style_journal_tree
 from .markdown_text import extract_commands, valid_http_url
 from .palette import PALETTE_LABEL
+from .play_panel import PlayPanel
 from .reply_register import fold_toggle_label, split_reply_fold
 from .snap_stage import (
     ORIGIN_ANSWER60,
@@ -125,8 +127,8 @@ class PrivacyMaskDialog(JournalDialog):
         super().__init__(window.view, "Privacy mask regions", size=(640, 520), minimum=(460, 380))
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.notice.set(
-            "Drag boxes over areas to hide (like WoW chat or whispers). Masked regions are flattened to solid dark pixels "
-            "locally before any 30-second screenshot is saved or sent."
+            "Draw over chat, whispers or names. Check the boxes against your layout. Saving an empty list "
+            "restores the bottom-left chat mask. Saved masks also cover the local preview."
         )
         bar = self.frame(self.surface, padding=6)
         bar.pack(fill="x", padx=4)
@@ -151,7 +153,7 @@ class PrivacyMaskDialog(JournalDialog):
     def capture_preview(self):
         try:
             self.preview_img = self.engine.capture_fn(self.engine.narrative.data["edition"])
-            self.notice.set("Preview captured locally. Drag boxes over chat or names, then click Save masks.")
+            self.notice.set("Local preview includes your saved masks. Draw any extra boxes, then click Save masks.")
             self.redraw()
         except ChatError as error:
             self.notice.set(f"{error} You can still draw masks on the grid proportional to your WoW window.")
@@ -223,7 +225,11 @@ class PrivacyMaskDialog(JournalDialog):
         nx2, ny2 = self._norm_point(event.x, event.y)
         box = [round(min(nx1, nx2), 4), round(min(ny1, ny2), 4), round(max(nx1, nx2), 4), round(max(ny1, ny2), 4)]
         if box[2] - box[0] >= 0.02 and box[3] - box[1] >= 0.02:
-            self.masks = (self.masks + [box])[-8:]
+            if len(self.masks) >= MAX_PRIVACY_MASKS:
+                self.notice.set(f"{MAX_PRIVACY_MASKS} masks are already set. Undo one before adding another.")
+                self.redraw()
+                return
+            self.masks.append(box)
             self.redraw()
 
     def undo(self):
@@ -233,6 +239,7 @@ class PrivacyMaskDialog(JournalDialog):
 
     def clear_all(self):
         self.masks = []
+        self.notice.set("Draw replacement masks or save now to restore the default bottom-left chat mask.")
         self.redraw()
 
     def save(self):
@@ -590,13 +597,13 @@ class ActiveCompanionView:
         self.window._resize_editor()
 
     def send_message(self, text, *, request_id=None, on_delivery=None, clear_draft=False, **_kwargs):
-        ok = self.window.send_text(text, clear_draft=clear_draft, origin=ORIGIN_HANDSFREE)
+        ok = self.window.send_text(text, clear_draft=clear_draft, origin=ORIGIN_HANDSFREE, typed_question="")
         if on_delivery is not None:
             on_delivery("started" if ok else None, None if ok else "Companion is busy.")
         return ok
 
     def send_handsfree(self, text, *, request_id=None, on_delivery=None):
-        ok = self.window.send_text(text, clear_draft=False, origin=ORIGIN_HANDSFREE)
+        ok = self.window.send_text(text, clear_draft=False, origin=ORIGIN_HANDSFREE, typed_question="")
         if on_delivery is not None:
             on_delivery("started" if ok else None, None if ok else "Companion is busy.")
         return ok
@@ -974,7 +981,7 @@ class ActiveCompanionWindow:
         self._refused_sends = []
         self._draft_revision = 0
         self._last_editor_text = ""
-        self._empty_masks_notice_shown = False
+        self._mask_notice_shown = False
         self._pending_image_unsupported = None
         self._snap_capturing = False
         self._live_voice_dialog = None
@@ -1112,6 +1119,16 @@ class ActiveCompanionWindow:
         self.action_bar = tk.Frame(surface, bg=colors.BACKGROUND, padx=8, pady=2)
         self.action_bar.pack(fill="x")
         self._action_flow = self.action_bar._companion_flow = FlowRow(self.action_bar, gap=4, line_gap=3)
+        self.next_button = ttk.Button(
+            self.action_bar, text="What next?", style="Primary.TButton", command=lambda: self.play.toggle("next"),
+        )
+        self.prep_button = ttk.Button(
+            self.action_bar, text="Dungeon prep", style="Agent.TButton", command=lambda: self.play.toggle("dungeon"),
+        )
+        self._action_flow.add(self.next_button)
+        self._action_flow.add(self.prep_button)
+        attach_tooltip(self.next_button, "Pick one relaxed quest from your saved log. Opens locally.")
+        attach_tooltip(self.prep_button, "Pick a dungeon or boss and your role before asking for a short briefing.")
         self.scouts_toggle_button = ttk.Button(
             self.action_bar, text="Scouts", style="Agent.TButton", command=self.toggle_scouts_panel,
         )
@@ -1148,6 +1165,10 @@ class ActiveCompanionWindow:
 
         # Dynamic mode-aware Settings menu (child submenus created once and reused across rebuilds)
         self.options_menu = themed_menu(self.options_button)
+        self._settings_groups = {
+            name: themed_menu(self.options_menu)
+            for name in ("Game & setup", "Voice & gear", "Scouts & privacy", "Appearance", "Modes & help")
+        }
         self.options_button.configure(menu=self.options_menu)
         self.preset_menu = themed_menu(self.options_menu)
         for key, info in PRESETS.items():
@@ -1182,6 +1203,7 @@ class ActiveCompanionWindow:
 
         self.body = tk.Frame(surface, bg=colors.PANEL)
         self.body.pack(fill="both", expand=True)
+        self.play = PlayPanel(self)
 
         # 1-line collapsible Context Ribbon (merged NarrativeState)
         self.ribbon_frame = tk.Frame(
@@ -1411,6 +1433,7 @@ class ActiveCompanionWindow:
             justify="left",
             wraplength=scaled_px(380),
         )
+        attach_tooltip(self.snap_dest_label, lambda: self.engine.lookup_preview(self.editor.get("1.0", "end-1c")))
         self.voice_dest_var = tk.StringVar(master=self.root, value="")
         self.voice_dest_label = tk.Label(
             self.snap_strip,
@@ -1673,7 +1696,7 @@ class ActiveCompanionWindow:
              "simple_visible": True, "simple_only": True},
             {"kind": "command", "label": "Refresh WoW snapshot now",
              "command": self.refresh_snapshot_now, "advanced_only": False},
-            {"kind": "separator"},
+            {"kind": "separator", "next_group": "Voice & gear"},
             # Section 2: Voice & Live Tools (kept reachable in Beginner Mode per Decision #4)
             {"kind": "command", "label": "Live gear compare…  Ctrl+Alt+F9",
              "command": lambda: self.view.show_live_gear(), "advanced_only": False},
@@ -1687,7 +1710,7 @@ class ActiveCompanionWindow:
             {"kind": "checkbutton", "label": "Allow post-fight combat log tool",
              "variable": self.combat_log_var, "command": self.toggle_combat_log, "advanced_only": True,
              "voice_aliases": ("combat log", "combat log tool", "post fight combat log", "allow combat log")},
-            {"kind": "separator"},
+            {"kind": "separator", "next_group": "Scouts & privacy"},
             # Section 3: Scouting & Sessions
             {"kind": "command", "label": "Start / Pause 30s observer",
              "command": self.toggle_observing, "advanced_only": False},
@@ -1714,7 +1737,7 @@ class ActiveCompanionWindow:
             {"kind": "command", "label": "Session calibration review…",
              "command": self.show_session_review, "advanced_only": True,
              "voice_aliases": ("session calibration review", "calibration review", "session review")},
-            {"kind": "separator"},
+            {"kind": "separator", "next_group": "Appearance"},
             # Section 4: Appearance & Guidance
             {"kind": "checkbutton", "label": "Show tooltips & tips",
              "variable": self.show_tooltips_var, "command": self.toggle_tooltips, "advanced_only": False},
@@ -1724,7 +1747,7 @@ class ActiveCompanionWindow:
              "command": lambda: self.view.show_appearance(), "advanced_only": False, "simple_visible": True},
             {"kind": "checkbutton", "label": "Keep above other windows",
              "variable": self.topmost, "command": self.set_topmost, "advanced_only": False, "simple_visible": True},
-            {"kind": "separator"},
+            {"kind": "separator", "next_group": "Modes & help"},
             # Section 5: Mode & App
             {"kind": "checkbutton", "label": "Simple chat mode",
              "variable": self.simple_mode_var, "command": self.toggle_simple_mode,
@@ -1749,11 +1772,11 @@ class ActiveCompanionWindow:
              "command": lambda: self.manager.show_updates(self), "advanced_only": False, "simple_visible": True,
              # The aliases only help the quick actions search.
              "voice_aliases": ("update", "new version", "upgrade")},
-            {"kind": "command", "label": "Hide helper",
+            {"kind": "command", "label": "Hide helper", "top_level": True,
              "command": self.manager.hide_all, "state": "disabled", "advanced_only": False, "simple_visible": True},
-            {"kind": "command", "label": RESTART_LABEL,
+            {"kind": "command", "label": RESTART_LABEL, "top_level": True,
              "command": self.manager.restart, "state": "disabled", "advanced_only": False, "simple_visible": True},
-            {"kind": "command", "label": "Quit companion (stops shortcut)",
+            {"kind": "command", "label": "Quit companion (stops shortcut)", "top_level": True,
              "command": self.manager.close, "advanced_only": False, "simple_visible": True},
         ]
 
@@ -1777,10 +1800,24 @@ class ActiveCompanionWindow:
         simple = self.engine.simple_mode
         adv = self.engine.advanced_mode
         self.options_menu.delete(0, "end")
+        for submenu in self._settings_groups.values():
+            submenu.delete(0, "end")
+        grouped = not (simple or adv)
+        catalog = self._settings_catalog()
+        section = self._settings_groups["Game & setup"]
+        if grouped:
+            quick = next(entry for entry in catalog if entry.get("label") == PALETTE_LABEL)
+            self.options_menu.add_command(label=PALETTE_LABEL, command=quick["command"])
+            self.options_menu.add_separator()
+            for name, submenu in self._settings_groups.items():
+                self.options_menu.add_cascade(label=name, menu=submenu)
+            self.options_menu.add_separator()
         prev_sep = True
-        for entry in self._settings_catalog():
+        for entry in catalog:
             if entry["kind"] == "separator":
-                if not prev_sep:
+                if grouped:
+                    section = self._settings_groups.get(entry.get("next_group"), section)
+                elif not prev_sep:
                     self.options_menu.add_separator()
                     prev_sep = True
                 continue
@@ -1794,15 +1831,21 @@ class ActiveCompanionWindow:
                     continue
             prev_sep = False
             kind = entry["kind"]
+            menu = self.options_menu
+            if grouped:
+                if entry["label"] == PALETTE_LABEL:
+                    continue
+                if not entry.get("top_level"):
+                    menu = section
             if kind == "command":
                 kwargs = {"label": entry["label"], "command": entry["command"]}
                 if "state" in entry:
                     kwargs["state"] = entry["state"]
-                self.options_menu.add_command(**kwargs)
+                menu.add_command(**kwargs)
             elif kind == "cascade":
-                self.options_menu.add_cascade(label=entry["label"], menu=entry["menu"])
+                menu.add_cascade(label=entry["label"], menu=entry["menu"])
             elif kind == "checkbutton":
-                self.options_menu.add_checkbutton(
+                menu.add_checkbutton(
                     label=entry["label"], variable=entry["variable"], command=entry["command"],
                 )
         if refresh:
@@ -1817,6 +1860,12 @@ class ActiveCompanionWindow:
     def _sync_mode_ui(self, *, rebuild_menu=True):
         simple = self.engine.simple_mode
         adv = self.engine.advanced_mode
+        if simple or adv:
+            self.play.close(reset=True)
+        for button in (self.next_button, self.prep_button):
+            self._action_flow.show(button, not (simple or adv))
+        for button in (self.commands_button, self.gear_button):
+            self._action_flow.show(button, adv and not simple)
         self.simple_mode_var.set(simple)
         self.advanced_mode_var.set(adv)
         self.show_tooltips_var.set(self.engine.show_tooltips)
@@ -1952,45 +2001,11 @@ class ActiveCompanionWindow:
         if "connect_wow" not in done and not snap_ok:
             return {
                 "id": "connect_wow",
-                "title": "Smart Focus · Step 1 of 4: Connect WoW",
+                "title": "Connect WoW for local quest suggestions",
                 "body": (
-                    "Open WoW Setup to install the read-only WoW Companion addon (or run /reload in WoW) "
-                    "so live zone, quests, and map coordinates appear automatically."
+                    "Install the companion addon, then type /reload in WoW to save your current quests."
                 ),
                 "action_label": "Open WoW setup",
-            }
-        if "start_observing" not in done and not self.engine.armed:
-            return {
-                "id": "start_observing",
-                "title": "Smart Focus · Step 2 of 4: Start Observing",
-                "body": (
-                    "Click Start Observing to watch your game periodically and surface nearby rares, "
-                    "class loot, and prep tips while you play."
-                ),
-                "action_label": "Start Observing",
-            }
-        has_user_msg = any(
-            entry.get("role") == "user" for entry in (self.engine.meta.get("transcript") or ())
-        )
-        if "ask_first_question" not in done and not has_user_msg:
-            return {
-                "id": "ask_first_question",
-                "title": "Smart Focus · Step 3 of 4: Ask Anything",
-                "body": (
-                    "Ask a question below — your detected level, zone, and active quests are included automatically."
-                ),
-                "action_label": "Fill sample question",
-            }
-        has_scouts = bool(self.engine.discoveries and self.engine.discoveries.active())
-        if "use_smart_focus" not in done and has_scouts:
-            return {
-                "id": "use_smart_focus",
-                "title": "Smart Focus · Step 4 of 4: Use Nearby Scouts",
-                "body": (
-                    "Closest finds highlight at the top with +/- x, y deltas (+x East, +y South). "
-                    "Click a card to expand, ★ to star, or the pin icon to copy /wpin."
-                ),
-                "action_label": "Expand top card",
             }
         return None
 
@@ -2003,13 +2018,13 @@ class ActiveCompanionWindow:
         if self.engine.advanced_mode:
             return "Smart Focus onboarding tips are shown in Beginner mode. Say 'switch to beginner mode' to view them."
         if step is None:
-            return "All Smart Focus onboarding steps are complete."
+            return "Smart Focus is ready. Use What next for one relaxed quest or Dungeon prep for your role."
         return f"{step['title']}. {step['body']}"
 
     def _render_coach(self):
         if self.closed or not self.root.winfo_exists():
             return
-        step = self._current_coach_step()
+        step = None if self.play.mode else self._current_coach_step()
         if step is None:
             self._coach_step_id = None
             if self._coach_frame.winfo_manager():
@@ -2044,21 +2059,6 @@ class ActiveCompanionWindow:
             self.show_api_access()
         elif step_id == "connect_wow":
             self.manager.show_setup_health(self)
-        elif step_id == "start_observing":
-            self.set_observing(True)
-        elif step_id == "ask_first_question":
-            if not self.editor.get("1.0", "end-1c").strip():
-                self.editor.insert("1.0", "What should I watch out for in my current zone?")
-                self._resize_editor()
-            self.status.set("Sample question drafted — edit or press Send when ready.")
-        elif step_id == "use_smart_focus":
-            ordered = self._ordered_discoveries()
-            if ordered:
-                top_id = ordered[0]["id"]
-                self._expanded_discoveries.add(top_id)
-                self.engine.mark_coach_milestone("use_smart_focus")
-                self._render_discoveries(preserve_scroll=True, anchor_card_id=top_id)
-                self._render_coach()
 
     def _skip_coach_step(self):
         if self._coach_step_id == "connect_ai":
@@ -2120,6 +2120,7 @@ class ActiveCompanionWindow:
         self._coach_title_label.configure(bg=colors.TITLE, fg=colors.ACCENT)
         self._coach_body_label.configure(bg=colors.TITLE, fg=colors.TEXT)
         self._coach_btn_row.configure(bg=colors.TITLE)
+        self.play.restyle()
         self._scouts_section.configure(bg=colors.PANEL, highlightbackground=colors.EDGE)
         self._cards_header.configure(bg=colors.PANEL)
         self._cards_header_label.configure(bg=colors.PANEL, fg=colors.ACCENT)
@@ -2306,13 +2307,15 @@ class ActiveCompanionWindow:
     def set_snap_on_send(self, enabled):
         val = self.engine.set_snap_on_send(bool(enabled))
         self.snap_on_send_var.set(val)
-        if val and not self.engine.config.get("privacy_masks") and not self._empty_masks_notice_shown:
-            self._empty_masks_notice_shown = True
-            self.set_notice(
-                "No privacy masks set — open Settings → Privacy mask regions… to hide chat or whispers before sending."
-            )
+        if val:
+            self._remind_about_masks()
         self._sync_snap_strip()
         return val
+
+    def _remind_about_masks(self):
+        if not self._mask_notice_shown:
+            self._mask_notice_shown = True
+            self.set_notice("Check Privacy mask regions in Settings. Chat and names outside your boxes remain visible.")
 
     def toggle_snap_on_send(self):
         return self.set_snap_on_send(self.snap_on_send_var.get())
@@ -2394,8 +2397,16 @@ class ActiveCompanionWindow:
             )
             line = f"{prefix} -> {dest.label}{fresh_note}"
             if dest.researcher_label:
-                q_scope = "typed question only" if voice_share else "your question only"
-                line += f" · + web search via {dest.researcher_label}, {q_scope}"
+                q_scope = "typed question only" if voice_share else "text only, with game context"
+                line += f" · Web via {dest.researcher_label} ({q_scope})"
+            elif will_attach and not voice_share and dest.provider in ("codex", "claude") and not (
+                simple and self.engine.simple_thinking == "quick"
+            ):
+                line += " · Separate web lookup (text only, with game context)"
+            elif will_attach and simple and self.engine.simple_thinking == "quick":
+                line += " · Quick skips web search"
+            elif will_attach and not voice_share:
+                line += " · No web lookup on this route"
             self.snap_dest_var.set(line)
             if not self.snap_dest_label.winfo_manager():
                 self.snap_dest_label.pack(fill="x", pady=(1, 0))
@@ -2565,6 +2576,7 @@ class ActiveCompanionWindow:
             draft_revision=pending.get("draft_revision"),
             force_text_only=True,
             answer_60s=bool(pending.get("answer_60s")),
+            typed_question=pending.get("typed_question", ""),
         )
 
     def _confirm_send_fresh_thread(self):
@@ -2582,6 +2594,7 @@ class ActiveCompanionWindow:
             force_fresh_thread=True,
             capture_fresh_for_retry=bool(pending.get("capture_fresh_for_retry")),
             answer_60s=bool(pending.get("answer_60s")),
+            typed_question=pending.get("typed_question", ""),
         )
 
     def show_privacy_masks(self):
@@ -3279,7 +3292,8 @@ class ActiveCompanionWindow:
                 body[:8000], str(uuid.uuid4()),
             )
             self.engine.store.append_trace(self.engine.meta["id"], "saved_note")
-            self.status.set("Saved reply. Read it in ⚙ → Saved notes…")
+            self.status.set("Saved reply. Read it in ⚙ → Saved notes…" if self.engine.simple_mode or self.engine.advanced_mode
+                            else "Saved reply. Read it in ⚙ → Game & setup → Saved notes…")
             return True
         except ChatError as error:
             self.status.set(str(error))
@@ -4231,7 +4245,7 @@ class ActiveCompanionWindow:
 
         def reply_chip(answer):
             self._clear_clarifying_card()
-            self.send_text(answer, clear_draft=False, origin=ORIGIN_CARD_ANSWER)
+            self.send_text(answer, clear_draft=False, origin=ORIGIN_CARD_ANSWER, typed_question="")
 
         for label in ("Questing", "Dungeon next", "Town / bags"):
             ttk.Button(row, text=label, style="Agent.TButton", command=lambda a=label: reply_chip(a)).pack(side="left", padx=(0, 4))
@@ -4332,7 +4346,7 @@ class ActiveCompanionWindow:
         if not text:
             return False
         rev = self._sync_draft_revision()
-        return self.send_text(text, clear_draft=True, origin=ORIGIN_COMPOSER, draft_revision=rev)
+        return self.send_text(text, clear_draft=True, origin=ORIGIN_COMPOSER, draft_revision=rev, typed_question=text)
 
     def send_text(
         self,
@@ -4346,6 +4360,7 @@ class ActiveCompanionWindow:
         capture_fresh_for_retry=False,
         answer_60s=False,
         voice_card_id=None,
+        typed_question=None,
     ):
         raw = str(text or "").strip()
         if not raw and not answer_60s and not voice_card_id:
@@ -4365,6 +4380,7 @@ class ActiveCompanionWindow:
             capture_fresh_for_retry=capture_fresh_for_retry,
             answer_60s=answer_60s,
             voice_card_id=voice_card_id,
+            typed_question=typed_question,
         )
         if ok:
             self._transcript_stick_bottom = True
@@ -4505,12 +4521,15 @@ class ActiveCompanionWindow:
 
     def _show_retry(self, text, *, failed_turn=None):
         text = str(text or "").strip()
-        if not text:
+        allow_empty = bool(failed_turn is not None and (failed_turn.answer_60s or failed_turn.voice_card_id))
+        if not text and not allow_empty:
             return
         self._clear_starters()
         self._retry_text = text
         self._failed_turn = failed_turn
         self._retry_dest_confirm_pending = False
+        self._retry_offered_dest = None
+        self._retry_offered_session_id = None
         self._retry_confirm_var.set("")
         if self._retry_confirm_label.winfo_manager():
             self._retry_confirm_label.pack_forget()
@@ -4520,7 +4539,15 @@ class ActiveCompanionWindow:
             and failed_turn.had_image
             and origin_allows_pixels(failed_turn.origin)
         )
-        self.retry_button.configure(text="Retry with new screenshot" if wants_new_snap else "Retry")
+        if wants_new_snap:
+            btn_text = "Retry with new screenshot"
+        elif failed_turn is not None and failed_turn.answer_60s:
+            btn_text = "Retry Answer 60s (fresh window)"
+        else:
+            btn_text = "Retry"
+        self.retry_button.configure(text=btn_text)
+        if hasattr(self, "edit_question_button"):
+            self.edit_question_button.configure(state="normal" if text else "disabled")
         self._retry_flow.show(self.retry_button, True)
         if not self.retry_bar.winfo_manager():
             self.retry_bar.pack(side="bottom", fill="x", after=self.snap_strip, pady=(2, 0))
@@ -4532,6 +4559,8 @@ class ActiveCompanionWindow:
         self._retry_text = ""
         self._failed_turn = None
         self._retry_dest_confirm_pending = False
+        self._retry_offered_dest = None
+        self._retry_offered_session_id = None
         self._retry_confirm_var.set("")
         if self._retry_confirm_label.winfo_manager():
             self._retry_confirm_label.pack_forget()
@@ -4549,11 +4578,23 @@ class ActiveCompanionWindow:
         if self._main_busy:
             self.status.set(RETRY_WAIT)
             return False
-        if failed is not None and not confirmed_destination:
+        if failed is not None:
             cur_dest = self.engine.destination_snapshot()
             cur_sid = self.engine.meta["id"] if self.engine.meta else None
-            if (not failed.destination.matches(cur_dest)) or (failed.session_id != cur_sid):
+            if confirmed_destination:
+                offered_dest = getattr(self, "_retry_offered_dest", None)
+                offered_sid = getattr(self, "_retry_offered_session_id", None)
+                still_matches_offered = (
+                    offered_dest is not None
+                    and offered_dest.matches(cur_dest)
+                    and offered_sid == cur_sid
+                )
+            else:
+                still_matches_offered = failed.destination.matches(cur_dest) and (failed.session_id == cur_sid)
+            if not still_matches_offered:
                 self._retry_dest_confirm_pending = True
+                self._retry_offered_dest = cur_dest
+                self._retry_offered_session_id = cur_sid
                 self._retry_confirm_var.set(f"Destination changed to {cur_dest.label} — send?")
                 if not self._retry_confirm_label.winfo_manager():
                     self._retry_confirm_label.pack(fill="x", before=self._retry_btn_row, pady=(0, 2))
@@ -4567,6 +4608,7 @@ class ActiveCompanionWindow:
             and origin_allows_pixels(failed.origin)
             and not failed.voice_card_id
         )
+        retry_typed = failed.typed_question if failed is not None else ""
         self._hide_retry()
         ok = self.send_text(
             text,
@@ -4574,6 +4616,7 @@ class ActiveCompanionWindow:
             capture_fresh_for_retry=capture_fresh,
             answer_60s=bool(failed.answer_60s) if failed is not None else False,
             voice_card_id=failed.voice_card_id if failed is not None else None,
+            typed_question=retry_typed,
         )
         if not ok:
             self._show_retry(text, failed_turn=failed)
@@ -4596,6 +4639,8 @@ class ActiveCompanionWindow:
     # -- Starter prompts for an empty chat (pressed by the player; built from loaded snapshot data)
 
     def _starter_suggestions(self):
+        if self.play.mode:
+            return []
         if self.closed or self._main_busy or self.engine.meta.get("transcript"):
             return []
         if getattr(self.engine, "_kickoff_inflight", False):
@@ -4605,6 +4650,7 @@ class ActiveCompanionWindow:
             return starters.suggest(
                 data, has_snapshot=bool(data["snapshot"]["available"]),
                 ai_ready=not self.engine.needs_ai_setup(),
+                include_next=self.engine.simple_mode or self.engine.advanced_mode,
             )
         except (KeyError, TypeError, ChatError):
             return []
@@ -4644,7 +4690,7 @@ class ActiveCompanionWindow:
         elif starter.action == starters.AI:
             self.show_api_access()
         elif starter.prompt:
-            return self.send_text(starter.prompt, origin=ORIGIN_STARTER)
+            return self.send_text(starter.prompt, origin=ORIGIN_STARTER, typed_question="")
         return None
 
     def _on_palette_shortcut(self, _event=None):
@@ -4726,6 +4772,7 @@ class ActiveCompanionWindow:
         if (now - self._last_snapshot_poll_at) >= 3.0:
             self._last_snapshot_poll_at = now
             self.engine.poll_snapshot_if_changed()
+            self.play.refresh()
             self.engine.poll_workspace_if_changed()
 
         self._schedule_tick()
@@ -4770,11 +4817,7 @@ class ActiveCompanionWindow:
             if evt.get("just_staged"):
                 if not self._main_busy:
                     self.status.set("HUD snap staged locally — ask your question or click Quick take.")
-                if evt.get("empty_masks") and not self._empty_masks_notice_shown:
-                    self._empty_masks_notice_shown = True
-                    self.set_notice(
-                        "No privacy masks set — open Settings → Privacy mask regions… to hide chat or whispers before sending."
-                    )
+                self._remind_about_masks()
         elif kind == "snap_settings_changed":
             self.snap_on_send_var.set(bool(evt.get("snap_on_send")))
             self._sync_snap_strip()
@@ -4871,6 +4914,7 @@ class ActiveCompanionWindow:
             self._render_discoveries()
             self._render_coach()
         elif kind == "session_changed":
+            self.play.close(reset=True)
             self._expanded_discoveries.clear()
             self._clear_clarifying_card()
             self._hide_retry()

@@ -526,7 +526,7 @@ def test_saved_notes_entry_is_in_the_beginner_and_simple_menus(desktop, tmp_path
     win = manager.window
     try:
         _pump(win)
-        labels = _menu_labels(win.options_menu)
+        labels = _menu_labels(win._settings_groups["Game & setup"])
         assert labels[0] == "WoW setup & addon health…" and labels[1] == "AI access & API key…"
         assert labels.index("Saved notes…") == labels.index("Command library…") + 1
         win.set_simple_mode(True)
@@ -548,12 +548,13 @@ def test_save_note_points_to_the_viewer_and_the_menu_slash_command_and_voice_ope
         first = "First synthetic note about fishing.\nBring a lure."
         second = "## Second note\nRepair before the dungeon."
         _save_reply(win, first)
-        assert win.status.get() == "Saved reply. Read it in ⚙ → Saved notes…"
+        assert win.status.get() == "Saved reply. Read it in ⚙ → Game & setup → Saved notes…"
         _save_reply(win, second)
         assert manager._notes_dialog is None
 
         # The Settings entry opens the viewer on the notes just saved.
-        win.options_menu.invoke(_label_index(win.options_menu, "Saved notes…"))
+        menu = win._settings_groups["Game & setup"]
+        menu.invoke(_label_index(menu, "Saved notes…"))
         dialog = manager._notes_dialog
         assert isinstance(dialog, NotesDialog) and not dialog.closed
         _settle(dialog)

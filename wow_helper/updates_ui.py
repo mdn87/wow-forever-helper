@@ -395,10 +395,16 @@ class UpdatesDialog(JournalDialog):
                      lambda path: self._install(info, path), failed)
 
     def _reply_pending(self):
-        """A model reply in flight would be lost on close, and its worker thread would keep this
-        process alive while the installer tries to replace its files."""
+        """A model reply, Quick take, or scout turn in flight would be lost on close, and its worker
+        thread would keep this process alive while the installer tries to replace its files."""
         engine = getattr(self.manager, "engine", None)
-        return bool(getattr(engine, "_main_inflight", False) or getattr(engine, "_kickoff_inflight", False))
+        return bool(
+            getattr(engine, "_main_inflight", False)
+            or getattr(engine, "_kickoff_inflight", False)
+            or getattr(engine, "_vision_inflight", False)
+            or getattr(engine, "_voice_scout_inflight", False)
+            or int(getattr(engine, "active_subagents", 0) or 0) > 0
+        )
 
     def _install(self, info, path):
         self.transfer = None

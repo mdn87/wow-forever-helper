@@ -20,7 +20,7 @@ import time
 import wave
 
 from .chat import ChatError
-from .voice_transcription import LIVE_MODEL_DIR, LocalWhisper, RATE
+from .voice_transcription import LIVE_MODEL_DIR, MODEL_DIR, LocalWhisper, RATE, live_model_ready
 
 PRIORITY_DICTATION = 0
 PRIORITY_LIVE = 1
@@ -66,12 +66,20 @@ class SpeechService:
         self,
         *,
         recognizer=None,
-        model_dir=LIVE_MODEL_DIR,
+        model_dir=None,
         clock=time.monotonic,
         max_live_bytes_per_stream: int = MAX_LIVE_QUEUE_BYTES_PER_STREAM,
         max_live_age_sec: float = MAX_LIVE_JOB_AGE_SEC,
     ):
-        self._recognizer = recognizer if recognizer is not None else LocalWhisper(model_dir=model_dir)
+        if model_dir is None:
+            # Prefer base.en (Spike S2 live model) when installed, else preserve prior small.en dictation installs.
+            resolved_dir = LIVE_MODEL_DIR if live_model_ready(LIVE_MODEL_DIR) else (
+                MODEL_DIR if live_model_ready(MODEL_DIR) else LIVE_MODEL_DIR
+            )
+        else:
+            resolved_dir = model_dir
+        self._model_dir = resolved_dir
+        self._recognizer = recognizer if recognizer is not None else LocalWhisper(model_dir=resolved_dir)
         self._owns_recognizer = recognizer is None
         self._clock = clock
         self._max_live_bytes = int(max_live_bytes_per_stream)
@@ -91,6 +99,21 @@ class SpeechService:
 
         self._worker = threading.Thread(target=self._run, daemon=True, name="companion-speech-service")
         self._worker.start()
+
+    def ensure_live_model(self, model_dir=LIVE_MODEL_DIR) -> None:
+        """Switch an owned recognizer from a legacy small.en dictation install to base.en once base.en is present."""
+        if not self._owns_recognizer:
+            return
+        with self._cv:
+            if self._model_dir == model_dir:
+                return
+            old = self._recognizer
+            self._model_dir = model_dir
+            self._recognizer = LocalWhisper(model_dir=model_dir)
+        try:
+            old.close()
+        except Exception:
+            pass
 
     def queued_live_bytes(self, stream: str) -> int:
         with self._lock:

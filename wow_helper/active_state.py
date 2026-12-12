@@ -70,6 +70,7 @@ MAX_RECENT_EVENTS = 20
 MAX_DISCOVERIES = 100
 MAX_DISMISSED_KEYS = 2000
 MAX_PRIVACY_MASKS = 8
+DEFAULT_CHAT_MASK = (0.0, 0.68, 0.36, 1.0)
 
 ZONE_CATEGORIES = ("rares", "class_loot", "prep_keep", "quest_synergy", "dungeon_prep", "professions")
 ALL_CATEGORIES = ZONE_CATEGORIES + ("local_nearby",)
@@ -162,7 +163,7 @@ def default_active_config():
         "live_voice_mic_device": None,
         "live_voice_bleed_guard": False,
         "live_voice_model": "base.en",
-        "privacy_masks": [],
+        "privacy_masks": [list(DEFAULT_CHAT_MASK)],
         "active_session_id": None,
         "last_kickoff_at": 0.0,
         "overrides": {},
@@ -254,7 +255,7 @@ def normalize_active_config(raw):
     masks = raw.get("privacy_masks")
     if isinstance(masks, list):
         valid = [_valid_mask(m) for m in masks[:MAX_PRIVACY_MASKS]]
-        cfg["privacy_masks"] = [m for m in valid if m is not None]
+        cfg["privacy_masks"] = [m for m in valid if m is not None] or [list(DEFAULT_CHAT_MASK)]
     sid = raw.get("active_session_id")
     if isinstance(sid, str):
         try:

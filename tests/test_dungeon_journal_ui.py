@@ -1150,7 +1150,7 @@ def test_dungeon_journal_entry_is_in_every_menu_after_saved_notes_and_opens_one_
         win.set_simple_mode(mode == "simple")
         win.set_advanced_mode(mode == "advanced")
         stage.pump()
-        labels = menu_labels(win.options_menu)
+        labels = menu_labels(win._settings_groups["Game & setup"] if mode == "beginner" else win.options_menu)
         if mode != "simple":    # Simple chat hides the setup entry
             assert labels[0] == "WoW setup & addon health…" and labels[1] == "AI access & API key…", mode
         assert labels.count("Dungeon journal…") == 1, mode
@@ -1163,7 +1163,8 @@ def test_dungeon_journal_entry_is_in_every_menu_after_saved_notes_and_opens_one_
     assert not [row for row in win.advanced_only_voice_targets() if "dungeon" in row[0].casefold()]
 
     assert manager._dungeon_journal_dialog is None
-    win.options_menu.invoke(label_index(win.options_menu, "Dungeon journal…"))
+    menu = win._settings_groups["Game & setup"]
+    menu.invoke(label_index(menu, "Dungeon journal…"))
     dialog = opened(stage)
     assert names(dialog) == ["Example Depths", "Example Citadel", "Sample Annex"]
     assert chosen(dialog) == ("Example Depths", None)
@@ -1175,7 +1176,7 @@ def test_dungeon_journal_entry_is_in_every_menu_after_saved_notes_and_opens_one_
     assert manager.show_dungeon_journal(win) is dialog
     stage.settle(dialog)
     assert dialog.query_text() == "mock overseer" and chosen(dialog) == ("Example Citadel", "Mock Overseer")
-    win.options_menu.invoke(label_index(win.options_menu, "Dungeon journal…"))
+    menu.invoke(label_index(menu, "Dungeon journal…"))
     stage.pump()
     assert manager._dungeon_journal_dialog is dialog
     stage.settle(dialog)

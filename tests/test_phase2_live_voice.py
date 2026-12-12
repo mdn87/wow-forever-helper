@@ -776,9 +776,22 @@ def test_answer60_whole_request_tool_isolation_and_midturn_revocation(tmp_path):
         assert "Older Voice Card Secret" not in req2_str
         assert "Game Card Fedfennel" in req2_str
 
-        # Verify round 3 tool output: mid-turn revocation returned "voice context no longer shared"!
-        req3_str = json.dumps(api_requests[2]["body"])
-        assert "voice context no longer shared" in req3_str
+        # Verify Blocker #3 fix: mid-turn revocation in round 2 MUST abort BEFORE round 3 POSTs
+        # (so previously sent voice context / CANARY is NEVER re-transmitted after Share turns off).
+        assert len(api_requests) == 2
+        evts = []
+        while not eng.events.empty():
+            evts.append(eng.events.get_nowait())
+        assert any("cancelled" in str(e.get("text", "")).lower() for e in evts if e.get("kind") == "notice")
+        # Direct voice-context tool call after revocation still returns the denial sentinel.
+        rt = eng._tool_runtime(voice_slice=active_engine.VoiceSlice(
+            store=eng.voice_store,
+            start_at=940.0,
+            end_at=1000.0,
+            max_chars=4000,
+            check_fn=lambda: eng.share_voice_chat,
+        ))
+        assert rt.call("get_recent_voice_context", {}) == {"status": "revoked", "text": "voice context no longer shared"}
     finally:
         eng.close()
 
@@ -1700,6 +1713,617 @@ def test_live_voice_mic_selection_preview_and_error_surfacing(desktop, tmp_path)
         eng._on_speech_error("mic", "Local speech transcription failed.", eng.voice_store.voice_generation)
         assert eng.voice_status_summary()["last_error"] == "Local speech transcription failed."
         dlg.close()
+    finally:
+        mgr.close()
+        root.destroy()
+
+
+# ---------------------------------------------------------------------------
+# Release Review Regressions: Blockers #3, #4, #5; High #8, #10; Medium #12; Low #17, #18a
+# ---------------------------------------------------------------------------
+
+def test_review_blocker3_openai_revocation_and_answer60_reservation_timestamp(tmp_path):
+    """Blocker #3 regressions:
+    - OpenAI Chat Completions and OpenAI Responses both abort BEFORE any follow-up POST after Share turns off.
+    - Answer 60s anchors its 60s window at reserve_turn() and cancels cleanly if Clear runs during capture."""
+    from PIL import Image
+
+    for protocol, first_resp in (
+        (
+            "openai",
+            {
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "get_recent_voice_context", "arguments": "{}"},
+                        }],
+                    },
+                }],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 10},
+            },
+        ),
+        (
+            "openai_responses",
+            {
+                "id": "resp_1",
+                "output": [{
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "get_recent_voice_context",
+                    "arguments": "{}",
+                }],
+                "usage": {"input_tokens": 50, "output_tokens": 10},
+            },
+        ),
+    ):
+        now_box = [1000.0]
+        api_calls = []
+
+        def fake_transport(method, url, headers, body, timeout, _resp=first_resp):
+            api_calls.append(json.loads(body.decode("utf-8")))
+            # Revoke Share right as round 1 finishes with a tool call!
+            eng.set_share_voice_chat(False)
+            return 200, {}, json.dumps(_resp).encode("utf-8")
+
+        eng = ActiveCompanionEngine(
+            session_root=tmp_path / f"sess_{protocol}",
+            config_path=tmp_path / f"cfg_{protocol}.json",
+            settings_path=tmp_path / f"comp_{protocol}.json",
+            journal_storage=tmp_path / f"j_{protocol}",
+            api_transport=fake_transport,
+            roots_fn=lambda _c=None: [],
+            clock=lambda: now_box[0],
+            live_model_ready_fn=lambda: True,
+            is_frozen_fn=lambda: False,
+        )
+        try:
+            eng.set_access_settings(
+                access_mode="byok",
+                api_config={"preset": "openai", "protocol": protocol, "main_model": "gpt-5.4-mini", "scout_model": "gpt-5.4-mini"},
+                api_key=SYNTH_CRED,
+            )
+            eng.voice_store.add_segments(
+                speaker="Partner", capture_start=980.0, voice_generation=eng.voice_store.voice_generation,
+                raw_segments=[{"start": 0.0, "end": 1.0, "text": CANARY}], now=1000.0,
+            )
+            eng.set_share_voice_chat(True)
+            assert eng.submit_answer_60s("") is True
+            assert _wait_until(lambda: not eng._main_inflight)
+            assert len(api_calls) == 1, f"{protocol} must abort BEFORE round 2 POST after revocation"
+        finally:
+            eng.close()
+
+    # Answer 60s reservation timestamp + Clear during capture cancellation.
+    now_box = [2000.0]
+    cap_entered = threading.Event()
+    cap_release = threading.Event()
+    sent_bodies = []
+
+    def cap_fn(_flavor):
+        cap_entered.set()
+        cap_release.wait(3.0)
+        return Image.new("RGB", (64, 64), (10, 20, 30))
+
+    def ok_transport(method, url, headers, body, timeout):
+        sent_bodies.append(json.loads(body.decode("utf-8")))
+        return 200, {}, json.dumps({
+            "content": [{"type": "text", "text": "Synthetic answer."}],
+            "usage": {"input_tokens": 50, "output_tokens": 10},
+        }).encode("utf-8")
+
+    eng2 = ActiveCompanionEngine(
+        session_root=tmp_path / "sess_a60",
+        config_path=tmp_path / "cfg_a60.json",
+        settings_path=tmp_path / "comp_a60.json",
+        journal_storage=tmp_path / "j_a60",
+        api_transport=ok_transport,
+        capture_fn=cap_fn,
+        roots_fn=lambda _c=None: [],
+        clock=lambda: now_box[0],
+        live_model_ready_fn=lambda: True,
+        is_frozen_fn=lambda: False,
+    )
+    try:
+        eng2.set_access_settings(
+            access_mode="byok",
+            api_config={"preset": "anthropic", "main_model": "claude-sonnet-4-6", "scout_model": "claude-haiku-4-5"},
+            api_key=SYNTH_CRED,
+        )
+        eng2.set_snap_on_send(True)
+        eng2.set_share_voice_chat(True)
+        gen = eng2.voice_store.voice_generation
+        eng2.voice_store.add_segments(
+            speaker="Partner", capture_start=1980.0, voice_generation=gen,
+            raw_segments=[{"start": 0.0, "end": 1.0, "text": "before-reservation-marker"}], now=2000.0,
+        )
+
+        # Case A: speech arrives AFTER reserve_turn() while capture is in flight -> excluded from 60s window!
+        assert eng2.submit_answer_60s("") is True
+        assert cap_entered.wait(timeout=2.0)
+        now_box[0] = 2005.0
+        eng2.voice_store.add_segments(
+            speaker="Partner", capture_start=2004.0, voice_generation=gen,
+            raw_segments=[{"start": 0.0, "end": 1.0, "text": "after-reservation-leak"}], now=2005.0,
+        )
+        cap_release.set()
+        assert _wait_until(lambda: not eng2._main_inflight)
+        assert len(sent_bodies) == 1
+        body_str = json.dumps(sent_bodies[0])
+        assert "before-reservation-marker" in body_str
+        assert "after-reservation-leak" not in body_str
+
+        # Case B: Clear runs during capture -> turn cancels cleanly with ZERO new POSTs!
+        cap_entered.clear()
+        cap_release.clear()
+        assert eng2.submit_answer_60s("") is True
+        assert cap_entered.wait(timeout=2.0)
+        eng2.clear_voice_transcript()
+        cap_release.set()
+        assert _wait_until(lambda: not eng2._main_inflight)
+        assert len(sent_bodies) == 1  # ZERO post-Clear outbound call!
+    finally:
+        cap_release.set()
+        eng2.close()
+
+
+def test_review_blocker4_mic_hub_audio_worker_and_voice_discovery_clear_races(monkeypatch):
+    """Blocker #4 regressions:
+    - MicHub drops stale epoch-1 PCM when epoch advances during RMS calculation and tags epoch-2 PCM.
+    - audio_worker.run_audio_worker drains buffered WASAPI chunks on set_epoch and drops mid-read transitions.
+    - VoiceDiscoveryStore.clear_all(new_generation=...) atomically rejects stale-generation dedup & add."""
+    from wow_helper import audio_worker, voice_input
+
+    # 1. MicHub epoch race during _pcm_rms
+    received = []
+    hub = MicHub(stream_factory=lambda **_kw: _NoOpContext())
+    hub.set_live_epoch(1)
+    hub._live_subscribed = True
+    hub._live_callback = lambda pcm, ep: received.append((pcm, ep))
+    hub._live_callback_takes_epoch = True
+    hub._stream_gen = 7
+
+    real_rms = voice_input._pcm_rms
+    bump_once = [True]
+
+    def racing_rms(pcm):
+        val = real_rms(pcm)
+        if bump_once[0]:
+            bump_once[0] = False
+            hub.set_live_epoch(2)
+        return val
+
+    monkeypatch.setattr(voice_input, "_pcm_rms", racing_rms)
+    hub._receive(7, _sine_pcm_i16(440.0, 0.05), 800, None, None)
+    assert received == [], "epoch-1 chunk whose epoch changed mid-RMS must be dropped"
+
+    # Next chunk captured under epoch 2 is delivered with epoch=2.
+    hub._receive(7, _sine_pcm_i16(440.0, 0.05), 800, None, None)
+    assert len(received) == 1 and received[0][1] == 2
+    hub.close()
+
+    # 2. audio_worker set_epoch calls drain_buffered() and drops mid-read stale chunks
+    drained = [0]
+    stdin_ready_for_epoch2 = threading.Event()
+    epoch2_applied = threading.Event()
+
+    class FakeProcessCap:
+        def __init__(self, pid):
+            self.pid = pid
+            self.reads = 0
+
+        def start(self, timeout_sec=4.0):
+            return {"rate": 16000, "channels": 1, "bits": 16, "is_float": False}
+
+        def drain_buffered(self):
+            drained[0] += 1
+            return 2
+
+        def read_chunk(self, wait_ms=100):
+            self.reads += 1
+            if self.reads == 1:
+                # Signal stdin loop to send set_epoch 2 while we are mid-read in epoch 1!
+                stdin_ready_for_epoch2.set()
+                epoch2_applied.wait(timeout=2.0)
+                return _sine_pcm_i16(440.0, 0.04), False
+            if self.reads == 2:
+                return _sine_pcm_i16(880.0, 0.04), False
+            time.sleep(0.05)
+            return None, False
+
+        def stop(self):
+            pass
+
+    class ScriptedStdin:
+        def __iter__(self):
+            stdin_ready_for_epoch2.wait(timeout=2.0)
+            yield json.dumps({"cmd": "set_epoch", "epoch": 2}) + "\n"
+            time.sleep(0.05)
+            epoch2_applied.set()
+            time.sleep(0.15)
+            yield json.dumps({"cmd": "stop"}) + "\n"
+
+    out_buf = io.BytesIO()
+    fake_stdout = type("FakeStdout", (), {"buffer": out_buf})()
+    monkeypatch.setattr(audio_worker, "ProcessLoopbackCapture", FakeProcessCap)
+    monkeypatch.setattr(sys, "stdin", ScriptedStdin())
+    monkeypatch.setattr(sys, "stdout", fake_stdout)
+    rc = audio_worker.run_audio_worker(mode="process", pid=4242, initial_epoch=1, timeout_sec=1.0)
+    assert rc == 0
+    assert drained[0] >= 1
+
+    # Decode frames written by worker: zero PCM frames from epoch 1, only epoch 2 after drain!
+    data = out_buf.getvalue()
+    pos = 0
+    pcm_epochs = []
+    while pos + 10 <= len(data):
+        magic, kind, epoch, length = struct.unpack("<4sBBI", data[pos:pos + 10])
+        assert magic == audio_worker.FRAME_MAGIC
+        pos += 10 + length
+        if kind == KIND_PCM:
+            pcm_epochs.append(epoch)
+    assert all(ep == 2 for ep in pcm_epochs)
+
+    # 3. VoiceDiscoveryStore atomic generation guard against Clear race
+    vstore = VoiceDiscoveryStore()
+    vstore.clear_all(new_generation=1)
+    assert vstore.mark_researched_if_new("Elwynn Forest", "Hogger", expected_generation=1) is True
+    vstore.clear_all(new_generation=2)
+    # Racing scout from generation 1 MUST be rejected on both dedup and add!
+    assert vstore.mark_researched_if_new("Elwynn Forest", "Defias", expected_generation=1) is False
+    card = vstore.add({
+        "category": "rares", "zone": "Elwynn Forest", "subject": "Defias", "title": "Stale Card",
+        "why_for_you": "Should be rejected", "location_hint": "West", "coord_x": None, "coord_y": None,
+        "target_level": 10, "confidence": "high", "sources": [],
+    }, expected_generation=1)
+    assert card is None
+    assert vstore.active() == []
+    # Fresh generation 2 succeeds cleanly.
+    assert vstore.mark_researched_if_new("Elwynn Forest", "Defias", expected_generation=2) is True
+
+
+class _NoOpContext:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_a):
+        return False
+
+
+def test_review_blocker5_cli_ephemeral_voice_flags_and_ambient_isolation(tmp_path, monkeypatch):
+    """Blocker #5 regressions:
+    - Voice CLI turns refuse when CLI lacks --no-session-persistence / --ephemeral.
+    - Supported Claude voice turns pass --no-session-persistence, empty --tools/--allowedTools,
+      --strict-mcp-config with empty mcpServers, and no --resume.
+    - Supported Codex voice turns pass exec --ephemeral and -c mcp_servers={}, no resume."""
+    spawned = []
+
+    def fake_bounded(args, *, cwd, env, stdin_bytes, timeout):
+        spawned.append(list(args))
+        if "claude" in str(args[0]).lower():
+            return 0, json.dumps({"type": "result", "result": "ok", "session_id": "s1"}).encode() + b"\n", b""
+        return 0, json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "ok"}}).encode() + b"\n", b""
+
+    monkeypatch.setattr("wow_helper.active_engine.claude_command", lambda: ["claude"])
+    monkeypatch.setattr("wow_helper.active_engine.codex_executable", lambda: "codex")
+    monkeypatch.setattr("wow_helper.active_engine._run_bounded_pipe_process", fake_bounded)
+
+    # 1. Refused when CLI probes report unsupported
+    runner_unsupported = ProviderCLIRunner(
+        tmp_path / "runs_no",
+        claude_ephemeral_fn=lambda: False,
+        codex_ephemeral_fn=lambda: False,
+    )
+    with pytest.raises(ChatError, match="--no-session-persistence"):
+        runner_unsupported.run_turn(provider="claude", model="sonnet", prompt="Voice Q", memory_io=True, sensitive=True)
+    with pytest.raises(ChatError, match="--ephemeral"):
+        runner_unsupported.run_turn(provider="codex", model="gpt-5.4", prompt="Voice Q", memory_io=True, sensitive=True)
+    assert spawned == []
+
+    # 2. Supported Claude & Codex voice turns pass full ephemeral & ambient isolation flags
+    runner_ok = ProviderCLIRunner(
+        tmp_path / "runs_ok",
+        claude_ephemeral_fn=lambda: True,
+        codex_ephemeral_fn=lambda: True,
+    )
+    runner_ok.run_turn(
+        provider="claude", model="sonnet", prompt="Voice Q", native_id="old-session-id",
+        mcp_spec=None, memory_io=True, sensitive=True,
+    )
+    claude_args = spawned[-1]
+    assert "--no-session-persistence" in claude_args
+    assert "--resume" not in claude_args
+    assert "--strict-mcp-config" in claude_args
+    assert "--mcp-config" in claude_args
+    mcp_idx = claude_args.index("--mcp-config")
+    assert json.loads(claude_args[mcp_idx + 1]) == {"mcpServers": {}}
+    tools_idx = claude_args.index("--tools")
+    assert claude_args[tools_idx + 1] == ""
+    allowed_idx = claude_args.index("--allowedTools")
+    assert claude_args[allowed_idx + 1] == ""
+
+    runner_ok.run_turn(
+        provider="codex", model="gpt-5.4", prompt="Voice Q", native_id="old-codex-id",
+        mcp_spec=None, memory_io=True, sensitive=True,
+    )
+    codex_args = spawned[-1]
+    assert "exec" in codex_args
+    assert "--ephemeral" in codex_args
+    assert "resume" not in codex_args
+    assert "-c" in codex_args
+    assert "mcp_servers={}" in codex_args
+
+
+def test_review_high8_stale_discord_pid_refresh_and_pause_preservation(desktop, tmp_path):
+    """High #8 regressions:
+    - Cached Discord root with reused PID (mismatched creation_time/image_path) is rejected.
+    - Switching source mode while paused preserves paused state.
+    - VoiceTranscriptDialog.refresh_devices() preserves selected Discord root."""
+    from wow_helper.active_window import ActiveCompanionManager
+
+    tk, parent = desktop
+    root = tk.Toplevel(parent)
+    root.withdraw()
+    loopback_starts = []
+
+    class FakeLoopback:
+        def __init__(self, *, on_pcm, on_error, on_discontinuity):
+            self.running = False
+
+        def start(self, *, mode, pid=0, epoch=1):
+            loopback_starts.append((mode, pid))
+            self.running = True
+            return True
+
+        def set_epoch(self, ep):
+            pass
+
+        def stop(self):
+            self.running = False
+
+    class FakeHub:
+        def __init__(self):
+            self.last_level = 0.0
+            self.last_error = None
+
+        def set_device(self, dev):
+            pass
+
+        def set_live_epoch(self, ep):
+            pass
+
+        def subscribe_live(self, cb, notify=lambda *_: None):
+            notify("ready", "")
+
+        def unsubscribe_live(self):
+            pass
+
+        def close(self):
+            pass
+
+    roots_box = [[
+        {"pid": 1001, "ppid": 1, "exe_name": "Discord.exe", "image_path": "C:/FakeApp/Discord/Discord.exe",
+         "creation_time": 111, "session_id": 1, "label": "Discord.exe (PID 1001)"},
+        {"pid": 2002, "ppid": 1, "exe_name": "DiscordPTB.exe", "image_path": "C:/FakeApp/DiscordPTB/DiscordPTB.exe",
+         "creation_time": 222, "session_id": 1, "label": "DiscordPTB.exe (PID 2002)"},
+    ]]
+
+    mgr = ActiveCompanionManager(
+        root,
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        credential_path=tmp_path / "creds.json",
+        roots_fn=lambda _c=None: [],
+        lock_path=tmp_path / "h8.lock",
+        run_kickoff=False,
+    )
+    try:
+        win = mgr.window
+        eng = win.engine
+        eng._is_frozen_fn = lambda: False
+        eng._live_model_ready_fn = lambda: True
+        eng._loopback_factory = lambda **kw: FakeLoopback(**kw)
+        eng.mic_hub = FakeHub()
+        eng._discord_roots_fn = lambda: list(roots_box[0])
+        eng._input_devices_fn = lambda: [{"id": 1, "name": "Synthetic Mic", "is_default": True}]
+
+        # 1. Stale PID reused by a different process (different creation_time/image_path) is rejected!
+        stale_root = {
+            "pid": 2002, "exe_name": "DiscordCanary.exe",
+            "image_path": "C:/FakeApp/DiscordCanary/DiscordCanary.exe",
+            "creation_time": 999, "session_id": 1,
+        }
+        with pytest.raises(ChatError, match="no longer running"):
+            eng.set_local_listening(True, source_mode="process", discord_root=stale_root)
+        assert loopback_starts == []
+
+        # 2. Valid selection of root #2 (PID 2002) succeeds and survives Refresh in the UI dialog!
+        eng.set_local_listening(True, source_mode="process", discord_root=roots_box[0][1])
+        assert eng.selected_discord_root["pid"] == 2002
+        dlg = win.show_live_voice()
+        root.update()
+        dlg.refresh_devices()
+        assert "2002" in dlg.source_var.get()
+
+        # 3. Pausing local listening and switching source in dialog preserves paused state!
+        eng.pause_local_listening(True)
+        assert eng.local_listening_paused is True
+        mic_only_label = next(lbl for lbl, mode, _r in dlg._source_choices if mode == "mic_only")
+        dlg.source_var.set(mic_only_label)
+        dlg._on_source_selected()
+        assert eng.voice_source_mode == "mic_only"
+        assert eng.local_listening is True
+        assert eng.local_listening_paused is True
+        dlg.close()
+    finally:
+        mgr.close()
+        root.destroy()
+
+
+def test_review_high10_bounded_pipe_process_stalled_stdin_timeout(tmp_path):
+    """High #10 regression: a child that never reads stdin times out within the deadline
+    instead of deadlocking on stdin.write()."""
+    big_payload = b"X" * (1_500_000)
+    t0 = time.monotonic()
+    with pytest.raises(ChatError, match="timed out"):
+        active_engine._run_bounded_pipe_process(
+            [sys.executable, "-c", "import time; time.sleep(10)"],
+            cwd=str(tmp_path),
+            env=None,
+            stdin_bytes=big_payload,
+            timeout=0.5,
+        )
+    elapsed = time.monotonic() - t0
+    assert elapsed < 3.5
+
+
+def test_review_medium12_dictation_fallback_setup_alias_model_ready_and_sync_mic_error(tmp_path, monkeypatch):
+    """Medium #12 regressions:
+    - SpeechService falls back to small.en for dictation when base.en is absent, and ensure_live_model switches to base.en.
+    - voice_transcription.main() accepts --setup as an alias for --download-model.
+    - voice_status_summary()['model_ready'] reflects live_model_ready_fn even when speech_service exists.
+    - Synchronous mic device_error during subscribe_live fails set_local_listening(True) cleanly."""
+    from wow_helper import speech_service as ss_mod, voice_transcription as vt_mod
+
+    # 1. Dictation legacy small.en fallback vs ensure_live_model
+    fake_small = tmp_path / "small.en"
+    fake_base = tmp_path / "base.en"
+    fake_small.mkdir()
+    for fname in vt_mod.MODEL_FILES:
+        (fake_small / fname).write_bytes(b"x")
+    monkeypatch.setattr(ss_mod, "MODEL_DIR", fake_small)
+    monkeypatch.setattr(ss_mod, "LIVE_MODEL_DIR", fake_base)
+    svc = SpeechService()
+    try:
+        assert svc._model_dir == fake_small
+        svc.ensure_live_model(model_dir=fake_base)
+        assert svc._model_dir == fake_base
+    finally:
+        svc.close()
+
+    # 2. --setup CLI alias parses identically to --download-model
+    downloaded = []
+    monkeypatch.setattr(vt_mod, "download_model", lambda name: downloaded.append(name))
+    monkeypatch.setattr(sys, "argv", ["voice_transcription", "--setup", "--model", "base.en"])
+    assert vt_mod.main() == 0
+    assert downloaded == ["base.en"]
+
+    # 3. model_ready does NOT turn True just because speech_service exists!
+    eng = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "journal",
+        roots_fn=lambda _c=None: [],
+        live_model_ready_fn=lambda: False,
+        is_frozen_fn=lambda: False,
+    )
+    try:
+        class StubSpeech:
+            def ensure_live_model(self):
+                pass
+
+            def cancel_live(self, **_kw):
+                pass
+
+            def close(self):
+                pass
+
+        eng.speech_service = StubSpeech()  # Pretend dictation already created a SpeechService
+        assert eng.voice_status_summary()["model_ready"] is False
+
+        # 4. Synchronous mic device_error during subscribe_live fails set_local_listening(True)!
+        eng._live_model_ready_fn = lambda: True
+
+        class FailingMicHub:
+            last_level = 0.0
+            last_error = "Microphone unavailable."
+
+            def set_device(self, dev):
+                pass
+
+            def set_live_epoch(self, ep):
+                pass
+
+            def subscribe_live(self, cb, notify=lambda *_: None):
+                notify("device_error", "Microphone unavailable.")
+
+            def unsubscribe_live(self):
+                pass
+
+            def close(self):
+                pass
+
+        eng.mic_hub = FailingMicHub()
+        with pytest.raises(ChatError, match="Microphone unavailable"):
+            eng.set_local_listening(True, source_mode="mic_only")
+        assert eng.local_listening is False
+        assert eng.voice_status_summary()["last_error"] == "Microphone unavailable."
+    finally:
+        eng.close()
+
+
+def test_review_low17_and_low18_empty_answer60_retry_and_pinned_live_model_revision(desktop, tmp_path, monkeypatch):
+    """Low #17 & #18a regressions:
+    - Failed empty-composer Answer 60s shows Retry bar with 'Retry Answer 60s (fresh window)' and disabled Edit button.
+    - LIVE_MODEL_REVISION is a pinned 40-char hex SHA passed to snapshot_download."""
+    import re
+    from wow_helper import voice_transcription as vt_mod
+    from wow_helper.active_window import ActiveCompanionManager
+    from wow_helper.snap_stage import FailedTurn
+
+    # Low #18a: pinned 40-char SHA revision
+    assert re.fullmatch(r"[0-9a-f]{40}", vt_mod.LIVE_MODEL_REVISION)
+    captured = {}
+
+    class FakeHub:
+        @staticmethod
+        def snapshot_download(repo, **kwargs):
+            captured["repo"] = repo
+            captured.update(kwargs)
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", FakeHub)
+    monkeypatch.setattr(vt_mod, "LIVE_MODEL_DIR", tmp_path / "base.en")
+    vt_mod.download_model("base.en")
+    assert captured["revision"] == vt_mod.LIVE_MODEL_REVISION
+
+    # Low #17: empty Answer 60s failure stays retryable with disabled Edit button
+    tk, parent = desktop
+    root = tk.Toplevel(parent)
+    root.withdraw()
+    mgr = ActiveCompanionManager(
+        root,
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        credential_path=tmp_path / "creds.json",
+        roots_fn=lambda _c=None: [],
+        lock_path=tmp_path / "l17.lock",
+        run_kickoff=False,
+    )
+    try:
+        win = mgr.window
+        failed = FailedTurn(
+            text="",
+            origin=ORIGIN_ANSWER60,
+            had_image=False,
+            destination=win.engine.destination_snapshot(),
+            session_id=win.engine.meta["id"],
+            answer_60s=True,
+            typed_question="",
+        )
+        win._show_retry("", failed_turn=failed)
+        root.update()
+        assert win.retry_bar.winfo_manager()
+        assert str(win.retry_button.cget("text")) == "Retry Answer 60s (fresh window)"
+        assert str(win.edit_question_button.cget("state")) == "disabled"
     finally:
         mgr.close()
         root.destroy()

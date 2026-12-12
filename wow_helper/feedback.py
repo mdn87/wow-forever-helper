@@ -340,6 +340,9 @@ def sanitize_feedback_text(
         cleaned = str(term or "").strip()
         if len(cleaned) >= 3:
             out = re.sub(re.escape(cleaned), "[redacted]", out, flags=re.IGNORECASE)
+        elif len(cleaned) >= 2:
+            # Redact short 2-char character/realm names with word boundaries so ordinary words stay intact.
+            out = re.sub(rf"\b{re.escape(cleaned)}\b", "[redacted]", out, flags=re.IGNORECASE)
     return out[:max_len].strip()
 
 
@@ -598,31 +601,41 @@ def local_identity_terms(install_roots=None, *, narrative: dict | None = None) -
             install_roots = []
     terms: set[str] = set()
     found = False
+    incomplete = False
     for root in install_roots or ():
         try:
             flavors = wtf.flavors(root)
         except OSError:
+            incomplete = True
             continue
         for flavor in flavors:
             accounts_dir = flavor / "WTF" / "Account"
-            if not accounts_dir.is_dir():
+            try:
+                has_accounts = accounts_dir.is_dir()
+            except OSError:
+                incomplete = True
                 continue
-            found = True
+            if not has_accounts:
+                continue
             try:
                 accounts = [a for a in accounts_dir.iterdir() if a.is_dir()]
             except OSError:
+                incomplete = True
                 continue
+            found = True
             for account in accounts:
                 terms.add(account.name)
                 try:
                     realms = [r for r in account.iterdir() if r.is_dir() and r.name.casefold() not in _ACCOUNT_SKIP]
                 except OSError:
+                    incomplete = True
                     continue
                 for realm in realms:
                     terms.add(realm.name)
                     try:
                         terms.update(c.name for c in realm.iterdir() if c.is_dir())
                     except OSError:
+                        incomplete = True
                         continue
                 if len(terms) >= IDENTITY_TERMS_MAX:
                     break
@@ -633,10 +646,11 @@ def local_identity_terms(install_roots=None, *, narrative: dict | None = None) -
             if isinstance(value, str) and value.strip():
                 terms.add(value.strip())
                 found = True
-    if not found:
+    # Fail closed: if discovery failed or any account/realm directory was unreadable, omit chat excerpts.
+    if incomplete or not found:
         return None
     # Longest first, so a realm such as "Example Realm" is removed before a shorter name inside it.
-    return tuple(sorted((term for term in terms if len(term.strip()) >= 3), key=len, reverse=True)[:IDENTITY_TERMS_MAX])
+    return tuple(sorted((term for term in terms if len(term.strip()) >= 2), key=len, reverse=True)[:IDENTITY_TERMS_MAX])
 
 
 def collect_behavioral_context(
@@ -1099,7 +1113,7 @@ def can_upload_to_gateway(
     cfg = config if isinstance(config, dict) else {}
     access_mode = str(cfg.get("access_mode") or "byos")
     api_cfg = normalize_api_config(cfg.get("api"))
-    if access_mode != "sponsored" and api_cfg.get("preset") != "gateway":
+    if access_mode != "sponsored":
         return False, "Not connected to a Tester / Sponsored Gateway."
     if not api_cfg.get("base_url"):
         return False, "Tester Gateway URL is not configured."
@@ -1259,6 +1273,7 @@ def submit_feedback(
             exclude_last_user_text=exclude_last_user_text,
             now=ts_now,
             identity_terms=terms,
+            omitted_voice_cards=omitted_voice_cards,
         )
 
     local_id = "fb_local_" + uuid.uuid4().hex[:10]

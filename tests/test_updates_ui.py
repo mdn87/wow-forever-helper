@@ -708,11 +708,14 @@ def test_the_menu_entry_is_in_beginner_and_simple_and_opens_one_dialog(desktop, 
     win = manager.window
     try:
         _pump(win)
-        labels = _menu_labels(win.options_menu)
-        assert labels[:3] == ["WoW setup & addon health…", "AI access & API key…", "Addons…"]
+        menu = win._settings_groups["Modes & help"]
+        labels = _menu_labels(menu)
+        assert _menu_labels(win._settings_groups["Game & setup"])[:3] == [
+            "WoW setup & addon health…", "AI access & API key…", "Addons…",
+        ]
         assert MENU_LABEL in labels and labels.index(MENU_LABEL) == labels.index("Send feedback…") + 1
         assert not [row for row in win.advanced_only_voice_targets() if "update" in row[0].casefold()]
-        win.options_menu.invoke(_label_index(win.options_menu, MENU_LABEL))
+        menu.invoke(_label_index(menu, MENU_LABEL))
         dialog = manager._updates_dialog
         assert isinstance(dialog, UpdatesDialog) and not dialog.closed
         _settle(dialog)
@@ -813,4 +816,37 @@ def test_update_controls_stay_whole_at_minimum_size(desktop, tmp_path, theme, sc
         dialog.close()
     finally:
         parent.tk.call("tk", "scaling", original)
+        manager.close()
+
+
+def test_reply_pending_blocks_on_vision_voice_scout_and_active_subagents(desktop, tmp_path):
+    """Medium #14 regression: UpdatesDialog refuses to download/install while Quick take,
+    voice scouts, or research subagents are in flight."""
+    tk, parent = desktop
+    fetch, popen = Fetch(table()), Popen()
+    manager = _manager(tk, parent, tmp_path, updates=service_for(tmp_path, fetch, popen=popen))
+    win = manager.window
+    try:
+        _pump(win)
+        dialog = UpdatesDialog(manager, win, service=service_for(tmp_path, fetch, popen=popen))
+        _settle(dialog)
+        assert dialog._reply_pending() is False
+
+        win.engine._vision_inflight = True
+        assert dialog._reply_pending() is True
+        win.engine._vision_inflight = False
+
+        win.engine._voice_scout_inflight = True
+        assert dialog._reply_pending() is True
+        win.engine._voice_scout_inflight = False
+
+        win.engine._active_subagents = 1
+        assert dialog._reply_pending() is True
+        dialog.download_and_install()
+        assert dialog.notice.get() == REPLY_PENDING
+        assert popen.calls == []
+        win.engine._active_subagents = 0
+        assert dialog._reply_pending() is False
+        dialog.close()
+    finally:
         manager.close()

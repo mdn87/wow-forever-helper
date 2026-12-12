@@ -197,9 +197,9 @@ def clean_notes(body) -> str:
     return text
 
 
-def _asset_url_ok(url, name: str) -> bool:
-    """A github.com asset URL must be exactly ``DOWNLOAD_PREFIX<tag>/<name>`` for a version tag of
-    this repository: no dot segments, %-escapes, query or fragment that could reach another repo."""
+def _asset_url_ok(url, name: str, *, expected_tag: str | None = None, expected_version: tuple | None = None) -> bool:
+    """A github.com asset URL must be exactly ``DOWNLOAD_PREFIX<tag>/<name>`` for the expected
+    release version tag of this repository: no dot segments, %-escapes, query or fragment."""
     if not isinstance(url, str) or not _host_allowed(url, ASSET_HOSTS):
         return False
     parts = urllib.parse.urlsplit(url)
@@ -208,7 +208,14 @@ def _asset_url_ok(url, name: str) -> bool:
     if not url.startswith(DOWNLOAD_PREFIX) or parts.query or parts.fragment or "%" in url:
         return False
     tag, sep, file_name = url[len(DOWNLOAD_PREFIX):].partition("/")
-    return bool(sep) and parse_version(tag) is not None and tag == tag.strip() and file_name == name
+    parsed = parse_version(tag)
+    if not (bool(sep) and parsed is not None and tag == tag.strip() and file_name == name):
+        return False
+    if expected_version is not None and parsed != expected_version:
+        return False
+    if expected_tag is not None and tag != expected_tag.strip():
+        return False
+    return True
 
 
 def _unavailable(current: str, message: str) -> UpdateInfo:
@@ -244,7 +251,11 @@ def read_release(data: dict, current: str) -> UpdateInfo:
     if setup is None or sums is None:
         return _unavailable(current, MSG_NO_INSTALLER)
     setup_url, sums_url = setup.get("browser_download_url"), sums.get("browser_download_url")
-    if not _asset_url_ok(setup_url, setup_name) or not _asset_url_ok(sums_url, SUMS_NAME):
+    release_tag = str(data.get("tag_name") or "").strip()
+    if (
+        not _asset_url_ok(setup_url, setup_name, expected_tag=release_tag, expected_version=latest)
+        or not _asset_url_ok(sums_url, SUMS_NAME, expected_tag=release_tag, expected_version=latest)
+    ):
         return _unavailable(current, MSG_BAD_RELEASE)
     size = setup.get("size")
     size = size if isinstance(size, int) and not isinstance(size, bool) and size > 0 else 0

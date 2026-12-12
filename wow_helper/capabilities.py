@@ -329,6 +329,48 @@ def probe_codex_resume_image(*, runner=None, codex_exe=None):
     return ok
 
 
+def probe_claude_no_session_persistence(*, runner=None, claude_cmd=None):
+    """Cached local probe checking whether `claude` supports `--no-session-persistence` and `--strict-mcp-config`."""
+    from .agent_sessions import claude_command
+    try:
+        cmd = list(claude_cmd() if claude_cmd else claude_command())
+    except ChatError:
+        return False
+    ver_out = _run_probe(cmd + ["--version"], runner=runner)
+    if ver_out is None:
+        return False
+    version = ver_out.strip().splitlines()[0][:80] if ver_out.strip() else "unknown"
+    cache_key = ("claude_no_session_persistence", tuple(cmd), version, PROTOCOL_VERSION)
+    if cache_key in _PROBE_CACHE:
+        return bool(_PROBE_CACHE[cache_key])
+    help_out = _run_probe(cmd + ["--help"], runner=runner) or ""
+    ok = (
+        bool(re.search(r"(?:^|\s)--no-session-persistence(?:\s|,|=|$)", help_out))
+        and bool(re.search(r"(?:^|\s)--strict-mcp-config(?:\s|,|=|$)", help_out))
+    )
+    _PROBE_CACHE[cache_key] = ok
+    return ok
+
+
+def probe_codex_ephemeral(*, runner=None, codex_exe=None):
+    """Cached local probe checking whether `codex exec` supports `--ephemeral`."""
+    try:
+        exe = [codex_exe() if codex_exe else codex_executable()]
+    except ChatError:
+        return False
+    ver_out = _run_probe(exe + ["--version"], runner=runner)
+    if ver_out is None:
+        return False
+    version = ver_out.strip().splitlines()[0][:80] if ver_out.strip() else "unknown"
+    cache_key = ("codex_ephemeral", tuple(exe), version, PROTOCOL_VERSION)
+    if cache_key in _PROBE_CACHE:
+        return bool(_PROBE_CACHE[cache_key])
+    exec_help = _run_probe(exe + ["exec", "--help"], runner=runner) or ""
+    ok = bool(re.search(r"(?:^|\s)--ephemeral(?:\s|,|=|$)", exec_help))
+    _PROBE_CACHE[cache_key] = ok
+    return ok
+
+
 def effective_session_state(storage, provider, session_id, meta, *,
                             platform_supported=None, probe_fn=None):
     """Evaluate current effective research & browser capabilities for a companion session."""

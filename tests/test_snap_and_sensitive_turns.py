@@ -112,9 +112,15 @@ class RecordingRunner:
         workspace_dir=None,
         question=None,
         sensitive=False,
+        voice_sensitive=False,
         allowed_tools=None,
         snap_lease=None,
+        memory_io=False,
+        pre_send_check=None,
     ):
+        if callable(pre_send_check) and not pre_send_check():
+            from wow_helper.api_client import APITurnCancelledError
+            raise APITurnCancelledError("Turn cancelled — destination or sharing changed.")
         rec = {
             "provider": provider,
             "model": model,
@@ -510,14 +516,17 @@ def test_section_1_3_snap_stage_leases_overlap_quick_take_and_startup_sweep(tmp_
     abandoned_tmp.write_bytes(b"fake")
     ws_dir = tmp_path / "agent-workspace"
     ws_dir.mkdir(parents=True, exist_ok=True)
-    abandoned_ws = ws_dir / f"{WORKSPACE_SNAP_PREFIX}1234.jpg"
+    abandoned_ws = ws_dir / f"{WORKSPACE_SNAP_PREFIX}00000000-0000-0000-0000-000000000000.jpg"
     abandoned_ws.write_bytes(b"fake")
+    user_note = ws_dir / f"{WORKSPACE_SNAP_PREFIX}notes.txt"
+    user_note.write_text("user notes", encoding="utf-8")
 
     removed = sweep_abandoned_snaps(tmp_path / "sessions", workspace_dir=ws_dir)
     assert removed >= 3
     assert not abandoned_snap.exists()
     assert not abandoned_tmp.exists()
     assert not abandoned_ws.exists()
+    assert user_note.exists()
 
 
 # -- §1.4 Pixel Delivery by Route (Fake CLI argv/stdin & workspace copy cleanup) -----------------
@@ -1111,3 +1120,424 @@ def test_section_1_2a_and_1_6_ui_retry_destination_prompt_and_typing_during_capt
     finally:
         cap_release.set()
         manager.close()
+
+
+# -- Release Review Regressions: Blockers #1, #2; High #7, #9; Medium #13; Low #18b --------------
+
+def test_review_blocker1_spoken_press_send_and_direct_image_path_guard(desktop, tmp_path):
+    """Spoken 'press send' / 'click send' NEVER attaches pixels, and direct send_user_message
+    with image_path requires a live pixel-eligible TurnTicket + SnapLease."""
+    from wow_helper.voice_commands import Interpreter
+
+    tk, parent = desktop
+    runner = RecordingRunner()
+    captures = []
+    manager = ActiveCompanionManager(
+        tk.Toplevel(parent),
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        credential_path=tmp_path / "creds.json",
+        runner=runner,
+        capture_fn=lambda _f: (captures.append(1), _synthetic_frame())[1],
+        roots_fn=lambda _c=None: [],
+        lock_path=tmp_path / "b1.lock",
+        run_kickoff=False,
+    )
+    win = manager.window
+    try:
+        _pump(win, steps=6)
+        win.set_snap_on_send(True)
+        win.snap_once()
+        _pump(win, steps=12)
+        staged = win.engine.snap_stage.current()
+        assert staged is not None and staged.path.is_file()
+        caps_before = len(captures)
+
+        # Spoken "press send" with draft + staged snap + Snap on send ON must go text-only via ORIGIN_HANDSFREE.
+        win._set_editor_text("Where is the repair vendor?")
+        interp = Interpreter(manager, win)
+        res = interp.handle("press send")
+        assert res.kind == "done"
+        _pump(win, steps=15)
+        assert len(runner.calls) == 1
+        assert runner.calls[0]["image_path"] is None
+        assert len(captures) == caps_before
+        # Staged snap was NOT consumed by hands-free send.
+        assert win.engine.snap_stage.current() is not None
+
+        # Spoken "click the send button" also routes through ORIGIN_HANDSFREE with zero pixels.
+        win._set_editor_text("Where is the trainer?")
+        res2 = interp.handle("click the send button")
+        assert res2.kind == "done"
+        _pump(win, steps=15)
+        assert len(runner.calls) == 2
+        assert runner.calls[1]["image_path"] is None
+        assert len(captures) == caps_before
+
+        # Direct send_user_message(image_path=...) without a live pixel-eligible ticket is refused.
+        calls_before = len(runner.calls)
+        assert win.engine.send_user_message("Direct bypass attempt", image_path=staged.path) is False
+        assert len(runner.calls) == calls_before
+
+        # Hands-free ticket cannot carry image_path either.
+        hf_ticket = win.engine.reserve_turn(origin=ORIGIN_HANDSFREE)
+        assert win.engine.send_user_message(
+            "Hands-free ticket bypass",
+            image_path=staged.path,
+            origin=ORIGIN_HANDSFREE,
+            ticket=hf_ticket,
+        ) is False
+        assert hf_ticket.released is True
+        assert len(runner.calls) == calls_before
+    finally:
+        manager.close()
+
+
+def test_review_blocker2_destination_snapshot_tiers_queued_quick_take_and_retry_double_switch(desktop, tmp_path):
+    """Changing any tier model/protocol/credential invalidates snaps & cancels queued Quick take,
+    and switching destination a second time after a Retry prompt re-prompts instead of sending."""
+    tk, parent = desktop
+    runner = RecordingRunner()
+    captures = []
+    manager = ActiveCompanionManager(
+        tk.Toplevel(parent),
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        credential_path=tmp_path / "creds.json",
+        runner=runner,
+        capture_fn=lambda _f: (captures.append(1), _synthetic_frame())[1],
+        roots_fn=lambda _c=None: [],
+        lock_path=tmp_path / "b2.lock",
+        run_kickoff=False,
+    )
+    win = manager.window
+    eng = win.engine
+    try:
+        win.root.withdraw()
+        _pump(win, steps=6)
+
+        # 1. DestinationSnapshot identity changes on vision_model, scout_model, kickoff_model, protocol, and credential_generation.
+        cred_a = "synth-cred-0001"
+        cred_b = "synth-cred-0002"
+        cred_c = "synth-cred-0003"
+        cred_oai = "synth-openai-0001"
+        eng.set_access_settings(
+            access_mode="byok",
+            api_config={
+                "preset": "anthropic",
+                "protocol": "anthropic",
+                "main_model": "claude-sonnet-4-6",
+                "vision_model": "claude-haiku-4-5",
+                "scout_model": "claude-haiku-4-5",
+                "kickoff_model": "claude-haiku-4-5",
+            },
+            api_key=cred_a,
+        )
+        d0 = eng.destination_snapshot()
+        assert d0.protocol == "anthropic"
+        assert d0.kickoff_model == "claude-haiku-5-5"
+        c0 = d0.credential_generation
+
+        for field_name, new_val in (
+            ("vision_model", "claude-sonnet-4-6"),
+            ("scout_model", "claude-sonnet-4-6"),
+            ("kickoff_model", "claude-sonnet-4-6"),
+        ):
+            cfg = dict(eng.api_config)
+            cfg[field_name] = new_val
+            eng.set_access_settings(access_mode="byok", api_config=cfg)
+            d_next = eng.destination_snapshot()
+            assert not d_next.matches(d0), f"changing {field_name} must change destination identity"
+            d0 = d_next
+
+        # Rotating the credential increments credential_generation and changes identity.
+        eng.set_access_settings(access_mode="byok", api_config=dict(eng.api_config), api_key=cred_b)
+        d_cred = eng.destination_snapshot()
+        assert d_cred.credential_generation > c0
+        assert not d_cred.matches(d0)
+
+        # 2. Queued Quick take cancels cleanly if destination switches before execution starts.
+        eng.stage_snap_async()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and eng.snap_stage.current() is None:
+            time.sleep(0.02)
+        assert eng.snap_stage.current() is not None
+
+        # Hold the single vision worker thread so Quick take sits queued behind it.
+        blocker_entered = threading.Event()
+        blocker_release = threading.Event()
+        eng._vision_pool.submit(lambda: (blocker_entered.set(), blocker_release.wait(3.0)))
+        assert blocker_entered.wait(timeout=2.0)
+
+        calls_before = len(runner.calls)
+        assert eng.run_quick_take() is True
+        # Switch Anthropic -> OpenAI while Quick take is queued!
+        eng.set_access_settings(
+            access_mode="byok",
+            api_config={
+                "preset": "openai",
+                "protocol": "openai",
+                "main_model": "gpt-5.4-mini",
+                "vision_model": "gpt-5.4-mini",
+                "scout_model": "gpt-5.4-mini",
+            },
+            api_key=cred_oai,
+        )
+        blocker_release.set()
+        evts = _wait_idle(eng)
+        assert len(runner.calls) == calls_before  # ZERO calls sent to OpenAI!
+        assert any("cancelled" in str(e.get("text", "")).lower() for e in evts if e.get("kind") == "notice")
+
+        # 3. Retry double destination switch: prompting for Dest B then switching to Dest C must re-prompt for C.
+        eng.set_access_settings(access_mode="byos", provider="claude")
+        win.set_snap_on_send(True)
+        runner.failures.append("Synthetic failure on A.")
+        win._set_editor_text("Check this spell?")
+        assert win.send_composer() is True
+        _pump(win, steps=15)
+        assert win.retry_bar.winfo_manager()
+
+        # Switch A -> B and press Retry once (prompts for B).
+        eng.set_access_settings(access_mode="byos", provider="codex")
+        _pump(win, steps=4)
+        calls_before_retry = len(runner.calls)
+        assert win.retry_failed_turn() is False
+        assert "Codex" in win._retry_confirm_var.get()
+
+        # Now switch B -> C BEFORE clicking Confirm! Pressing Confirm MUST re-prompt for C and NOT send.
+        eng.set_access_settings(
+            access_mode="byok",
+            api_config={"preset": "anthropic", "protocol": "anthropic", "main_model": "claude-sonnet-4-6"},
+            api_key=cred_c,
+        )
+        _pump(win, steps=4)
+        assert win.retry_failed_turn(confirmed_destination=True) is False
+        assert "Anthropic" in win._retry_confirm_var.get() or "claude-sonnet" in win._retry_confirm_var.get()
+        assert len(runner.calls) == calls_before_retry
+
+        # Confirming on C (with no further switch) now dispatches once.
+        assert win.retry_failed_turn(confirmed_destination=True) is True
+        _pump(win, steps=15)
+        assert len(runner.calls) == calls_before_retry + 1
+    finally:
+        manager.close()
+
+
+def test_review_high7_sensitive_web_lookup_requires_explicit_typed_question(tmp_path):
+    """On sensitive turns, DirectAPIRunner NEVER extracts web_lookup queries from prompt text,
+    and non-composer origins (starter, card_answer, handsfree) pass empty typed_question."""
+    calls = []
+
+    def fake_transport(method, url, headers, body, timeout):
+        req = json.loads(body.decode("utf-8"))
+        calls.append(req)
+        return 200, {}, json.dumps({
+            "content": [{"type": "text", "text": "Synthetic reply."}],
+            "usage": {"input_tokens": 50, "output_tokens": 10},
+        }).encode("utf-8")
+
+    creds = CredentialStore(tmp_path / "creds.json")
+    creds.save("synth-cred-0000")
+    api_runner = DirectAPIRunner(credential_store=creds, transport=fake_transport)
+    cfg = normalize_api_config({"preset": "anthropic", "main_model": "claude-sonnet-4-6", "scout_model": "claude-haiku-4-5"})
+    img = tmp_path / "frame.jpg"
+    _synthetic_frame().save(img, format="JPEG")
+
+    # 1. Sensitive image turn with question=None MUST NOT list web_lookup even when prompt looks like a question!
+    api_runner.run_api_turn(
+        api_config=cfg,
+        access_mode="byok",
+        tier="main",
+        prompt="Player asks: where does Hogger spawn?",
+        image_path=img,
+        web_research=True,
+    )
+    tool_names = [t.get("name") for t in calls[0].get("tools", [])]
+    assert "web_lookup" not in tool_names
+
+    # 2. Sensitive turn with explicit trusted question="" also omits web_lookup.
+    api_runner.run_api_turn(
+        api_config=cfg,
+        access_mode="byok",
+        tier="main",
+        prompt="Player asks: where does Hogger spawn?",
+        question="",
+        image_path=img,
+        web_research=True,
+    )
+    tool_names2 = [t.get("name") for t in calls[1].get("tools", [])]
+    assert "web_lookup" not in tool_names2
+
+    # 3. Engine non-composer origins pass question="" (and web_research=False) on sensitive turns
+    # rather than forwarding card/starter/handsfree text into delegated web lookup.
+    rec = RecordingRunner()
+    eng = _make_engine(tmp_path, runner=rec)
+    try:
+        eng._live_model_ready_fn = lambda: True
+        eng._is_frozen_fn = lambda: False
+        eng.set_share_voice_chat(True)
+        for origin in (ORIGIN_HANDSFREE, ORIGIN_CARD_ANSWER, ORIGIN_STARTER):
+            assert eng.submit_turn(f"Synthetic {origin} text?", origin=origin) is True
+            _wait_idle(eng)
+            assert rec.calls[-1]["question"] == ""
+            assert rec.calls[-1]["web_research"] is False
+    finally:
+        eng.close()
+
+
+def test_review_high9_persist_oserror_cleanup_private_claude_dir_and_active_sweep(tmp_path, monkeypatch):
+    """_persist_session OSError releases snap lease & preserves staged snap; Claude CLI stages
+    derivatives in private _snap_stage (never workspace_dir); sweep protects active leases & user files."""
+    runner = RecordingRunner()
+    eng = _make_engine(tmp_path, runner=runner)
+    try:
+        eng.stage_snap_async()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and eng.snap_stage.current() is None:
+            time.sleep(0.02)
+        staged = eng.snap_stage.current()
+        assert staged is not None and staged.path.is_file()
+
+        # Protect active lease during sweep_abandoned_snaps.
+        active_lease = eng.snap_stage.acquire_current()
+        assert active_lease is not None
+        try:
+            removed = sweep_abandoned_snaps(
+                tmp_path / "sessions",
+                active_paths=eng.snap_stage.active_paths(),
+            )
+            assert removed == 0
+            assert staged.path.is_file()
+        finally:
+            active_lease.release()
+
+        # Simulate _persist_session raising OSError -> lease released, _main_inflight cleared, snap not prematurely retired.
+        def boom_persist():
+            raise OSError("synthetic disk full")
+
+        monkeypatch.setattr(eng, "_persist_session", boom_persist)
+        assert eng.submit_turn("Will this unwind cleanly?", origin=ORIGIN_COMPOSER) is False
+        _wait_idle(eng)
+        assert eng._main_inflight is False
+        assert staged.leases == 0
+        assert eng.snap_stage.current() is not None
+    finally:
+        eng.close()
+
+    # ProviderCLIRunner stages Claude screenshot derivatives under work_dir/_snap_stage, NOT user workspace_dir.
+    user_ws = tmp_path / "user-workspace"
+    user_ws.mkdir()
+    user_file = user_ws / f"{WORKSPACE_SNAP_PREFIX}notes.txt"
+    user_file.write_text("do not delete", encoding="utf-8")
+    seen_cwds = []
+
+    class FakeProc:
+        def __init__(self, args, *, cwd=None, stdout=None, **_kwargs):
+            seen_cwds.append(Path(cwd))
+            # Derivative should exist inside private _snap_stage during CLI execution.
+            assert Path(cwd) == work_dir / snap_stage.WORKSPACE_SNAP_DIR_NAME
+            assert list(user_ws.glob("snap-turn-*.jpg")) == []
+            self.returncode = 0
+            payload = json.dumps({"type": "result", "result": "ok", "session_id": "s1"}).encode() + b"\n"
+            if stdout is not None and hasattr(stdout, "write"):
+                stdout.write(payload)
+                stdout.flush()
+            self.stdout = io.BytesIO(payload)
+            self.stderr = io.BytesIO(b"")
+
+        def wait(self, timeout=None):
+            return 0
+
+        def communicate(self, input=None, timeout=None):
+            return (self.stdout.read(), b"")
+
+        def kill(self):
+            pass
+
+    work_dir = tmp_path / "runs"
+    cli_runner = ProviderCLIRunner(work_dir)
+    img = tmp_path / "staged.jpg"
+    _synthetic_frame().save(img, format="JPEG")
+    monkeypatch.setattr("wow_helper.active_engine.claude_command", lambda: ["claude"])
+    monkeypatch.setattr("wow_helper.active_engine.subprocess.Popen", FakeProc)
+    cli_runner.run_turn(
+        provider="claude",
+        model="sonnet",
+        prompt="Inspect image",
+        image_path=img,
+        workspace_dir=str(user_ws),
+        sensitive=True,
+    )
+    assert seen_cwds == [work_dir / snap_stage.WORKSPACE_SNAP_DIR_NAME]
+    assert list((work_dir / snap_stage.WORKSPACE_SNAP_DIR_NAME).glob("snap-turn-*")) == []
+    assert user_file.exists()
+
+
+def test_review_medium13_signed_tool_allowlist_fail_closed(tmp_path):
+    """active-tools CLI requires signed allowlist, rejects mismatched/missing signatures,
+    and ordinary engine turns always sign an explicit allowlist."""
+    from wow_helper.__main__ import main as cli_main
+
+    store = ActiveSessionStore(tmp_path / "sessions")
+    meta = store.create(edition="_forever_", name="Tool Auth Session")
+    sid = meta["id"]
+
+    # 1. CLI fails closed if --allowed-tools / --tools-sig are omitted.
+    with pytest.raises(SystemExit) as exc:
+        cli_main(["active-tools", "--session-root", str(tmp_path / "sessions"), "--session-id", sid])
+    assert exc.value.code != 0
+
+    # 2. serve_active_tools with require_signed_allowlist=True rejects missing CSV or missing/bad sig.
+    tok = "synthetic-token-0000"
+    assert serve_active_tools(
+        tmp_path / "sessions", sid, source=io.BytesIO(b""), target=io.BytesIO(),
+        token=tok, require_signed_allowlist=True,
+    ) == 2
+    assert serve_active_tools(
+        tmp_path / "sessions", sid, source=io.BytesIO(b""), target=io.BytesIO(),
+        token=tok, allowed_tools_csv=None, tools_sig="deadbeef",
+    ) == 2
+    assert serve_active_tools(
+        tmp_path / "sessions", sid, source=io.BytesIO(b""), target=io.BytesIO(),
+        token=tok, allowed_tools_csv="get_narrative_state", tools_sig="bad-sig",
+        require_signed_allowlist=True,
+    ) == 2
+
+    # 3. Ordinary (non-sensitive) engine _mcp_spec always includes signed --allowed-tools & --tools-sig.
+    eng = _make_engine(tmp_path)
+    try:
+        spec = eng._mcp_spec()
+        assert spec is not None
+        args = spec["args"]
+        assert "--allowed-tools" in args
+        assert "--tools-sig" in args
+    finally:
+        eng.close()
+
+
+def test_review_low18_screen_capture_worker_requires_windowless_on_windows(tmp_path, monkeypatch):
+    """Source-checkout Windows capture worker always requests pythonw.exe without silent console fallback."""
+    from wow_helper import runtime_paths
+    seen = {}
+
+    def fake_self_module_command(module, *args, **kwargs):
+        seen["module"] = module
+        seen["kwargs"] = dict(kwargs)
+        return ["pythonw.exe", "-m", module, *args]
+
+    class FakeDone:
+        returncode = 0
+        stderr = ""
+
+    out = tmp_path / "cap.jpg"
+    _synthetic_frame().save(out, format="JPEG")
+    monkeypatch.setattr(runtime_paths, "self_module_command", fake_self_module_command)
+    monkeypatch.setattr(screen_capture.subprocess, "run", lambda *a, **kw: FakeDone())
+    screen_capture._run_capture_worker(out, "_forever_", runner=None)
+    assert seen["module"] == "wow_helper.screen_capture"
+    assert seen["kwargs"]["prefer_windowless"] is True
+    assert seen["kwargs"]["require_windowless"] == (screen_capture.os.name == "nt")

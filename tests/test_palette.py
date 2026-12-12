@@ -244,7 +244,7 @@ def test_palette_lists_the_live_menu_and_runs_a_filtered_entry(desktop, tmp_path
     try:
         _pump(win)
         before = _menu_labels(win.options_menu)
-        assert before[0] == "WoW setup & addon health…"
+        assert before[:2] == [PALETTE_LABEL, "Game & setup"]
         win.editor.insert("1.0", "Unsent synthetic draft")
 
         dialog = PaletteDialog(manager, win)
@@ -563,9 +563,11 @@ def test_quick_actions_menu_entry_and_voice_open_one_palette_in_every_mode(deskt
     try:
         _pump(win)
         labels = _menu_labels(win.options_menu)
-        assert labels[0] == "WoW setup & addon health…" and labels[1] == "AI access & API key…"
+        assert _menu_labels(win._settings_groups["Game & setup"])[:2] == [
+            "WoW setup & addon health…", "AI access & API key…",
+        ]
         assert labels.count(PALETTE_LABEL) == 1
-        assert labels.index(PALETTE_LABEL) == labels.index("Instructions & Memory…") + 1
+        assert labels[0] == PALETTE_LABEL
 
         win.options_menu.invoke(_label_index(win.options_menu, PALETTE_LABEL))
         dialog = manager._palette_dialog

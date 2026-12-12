@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
+import re
 import threading
 import time
 import uuid
@@ -57,7 +58,10 @@ PIXEL_ALLOWED_ORIGINS = frozenset({
 
 STAGE_MAX_AGE_SEC = 120.0
 SNAP_DIR_NAME = "chat-snaps"
+WORKSPACE_SNAP_DIR_NAME = "_snap_stage"
 WORKSPACE_SNAP_PREFIX = "snap-turn-"
+_OWNED_WORKSPACE_SNAP_RE = re.compile(r"^snap-turn-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(?:jpg|tmp)$", re.IGNORECASE)
+_OWNED_CHAT_SNAP_RE = re.compile(r"^snap-[0-9a-f]{32}\.(?:jpg|tmp)$", re.IGNORECASE)
 
 
 def origin_allows_pixels(origin: str | None) -> bool:
@@ -84,7 +88,7 @@ def _safe_unlink(path: Path | None) -> None:
 
 @dataclass(frozen=True)
 class DestinationSnapshot:
-    """Immutable snapshot of the outbound route when a snap or turn was prepared."""
+    """Immutable snapshot of every receiving outbound tier when a snap or turn was prepared."""
 
     access_mode: str
     provider: str
@@ -97,15 +101,23 @@ class DestinationSnapshot:
     label: str
     vision_label: str
     researcher_label: str = ""
+    protocol: str = ""
+    kickoff_model: str = ""
+    credential_generation: int = 0
 
     def identity(self) -> tuple:
         return (
             self.access_mode,
             self.provider,
+            self.protocol,
             self.model,
             self.base_url,
+            self.vision_model,
+            self.scout_model,
+            self.kickoff_model,
             self.simple_mode,
             self.simple_thinking,
+            self.credential_generation,
         )
 
     def matches(self, other: DestinationSnapshot | None) -> bool:
@@ -163,8 +175,23 @@ class SnapStage:
     def __init__(self):
         self._lock = threading.Lock()
         self._current: SnapFile | None = None
+        self._leased: set[int] = set()
+        self._leased_snaps: dict[int, SnapFile] = {}
         self._generation = 0
         self._closed = False
+
+    def active_paths(self) -> set[Path]:
+        """Return all staged or actively leased snap & derivative paths so sweep never unlinks live leases."""
+        paths: set[Path] = set()
+        with self._lock:
+            snaps = list(self._leased_snaps.values())
+            if self._current is not None:
+                snaps.append(self._current)
+            for snap in snaps:
+                paths.add(snap.path.resolve())
+                for deriv in snap.derivatives:
+                    paths.add(deriv.resolve())
+        return paths
 
     @property
     def generation(self) -> int:
@@ -227,6 +254,7 @@ class SnapStage:
             if self._closed or self._current is None:
                 return None
             self._current.leases += 1
+            self._leased_snaps[id(self._current)] = self._current
             return SnapLease(self, self._current)
 
     def acquire_ephemeral(self, snap: SnapFile) -> SnapLease:
@@ -234,6 +262,7 @@ class SnapStage:
         with self._lock:
             snap.retired = True
             snap.leases = 1
+            self._leased_snaps[id(snap)] = snap
             return SnapLease(self, snap)
 
     def add_derivative(self, snap: SnapFile, path: Path) -> None:
@@ -294,6 +323,8 @@ class SnapStage:
         should_delete = False
         with self._lock:
             snap.leases = max(0, snap.leases - 1)
+            if snap.leases <= 0:
+                self._leased_snaps.pop(id(snap), None)
             if snap.retired and snap.leases <= 0:
                 should_delete = True
         if should_delete:
@@ -325,6 +356,7 @@ class FailedTurn:
     session_id: str
     voice_card_id: str | None = None
     answer_60s: bool = False
+    typed_question: str = ""
 
 
 @dataclass
@@ -339,6 +371,10 @@ class TurnTicket:
     mask_signature: str
     draft_revision: int | None
     snap_generation: int
+    edition: str = ""
+    reserved_at: float = 0.0
+    voice_generations: tuple[int, int, int] = (0, 0, 0)
+    voice_sensitive: bool = False
     released: bool = False
 
 
@@ -381,32 +417,59 @@ def capture_masked_frame(
     )
 
 
-def sweep_abandoned_snaps(session_root: Path, workspace_dir: Path | None = None) -> int:
-    """Remove leftover staged snap files and workspace snap copies from earlier runs."""
+def _is_owned_workspace_snap(name: str) -> bool:
+    return bool(_OWNED_WORKSPACE_SNAP_RE.fullmatch(str(name or "")))
+
+
+def sweep_abandoned_snaps(
+    session_root: Path,
+    workspace_dir: Path | None = None,
+    *,
+    active_paths: set[Path] | None = None,
+) -> int:
+    """Remove leftover owned snap files from ignored companion storage without touching user files or active leases."""
     removed = 0
+    protected = {Path(p).resolve() for p in (active_paths or ())}
     root = Path(session_root)
     if root.is_dir():
         for snap_dir in root.glob(f"*/{SNAP_DIR_NAME}"):
             if not snap_dir.is_dir():
                 continue
             for item in snap_dir.iterdir():
-                if item.is_file() and (item.name.startswith("snap-") or item.suffix == ".tmp"):
+                if not item.is_file():
+                    continue
+                if item.resolve() in protected:
+                    continue
+                if item.name.startswith("snap-") or item.suffix == ".tmp":
                     try:
                         item.unlink()
                         removed += 1
                     except OSError:
                         pass
-    dirs_to_sweep = [root / "_runs"]
-    if workspace_dir is not None:
-        dirs_to_sweep.append(Path(workspace_dir))
-    for wdir in dirs_to_sweep:
+    # Only sweep companion-owned private staging directories (and strictly UUID-owned filenames if workspace_dir given).
+    private_dirs = [root / "_runs", root / "_runs" / WORKSPACE_SNAP_DIR_NAME]
+    for wdir in private_dirs:
         if not wdir.is_dir():
             continue
         for item in wdir.iterdir():
-            if item.is_file() and item.name.startswith(WORKSPACE_SNAP_PREFIX):
+            if not item.is_file() or item.resolve() in protected:
+                continue
+            if _is_owned_workspace_snap(item.name):
                 try:
                     item.unlink()
                     removed += 1
                 except OSError:
                     pass
+    if workspace_dir is not None:
+        wdir = Path(workspace_dir)
+        if wdir.is_dir():
+            for item in wdir.iterdir():
+                if not item.is_file() or item.resolve() in protected:
+                    continue
+                if _is_owned_workspace_snap(item.name):
+                    try:
+                        item.unlink()
+                        removed += 1
+                    except OSError:
+                        pass
     return removed

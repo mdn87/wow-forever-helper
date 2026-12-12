@@ -132,9 +132,19 @@ class VoiceDiscoveryStore:
         self._clock = clock
         self._max_items = int(max_items)
         self._lock = threading.Lock()
+        self._generation = 1
         self._hmac_key = secrets.token_bytes(32)
         self._seen_tokens: set[str] = set()
         self._items: list[dict] = []
+
+    @property
+    def generation(self) -> int:
+        with self._lock:
+            return self._generation
+
+    def set_generation(self, generation: int) -> None:
+        with self._lock:
+            self._generation = int(generation)
 
     def subject_token(self, category: str, voice_subject: str) -> str:
         """Opaque per-session RAM-only HMAC digest for deduplication."""
@@ -143,16 +153,26 @@ class VoiceDiscoveryStore:
             key = self._hmac_key
         return hmac.new(key, normalized.encode("utf-8"), hashlib.sha256).hexdigest()
 
-    def mark_researched_if_new(self, category: str, voice_subject: str) -> bool:
-        """Return True and record opaque token if unseen in this RAM generation; False if duplicate."""
-        tok = self.subject_token(category, voice_subject)
+    def mark_researched_if_new(self, category: str, voice_subject: str, *, expected_generation: int | None = None) -> bool:
+        """Return True and record opaque token atomically if generation matches and unseen; False otherwise."""
+        normalized = f"{str(category).strip().casefold()}|{' '.join(str(voice_subject).split()).casefold()}"
         with self._lock:
+            if expected_generation is not None and int(expected_generation) != self._generation:
+                return False
+            tok = hmac.new(self._hmac_key, normalized.encode("utf-8"), hashlib.sha256).hexdigest()
             if tok in self._seen_tokens:
                 return False
             self._seen_tokens.add(tok)
             return True
 
-    def add(self, raw_discovery: dict, *, default_zone: str = "", default_category: str = "rares") -> dict | None:
+    def add(
+        self,
+        raw_discovery: dict,
+        *,
+        default_zone: str = "",
+        default_category: str = "rares",
+        expected_generation: int | None = None,
+    ) -> dict | None:
         clean = sanitize_discovery(raw_discovery, default_zone=default_zone, default_category=default_category)
         if not clean or clean.get("confidence") == "low":
             return None
@@ -162,6 +182,8 @@ class VoiceDiscoveryStore:
         clean["pinned"] = False
         clean["status"] = "active"
         with self._lock:
+            if expected_generation is not None and int(expected_generation) != self._generation:
+                return None
             key = (clean["category"], clean["title"].casefold())
             if any((i["category"], i["title"].casefold()) == key and i.get("status") != "dismissed" for i in self._items):
                 return None
@@ -221,11 +243,12 @@ class VoiceDiscoveryStore:
             self._items = kept
         return removed
 
-    def clear_all(self) -> int:
-        """Wipe every RAM voice card and rotate the per-session HMAC key."""
+    def clear_all(self, *, new_generation: int | None = None) -> int:
+        """Wipe every RAM voice card, advance generation atomically, and rotate the per-session HMAC key."""
         with self._lock:
             count = len(self._items)
             self._items.clear()
             self._seen_tokens.clear()
             self._hmac_key = secrets.token_bytes(32)
+            self._generation = int(new_generation) if new_generation is not None else (self._generation + 1)
             return count

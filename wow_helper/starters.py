@@ -47,7 +47,7 @@ def _section(narrative, key):
     return section if isinstance(section, dict) else {}
 
 
-def suggest(narrative, *, has_snapshot, ai_ready):
+def suggest(narrative, *, has_snapshot, ai_ready, include_next=True):
     """Up to MAX_STARTERS starters for `NarrativeState.data`, most useful first.
 
     Without AI access the only offers are the setup steps, since a question could not be
@@ -68,7 +68,7 @@ def suggest(narrative, *, has_snapshot, ai_ready):
         found.append(Starter("Bags are full", "My bags are full. What should I sell or bank?") if free == 0 else
                      Starter("Bags nearly full", "My bags are nearly full. What should I sell or bank?"))
     level, zone = _count(character.get("level")), _name(character.get("zone"))
-    if character.get("source") == "snapshot" and level and level > 0 and zone:
+    if include_next and character.get("source") == "snapshot" and level and level > 0 and zone:
         found.append(Starter("What next here?", f"What should I do next at level {level} in {zone}?"))
     found.append(GEAR)
     return found[:MAX_STARTERS]

@@ -905,7 +905,7 @@ def test_an_empty_chat_offers_starters_and_a_press_sends_exactly_once(desktop, t
         assert win.engine.simple_mode is simple and not win.engine.meta.get("transcript")
         data = win.engine.narrative.data
         assert data["snapshot"]["available"] is True
-        wanted = starters.suggest(data, has_snapshot=True, ai_ready=True)
+        wanted = starters.suggest(data, has_snapshot=True, ai_ready=True, include_next=simple)
         assert _chip_labels(win) == [s.label for s in wanted] and 1 <= len(wanted) <= 3
         assert _chip_labels(win)[0] == "Help with my quest" and "Synthetic" in wanted[0].prompt
         assert win.starter_bar.winfo_ismapped() and all(chip.winfo_ismapped() for chip in _chips(win))
@@ -983,7 +983,7 @@ def test_starters_fall_back_to_the_setup_steps_and_follow_new_snapshot_data(desk
         data["snapshot"].update({"available": True, "top_quest": "Synthetic Delivery", "bags_free": 0, "bags_total": 16})
         data["character"].update({"level": 12, "zone": "Testvale", "source": "snapshot"})
         win._handle_engine_event({"kind": "narrative_updated"})
-        assert _chip_labels(win) == ["Help with my quest", "Bags are full", "What next here?"]
+        assert _chip_labels(win) == ["Help with my quest", "Bags are full", "Check my gear"]
         # A zone that only a screenshot suggested is not used.
         data["character"]["source"] = "vision"
         data["snapshot"]["bags_free"] = 9

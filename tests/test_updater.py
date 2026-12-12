@@ -532,3 +532,22 @@ def test_module_has_no_print_or_tk():
     source = Path(updater.__file__).read_text(encoding="utf-8")
     assert "print(" not in source
     assert "tkinter" not in source
+
+
+def test_mismatched_release_asset_tag_urls_are_refused(frozen):
+    """Medium #14 regression: both setup_url and sums_url must match the release's tag_name."""
+    bad_setup = release()
+    bad_setup["assets"][0]["browser_download_url"] = (
+        "https://github.com/mdn87/wow-forever-helper/releases/download/v0.1.7/" + SETUP
+    )
+    info1 = check("0.1.7", fetch=json_fetch(bad_setup))
+    assert info1.status == UNAVAILABLE
+    assert info1.setup_url == ""
+
+    bad_sums = release()
+    bad_sums["assets"][2]["browser_download_url"] = (
+        "https://github.com/mdn87/wow-forever-helper/releases/download/v0.1.7/SHA256SUMS.txt"
+    )
+    info2 = check("0.1.7", fetch=json_fetch(bad_sums))
+    assert info2.status == UNAVAILABLE
+    assert info2.sums_url == ""

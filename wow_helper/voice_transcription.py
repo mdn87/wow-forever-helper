@@ -27,7 +27,7 @@ MODEL_REVISION = 'd1d751a5f8271d482d14ca55d9e2deeebbae577f'
 LIVE_MODEL_NAME = 'base.en'
 LIVE_MODEL_DIR = runtime_root() / 'voice-models' / 'base.en'
 LIVE_MODEL_REPO = 'Systran/faster-whisper-base.en'
-LIVE_MODEL_REVISION = '5d2950d8ba26245e30b7fa7a9c581d672b2eb3961ced71519a6eeb33f5224a1c'
+LIVE_MODEL_REVISION = '3d3d5dee26484f91867d81cb899cfcf72b96be6c'
 
 MODEL_FILES = ('config.json', 'model.bin', 'tokenizer.json', 'vocabulary.txt')
 
@@ -348,7 +348,7 @@ def download_model(name='small.en'):
     if model_name == 'base.en':
         target_dir = LIVE_MODEL_DIR
         repo = LIVE_MODEL_REPO
-        revision = None
+        revision = LIVE_MODEL_REVISION
     else:
         target_dir = MODEL_DIR
         repo = MODEL_REPO
@@ -368,7 +368,7 @@ def download_model(name='small.en'):
 
 def main():
     parser = argparse.ArgumentParser(description='Set up the local English speech model.')
-    parser.add_argument('--download-model', action='store_true', required=True)
+    parser.add_argument('--download-model', '--setup', dest='download_model', action='store_true', required=True)
     parser.add_argument('--model', choices=('small.en', 'base.en'), default='small.en')
     args = parser.parse_args()
     try:

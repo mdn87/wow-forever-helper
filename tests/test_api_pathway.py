@@ -221,6 +221,7 @@ def test_anthropic_runner_tools_vision_downscale_history_and_errors(tmp_path):
         access_mode="sponsored",
         tier="main",
         prompt="Why is my screen flickering?",
+        question="Why is my screen flickering?",
         image_path=big_img,
         web_research=True,
         tool_runtime=tool_rt,
@@ -896,12 +897,13 @@ def test_ai_access_dialog_onboarding_byok_byos_and_review_ui(desktop, tmp_path):
     win = manager.window
     try:
         _pump(win, steps=6)
-        # Beginner Settings menu keeps WoW setup first and AI access second!
-        end = win.options_menu.index("end")
+        # Game & setup keeps WoW setup first and AI access second.
+        menu = win._settings_groups["Game & setup"]
+        end = menu.index("end")
         labels = [
-            str(win.options_menu.entrycget(i, "label"))
+            str(menu.entrycget(i, "label"))
             for i in range((end or 0) + 1)
-            if win.options_menu.type(i) in ("command", "cascade", "checkbutton")
+            if menu.type(i) in ("command", "cascade", "checkbutton")
         ]
         assert labels[0] == "WoW setup & addon health…"
         assert labels[1] == "AI access & API key…"

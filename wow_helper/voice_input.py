@@ -132,7 +132,9 @@ class MicHub:
         self._dictation_notify = None
         self._live_subscribed = False
         self._live_callback = None
+        self._live_callback_takes_epoch = False
         self._live_notify = None
+        self._live_epoch = 1
         self._segment = None
         self._ready = threading.Event()
         self._stop_stream = threading.Event()
@@ -144,6 +146,15 @@ class MicHub:
         self.idle_samples_buffered = 0
         self.live_hold_overlaps_discarded = 0
 
+    def set_live_epoch(self, epoch: int) -> None:
+        """Atomically advance the epoch stamped on acquired live PCM packets (anti-resurrection fence)."""
+        with self._lock:
+            self._live_epoch = max(0, int(epoch))
+
+    @property
+    def last_error(self) -> str | None:
+        with self._lock:
+            return self._error
     @property
     def device(self):
         with self._lock:
@@ -233,7 +244,9 @@ class MicHub:
 
     def _receive(self, gen: int, data, frames, timing, status) -> None:
         live_cb = None
+        live_takes_epoch = False
         pcm_bytes = None
+        acquired_epoch = 0
         with self._lock:
             if self._closed or self._stream_gen != gen:
                 return
@@ -258,6 +271,8 @@ class MicHub:
             elif self._live_subscribed and callable(self._live_callback):
                 pcm_bytes = bytes(data)
                 live_cb = self._live_callback
+                live_takes_epoch = self._live_callback_takes_epoch
+                acquired_epoch = self._live_epoch
             else:
                 # Dictation-only idle: retain ZERO samples!
                 self.last_level = 0.0
@@ -266,8 +281,14 @@ class MicHub:
         if pcm_bytes is not None:
             self.last_level = _pcm_rms(pcm_bytes)
         if live_cb is not None and pcm_bytes:
+            with self._lock:
+                if self._closed or not self._live_subscribed or self._live_epoch != acquired_epoch:
+                    return
             try:
-                live_cb(pcm_bytes)
+                if live_takes_epoch:
+                    live_cb(pcm_bytes, acquired_epoch)
+                else:
+                    live_cb(pcm_bytes)
             except Exception:
                 pass
 
@@ -299,15 +320,31 @@ class MicHub:
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=1.0)
 
-    def subscribe_live(self, on_pcm, *, notify=lambda *_: None) -> None:
+    def subscribe_live(self, on_pcm, *, notify=lambda *_: None, epoch: int | None = None) -> None:
         already_ready = False
         err = None
+        takes_epoch = False
+        if callable(on_pcm):
+            try:
+                import inspect
+                params = list(inspect.signature(on_pcm).parameters.values())
+                positional = [
+                    p for p in params
+                    if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                ]
+                has_varargs = any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params)
+                takes_epoch = has_varargs or len(positional) >= 2
+            except (TypeError, ValueError):
+                takes_epoch = False
         with self._lock:
             if self._closed:
                 return
             self._live_subscribed = True
             self._live_callback = on_pcm
+            self._live_callback_takes_epoch = takes_epoch
             self._live_notify = notify
+            if epoch is not None:
+                self._live_epoch = max(0, int(epoch))
             if self._thread is not None and self._thread.is_alive() and self._ready.is_set():
                 already_ready = True
                 err = self._error

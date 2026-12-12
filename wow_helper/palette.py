@@ -115,9 +115,10 @@ def add_aliases(rows, catalog):
         if entry.get("label") and entry.get("voice_aliases"):
             aliases[entry["label"]] = " ".join(str(alias) for alias in entry["voice_aliases"])
     for row in rows:
-        top = row["label"].split(" › ")[0]
-        if row.get("kind") == "menu" and top in aliases:
-            row["search"] += " " + folded(aliases[top])
+        if row.get("kind") == "menu":
+            for part in row["label"].split(" › "):
+                if part in aliases:
+                    row["search"] += " " + folded(aliases[part])
     return rows
 
 
@@ -180,6 +181,11 @@ def extra_rows(window):
 def window_rows(window):
     """Everything the palette offers for one Active window, menu entries first."""
     rows = menu_rows(window.options_menu)
+    # Search the section names, but keep the palette's flat, familiar command names.
+    for row in rows:
+        section, _, leaf = row["label"].partition(" › ")
+        if leaf and section in getattr(window, "_settings_groups", {}):
+            row["label"] = leaf
     catalog = getattr(window, "_settings_catalog", None)
     if callable(catalog):
         add_aliases(rows, catalog())

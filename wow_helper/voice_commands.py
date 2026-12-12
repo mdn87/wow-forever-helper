@@ -245,13 +245,21 @@ class Interpreter:
         for top in reversed(toplevels(self.manager.root)):
             if getattr(top, "_companion_popout", False) or getattr(top, "_companion_tooltip", False):
                 continue
+            if not visible(top):
+                continue
             try:
                 if top.overrideredirect():
                     continue
             except Exception:
                 pass
-            if str(top) not in mains and str(top) not in self.exclude:
-                return top
+            top_name = str(top)
+            if top_name in mains or top_name in self.exclude:
+                continue
+            if top_name == "." and any(m != "." for m in mains):
+                continue
+            if any(m.startswith(top_name + ".") for m in mains):
+                continue
+            return top
         return None
 
     def later(self, action):
@@ -831,6 +839,11 @@ class Interpreter:
                 return Outcome("refused", "Replies that used voice aren't saved.")
         if not enabled(button):
             return Outcome("refused", f"{spoken_label(text_of(button)).capitalize()} is unavailable right now.")
+        if self._is_active() and (
+            (view is not None and button is getattr(view, "send_button", None))
+            or button is getattr(self.window, "send_button", None)
+        ):
+            return self.send()
         self.later(button.invoke)
         return Outcome("done", f"Pressed {spoken_label(text_of(button))}.")
 

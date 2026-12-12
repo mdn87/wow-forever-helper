@@ -1621,7 +1621,7 @@ def wired(stage, tmp_path, monkeypatch):
 def test_settings_menu_lists_addons_in_beginner_and_simple_mode(stage):
     window = stage.window
     assert window.engine.simple_mode is False and window.engine.advanced_mode is False
-    labels = menu_labels(window.options_menu)
+    labels = menu_labels(window._settings_groups["Game & setup"])
     # The two entries other tests pin by position stay where they were; Addons follows them.
     assert labels[:3] == ["WoW setup & addon health…", "AI access & API key…", "Addons…"]
     window.engine.set_simple_mode(True)
@@ -1639,7 +1639,8 @@ def test_settings_menu_lists_addons_in_beginner_and_simple_mode(stage):
 def test_menu_entry_opens_one_dialog_and_opening_again_reuses_it(wired):
     manager, window = wired.manager, wired.window
     assert manager._addons_dialog is None
-    window.options_menu.invoke(menu_labels_index(window.options_menu, "Addons…"))
+    menu = window._settings_groups["Game & setup"]
+    menu.invoke(menu_labels_index(menu, "Addons…"))
     dialog = manager._addons_dialog
     assert isinstance(dialog, AddonsDialog) and not dialog.closed
     wired.settle(dialog)

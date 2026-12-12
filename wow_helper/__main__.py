@@ -38,8 +38,8 @@ def main(argv=None):
     active_tools.add_argument("--settings-path")
     active_tools.add_argument("--config-path")
     active_tools.add_argument("--journal-storage")
-    active_tools.add_argument("--allowed-tools", default=None)
-    active_tools.add_argument("--tools-sig", default=None)
+    active_tools.add_argument("--allowed-tools", required=True)
+    active_tools.add_argument("--tools-sig", required=True)
     poll = commands.add_parser("chat-poll", help="Read one queued chat message from an existing Claude or Agy session")
     poll.add_argument("--provider", choices=("claude", "agy"), default="claude", help="Attached session provider (claude or agy)")
     poll.add_argument("--session", required=True, help="Session selected in the chat window's connection instructions")
@@ -271,6 +271,7 @@ def main(argv=None):
             journal_storage=args.journal_storage or CHAT_STATE,
             allowed_tools_csv=args.allowed_tools,
             tools_sig=args.tools_sig,
+            require_signed_allowlist=True,
         )
     if args.command in {"chat", "chat-poll", "chat-ack"}:
         from .chat import ChatError, acknowledge_claude, poll_claude

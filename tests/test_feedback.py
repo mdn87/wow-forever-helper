@@ -512,7 +512,7 @@ def test_feedback_menu_entry_and_dialog_ui_on_isolated_desktop(desktop, tmp_path
         _pump(win, steps=6)
 
         # Settings menu shows "Send feedback…" in Beginner, Advanced, AND Simple Chat modes
-        assert "Send feedback…" in _menu_labels(win.options_menu)
+        assert "Send feedback…" in _menu_labels(win._settings_groups["Modes & help"])
         win.set_simple_mode(True)
         _pump(win, steps=4)
         assert "Send feedback…" in _menu_labels(win.options_menu)
@@ -748,3 +748,72 @@ def test_dialog_copies_a_clean_draft_and_keeps_text_typed_while_sending(desktop,
 ])
 def test_any_local_path_form_is_scrubbed(raw, expected):
     assert sanitize_feedback_text(raw) == expected
+
+
+def test_review_high11_and_low16_feedback_fail_closed_two_char_and_sponsored_gate(tmp_path, monkeypatch):
+    """High #11 & Low #16 regressions:
+    - local_identity_terms fails closed (returns None) on directory enumeration OSError.
+    - 2-character synthetic character names are redacted as whole words without corrupting longer words.
+    - can_upload_to_gateway requires access_mode == 'sponsored' (never uploads in BYOS/BYOK with stale preset/key).
+    - submit_feedback forwards omitted_voice_cards into behavioral context."""
+    from wow_helper import feedback as fb_mod
+    from wow_helper.feedback import can_upload_to_gateway, local_identity_terms
+
+    # 1. Fail-closed on OSError during WTF/Account enumeration
+    wow_root = tmp_path / "WoW"
+    acct_dir = wow_root / "_forever_" / "WTF" / "Account"
+    char_dir = acct_dir / "000000000" / "ExampleRealm" / "Bo"
+    char_dir.mkdir(parents=True)
+
+    # Normal discovery finds 2-char name "Bo" and redacts it with word boundaries.
+    terms = local_identity_terms([wow_root])
+    assert terms is not None
+    assert "Bo" in terms
+    cleaned = sanitize_feedback_text("Bo pulled the Boss while reading a Book on ExampleRealm", extra_redact_terms=terms)
+    assert "Bo pulled" not in cleaned
+    assert "Boss" in cleaned and "Book" in cleaned
+    assert "ExampleRealm" not in cleaned
+
+    # OSError while listing WTF/Account fails closed -> returns None (omits excerpts).
+    real_iterdir = Path.iterdir
+
+    def flaky_iterdir(self):
+        if self == acct_dir:
+            raise PermissionError("synthetic permission denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", flaky_iterdir)
+    assert local_identity_terms([wow_root]) is None
+    monkeypatch.setattr(Path, "iterdir", real_iterdir)
+
+    # 2. Gateway upload requires access_mode == "sponsored" even if stale preset=="gateway" + key exist.
+    creds = CredentialStore(tmp_path / "creds.json")
+    creds.save(SYNTH_API_KEY)
+    stale_byos = {
+        "access_mode": "byos",
+        "api": {**default_api_config("gateway"), "base_url": SYNTH_GW_URL},
+    }
+    ok_byos, _ = can_upload_to_gateway(stale_byos, credential_store=creds)
+    assert ok_byos is False
+    stale_byok = {
+        "access_mode": "byok",
+        "api": {**default_api_config("gateway"), "base_url": SYNTH_GW_URL},
+    }
+    ok_byok, _ = can_upload_to_gateway(stale_byok, credential_store=creds)
+    assert ok_byok is False
+    ok_spon, _ = can_upload_to_gateway(
+        {"access_mode": "sponsored", "api": {**default_api_config("gateway"), "base_url": SYNTH_GW_URL}},
+        credential_store=creds,
+    )
+    assert ok_spon is True
+
+    # 3. Low #16: submit_feedback forwards omitted_voice_cards into behavioral payload.
+    rec = submit_feedback(
+        "Voice scout card looked odd",
+        feedback_root=tmp_path / "feedback",
+        config={"access_mode": "byos", "api": default_api_config("gateway")},
+        session_meta={"id": "sess-1", "edition": "_forever_", "transcript": []},
+        install_roots=[wow_root],
+        omitted_voice_cards=3,
+    )
+    assert rec["behavioral"]["voice_omitted"] == "3 voice-derived items omitted"
