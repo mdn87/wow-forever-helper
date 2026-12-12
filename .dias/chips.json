@@ -1064,7 +1064,7 @@
       "projectId": "wow-forever-helper",
       "title": "Verify Battle.net slices live and confirm Forever house mapping",
       "summary": "Run live smoke checks across all Battle.net slices, confirm which of the 15 auction houses maps to the player, and verify TTL expiry and Blizzard attribution.",
-      "stage": "planned",
+      "stage": "blocked",
       "sequence": 30,
       "prereqs": [
         "bnet-forever-market-cli",
@@ -1077,7 +1077,7 @@
       "confidence": "authoritative",
       "timestamps": {
         "createdAt": "2026-11-27T08:36:00Z",
-        "updatedAt": "2026-11-27T22:30:42Z"
+        "updatedAt": "2026-12-11T01:36:50Z"
       },
       "evidence": [
         {
@@ -1103,6 +1103,12 @@
           "at": "2026-11-27T22:30:42Z",
           "kind": "note",
           "message": "Operator decision, 2026-11-27: the in-game house mapping and live spoken voice checks are not needed for now. Parked as planned; both remain unverified."
+        },
+        {
+          "entryId": "bnet-live-closeout-reboot-20261211",
+          "at": "2026-12-11T01:36:50Z",
+          "kind": "note",
+          "message": "19 of 20 smoke checks passed. Enriched character text omitted Blizzard credit. All 15 houses were compared. Player house and spoken voice remain unverified. Awaiting the plan."
         }
       ]
     }

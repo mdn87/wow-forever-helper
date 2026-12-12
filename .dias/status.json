@@ -8,13 +8,13 @@
   "milestonePhase": "closeout",
   "portfolioGroup": "personal-tools",
   "displayPriority": 100,
-  "assessedAt": "2026-11-27T22:30:42Z",
+  "assessedAt": "2026-12-11T01:36:50Z",
   "confidence": "authoritative",
-  "currentMilestone": "Goal: complete all 7 Battle.net Forever API integration slices (bnet-api-client-cache through bnet-live-verification-closeout) with synthetic tests, Terms compliance, and live Forever verification.",
-  "remainingSummary": "Slices 24-29 are done, with synthetic tests and live US API smoke checks. On 2026-11-27 the operator parked the Slice 30 in-game checks (which of the 15 auction houses maps to the player, and a live spoken turn), so both remain unverified. The next work is the earlier live-WoW closeout (chips 21-23) when the operator returns to WoW.",
+  "currentMilestone": "Complete all seven Battle.net Forever slices with synthetic tests, Terms compliance, and live verification.",
+  "remainingSummary": "Six slices are done. Enriched character text lacks Blizzard credit. Player house mapping and live speech remain unverified. The implementation plan is in progress.",
   "nextChipId": "live-use-closeout",
   "source": {
-    "label": "Operator parked the Slice 30 in-game checks on 2026-11-27; Slices 24-29 complete with synthetic tests and live API smoke checks",
-    "updatedAt": "2026-11-27"
+    "label": "Live US smoke checks and the operator's reboot handoff",
+    "updatedAt": "2026-12-11"
   }
 }
