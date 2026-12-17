@@ -334,3 +334,86 @@ def test_snap_on_send_to_isolated_cli_and_back(tmp_path, monkeypatch, provider):
         assert not Path(turns[1]["image_path"]).exists()
     finally:
         engine.close()
+
+
+def test_play_panel_ranked_picks_preserve_identity_on_refresh_and_fit_both_themes(desktop, tmp_path):
+    from test_composer_ui import Clock, _manager, _pump
+    from test_snap_and_sensitive_turns import RecordingRunner
+    from wow_helper.active_state import ACTIVE_MINIMUM
+
+    tk, parent = desktop
+    clock, runner = Clock(1060), RecordingRunner()
+    manager = _manager(tk, parent, tmp_path, runner, clock=clock)
+    win = manager.window
+    base = (
+        {"title": "Lanterns on the Ridge", "complete": True, "header": "Example Vale", "id": 1001, "level": 19},
+        {
+            "title": "Bells of Westwatch", "header": "Example Vale", "id": 1002, "level": 20, "distance": 120,
+            "objectives": {1: {"text": "Gather copper bells", "have": 3, "need": 4}},
+        },
+        {
+            "title": "Road Patrol", "header": "Example Vale", "id": 1003, "level": 20, "distance": 260,
+            "objectives": {1: {"text": "Inspect mileposts", "have": 1, "need": 5}},
+        },
+        {"title": "Parcel for Far Ridge", "complete": True, "header": "Far Ridge", "id": 1004, "level": 18},
+        {"title": "Timber Stockpile", "header": "Far Ridge", "id": 1005, "level": 19},
+    )
+    inserted = (
+        {"title": "Emergency Signal Fire", "complete": True, "header": "Example Vale", "id": 1000, "level": 20},
+        *base,
+    )
+    try:
+        _pump(win)
+        win.engine.play_guide = guide(*base)
+        choices = win.engine.play_guide.choices()
+        assert choices[0].key == "id:1001" and choices[0].action == "turn_in" and choices[0].local is True
+        assert choices[1].key == "id:1002" and choices[1].progress == "75%" and choices[1].distance == 120
+        assert choices[3].local is False and choices[3].zone == "Far Ridge"
+
+        win.next_button.invoke()
+        _pump(win)
+        assert len(win.play._pick_rows) == 4
+        assert "1 of 5 solo picks" in win.play.meta_label.cget("text")
+
+        # Select pick #2 ("Bells of Westwatch") directly via ranked picker row, then refresh with an insertion above it.
+        win.play._select_index(1, focus_row=True)
+        assert "Bells of Westwatch" in win.play.title.cget("text")
+        assert win.play._index == 1
+
+        win.engine.play_guide = guide(*inserted)
+        win.play.refresh()
+        _pump(win)
+        assert win.play._index == 2
+        assert "Bells of Westwatch" in win.play.title.cget("text")
+        assert "3 of 6 solo picks" in win.play.meta_label.cget("text")
+
+        # Stepping past row 4 slides the 4-row window smoothly.
+        win.play._step(3, focus_row=True)
+        assert win.play._index == 5
+        assert "Timber Stockpile" in win.play.title.cget("text")
+        assert "3–6 of 6" in win.play.picks_more.cget("text")
+
+        # Live theme switch (Classic -> Modern -> Classic) and minimum-size layout stay intact with no clipped buttons.
+        win.root.geometry(f"{ACTIVE_MINIMUM[0]}x{ACTIVE_MINIMUM[1]}+10+10")
+        for theme_name in ("modern", "classic"):
+            manager.preview_interface({"theme": theme_name})
+            win.play.restyle()
+            win.root.update_idletasks()
+            win.root.update()
+            panel_right = win.play.frame.winfo_rootx() + win.play.frame.winfo_width()
+            for btn in (win.play.ask, win.play.another):
+                assert btn.winfo_width() >= btn.winfo_reqwidth() - 2
+                assert btn.winfo_rootx() + btn.winfo_width() <= panel_right + 2
+
+        # When the selected quest is turned in (disappears from the snapshot), selection falls back cleanly to rank 0.
+        win.engine.play_guide = guide(base[0], base[2])
+        win.play.refresh()
+        assert win.play._index == 0
+        assert "Lanterns on the Ridge" in win.play.title.cget("text")
+        assert len(win.play._pick_rows) == 2
+
+        # Escape closes the panel cleanly without sending any request.
+        win.play._on_escape()
+        assert win.play.mode is None and runner.calls == []
+    finally:
+        manager.close()

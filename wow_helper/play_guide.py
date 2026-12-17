@@ -42,6 +42,13 @@ class Suggestion:
     title: str
     detail: str
     question: str
+    key: str = ""
+    action: str = ""
+    name: str = ""
+    zone: str = ""
+    local: bool = False
+    progress: str = ""
+    distance: int | None = None
 
 
 @dataclass(frozen=True)
@@ -80,18 +87,34 @@ class PlayGuide:
         for _, quest in sorted(ranked, key=lambda pair: pair[0]):
             name = " ".join(quest.title.split())[:90]
             area = " ".join((quest.zone or "").split())[:50]
+            local = bool(here and (quest.zone or "").casefold() == here)
             action = "Turn in" if quest.complete else "Continue"
             left = quests.remaining(quest)
             why = ("Objectives done" if quest.complete else
                    " ".join(left[0].split())[:90] if left else "Check the objective in your quest log")
             if len(left) > 1 and not quest.complete:
                 why += f" (+{len(left) - 1} more)"
-            subject = f"{name} (quest {quest.id})" if _game_id(quest.id) else name
+            qid = _game_id(quest.id)
+            subject = f"{name} (quest {qid})" if qid else name
             question = (f"Where do I turn in {subject}?" if quest.complete else
                         f"What's my next step for {subject}?")
+            key = f"id:{qid}" if qid else f"title:{name.casefold()}:{area.casefold()}"
+            if quest.complete:
+                progress = "Turn in"
+            elif quest.progress > 0:
+                progress = f"{round(quest.progress * 100)}%"
+            else:
+                progress = "Next"
             choices.append(Suggestion(
                 f"{action} {name}", f"{area} · {why}" if area else why,
                 question + " Give one landmark and one short step. Verify the location for this edition.",
+                key=key,
+                action="turn_in" if quest.complete else "continue",
+                name=name,
+                zone=area,
+                local=local,
+                progress=progress,
+                distance=quest.distance,
             ))
         return choices
 
