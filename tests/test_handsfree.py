@@ -218,6 +218,27 @@ def test_panel_shows_binding_and_recent_turns(handsfree):
     assert manager.handsfree.connected  # Closing the panel keeps the connection.
 
 
+def test_panel_and_window_name_the_wake_and_end_phrases(handsfree):
+    from wow_helper.handsfree import END_PHRASE, WAKE_PHRASE
+    from wow_helper.voice_ui import HandsFreeDialog
+    manager, window, view, folder = handsfree
+    assert (WAKE_PHRASE, END_PHRASE) == ("Hey Lugos", "end turn")
+    # Connecting tells the player what to say in the connected window itself.
+    connected = manager.handsfree.history[-1][2]
+    assert f'"{WAKE_PHRASE}"' in connected and f'"{END_PHRASE}"' in connected and len(connected) <= 200
+    panel = manager._handsfree_dialog = HandsFreeDialog(manager, window)
+    # The panel names both phrases instead of asking for "the wake phrase".
+    shown = panel.phrases.cget("text")
+    assert f'"{WAKE_PHRASE}"' in shown and f'"{END_PHRASE}"' in shown
+    assert "the wake phrase" not in panel.info.cget("text").lower()
+    # The command list leads with them, and keeps them when the list is rebuilt.
+    lead = f'EVERY TURN\n  "{WAKE_PHRASE}" · your words · "{END_PHRASE}"'
+    assert panel.help.get("1.0", "end-1c").startswith(lead)
+    panel.refresh_help()
+    assert panel.help.get("1.0", "end-1c").startswith(lead)
+    panel.close()
+
+
 def test_fight_question_review_flow_is_fully_voice_driven(handsfree, monkeypatch, tmp_path):
     from test_fight_question import fake_reader, wait_read, sent, DIGEST
     calls = fake_reader(monkeypatch, tmp_path)

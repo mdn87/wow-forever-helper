@@ -19,3 +19,4 @@ Lugos Voice delivers finished spoken turns to one WoW Helper chat through files 
 - `done` means a spoken companion command ran or was answered; `detail` is what to say. `sent` means the chat accepted the message for delivery to the agent, and `detail` names the chat when it changed since the last message. Neither confirms an agent reply.
 - The binding belongs to a companion window, not a chat. Chat turns go to that window's currently selected session.
 - Receipts in `claimed/` and `results/` older than a day are removed when a chat connects.
+- The wake phrase and the end phrase belong to the sender and are not part of this protocol. The companion shows Lugos Voice's usual ones ("Hey Lugos" and "end turn") as fixed text; see [HANDSFREE.md](HANDSFREE.md#setup).

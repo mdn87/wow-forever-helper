@@ -20,6 +20,11 @@ from .voice_commands import Interpreter
 
 POLL_MS = 250
 HISTORY = 6
+# Lugos Voice does the listening and owns both phrases; the voice bridge does not carry
+# them. These are its usual ones, shown so the player knows what to say. A listener set
+# up with other phrases needs this text changed.
+WAKE_PHRASE = "Hey Lugos"
+END_PHRASE = "end turn"
 
 
 def default_assistant():
@@ -104,7 +109,8 @@ class HandsFree:
         self._last_chat = None
         self.bridge.connect(window.caption or "Companion window", "companion")
         self._schedule()
-        self._note("", "connected", f"Connected to {window.caption or 'this window'}.")
+        self._note("", "connected", f"Connected to {(window.caption or 'this window')[:80]}. "
+                                    f'Say "{WAKE_PHRASE}", your words, then "{END_PHRASE}".')
         self.manager.refresh_mode_badges()
         self.manager.schedule_save()
 
