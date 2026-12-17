@@ -2,7 +2,7 @@
 
 from .chat import MAX_MESSAGE
 from .journal_ui import JournalDialog
-from .theme import palette, scaled_px
+from .theme import palette, scaled_px, ui_font
 from .voice_input import Dictation, PushToTalkKey
 
 
@@ -144,17 +144,21 @@ class HandsFreeDialog(JournalDialog):
     """Status and controls for the manager's hands-free controller."""
 
     def __init__(self, manager, window):
-        from .voice_commands import HELP
+        from .handsfree import END_PHRASE, WAKE_PHRASE
         self.manager, self.window = manager, window
         self.controller = manager.handsfree
         super().__init__(window.view, 'Hands-free voice · Lugos Voice', minimum=(440, 540))
         self.controller.exclude.add(str(self.root))
-        info = self.label(self.surface, 'Say the wake phrase, speak, then say "end turn". Lugos Voice listens; '
-                          'this companion only receives its finished turns and answers each one aloud. '
-                          'Spoken commands run companion menus, dialogs and chat. Anything else is sent to the '
-                          "connected window's selected chat without draft review. Turns older than a minute and "
-                          'repeats are refused. Chat never triggers game input; only the recognized teleport '
-                          'command uses assistive input, with its usual checks.')
+        self.phrases = self.label(self.surface, f'Say "{WAKE_PHRASE}", speak, then say "{END_PHRASE}".')
+        self.phrases.configure(wraplength=scaled_px(390), justify='left', font=ui_font(10, 'bold', root=self.root))
+        self.phrases.pack(fill='x', padx=8, pady=(8, 0))
+        info = self.info = self.label(
+            self.surface, 'Lugos Voice listens and owns both phrases; '
+            'this companion only receives its finished turns and answers each one aloud. '
+            'Spoken commands run companion menus, dialogs and chat. Anything else is sent to the '
+            "connected window's selected chat without draft review. Turns older than a minute and "
+            'repeats are refused. Chat never triggers game input; only the recognized teleport '
+            'command uses assistive input, with its usual checks.')
         info.configure(wraplength=scaled_px(390), justify='left'); info.pack(fill='x', padx=8, pady=8)
         self.bound = self.tk.StringVar(master=self.root)
         bound = self.label(self.surface, '')
@@ -189,6 +193,10 @@ class HandsFreeDialog(JournalDialog):
         self.show()
 
     def _help_text(self):
+        from .handsfree import END_PHRASE, WAKE_PHRASE
+        return f'EVERY TURN\n  "{WAKE_PHRASE}" · your words · "{END_PHRASE}"\n\n' + self._commands_help()
+
+    def _commands_help(self):
         from .voice_commands import ACTIVE_ADVANCED_HELP, ACTIVE_BEGINNER_HELP, HELP
         if getattr(self.window, 'kind', None) == 'active_companion':
             if self.window.engine.advanced_mode:
