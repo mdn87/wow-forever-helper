@@ -282,14 +282,14 @@ def test_handle_owns_every_own_name_and_none_of_the_engines():
     for name in local_commands.KNOWN_ELSEWHERE:
         assert local_commands.handle(engine, f"/{name}") is None, name
     assert local_commands.KNOWN_ELSEWHERE == (
-        "help", "feedback", "bug", "commands", "instructions", "memory", "wowcompanion")
+        "help", "feedback", "bug", "commands", "instructions", "memory", "model", "wowcompanion")
     assert not set(local_commands.NAMES) & set(local_commands.KNOWN_ELSEWHERE)
 
 
 @pytest.mark.parametrize("typed, meant", [
     ("/quest", "quests"), ("/QUEST", "quests"), ("  /qeusts ", "quests"), ("/stats", "status"), ("/statu", "status"),
     ("/addon", "addons"), ("/note", "notes"), ("/charcter", "character"), ("/hlep", "help"), ("/comands", "commands"),
-    ("/feedbak", "feedback"), ("/memroy", "memory"), ("/instruction", "instructions"),
+    ("/feedbak", "feedback"), ("/memroy", "memory"), ("/instruction", "instructions"), ("/modl", "model"),
     ("/dungeons", "dungeon"), ("/Dungeons", "dungeon"), ("/dugeon", "dungeon"), ("/bosses", "boss"), ("/bos", "boss"),
 ])
 def test_a_near_miss_gets_a_local_hint(typed, meant):

@@ -11,6 +11,7 @@ import webbrowser
 
 from . import composer_state, reply_status, starters, wtf
 from .active_engine import ActiveCompanionEngine, CLI_LOOKUP_MODELS, apply_privacy_masks
+from .api_client import AI_LEVELS, AI_LEVEL_DESCRIPTIONS, AI_LEVEL_LABELS, ai_level_spec
 from .active_state import (
     ACTIVE_CONFIG_PATH,
     ACTIVE_DEFAULT_BOUNDS,
@@ -1019,6 +1020,7 @@ class ActiveCompanionWindow:
         self.topmost = tk.BooleanVar(master=self.root, value=engine.config.get("topmost", True))
         self.simple_mode_var = tk.BooleanVar(master=self.root, value=engine.simple_mode)
         self.simple_thinking_var = tk.StringVar(master=self.root, value=engine.simple_thinking)
+        self.ai_level_var = tk.StringVar(master=self.root, value=engine.current_ai_level())
         self.advanced_mode_var = tk.BooleanVar(master=self.root, value=engine.advanced_mode)
         self.show_tooltips_var = tk.BooleanVar(master=self.root, value=engine.show_tooltips)
         self.preset_var = tk.StringVar(master=self.root, value=engine.config.get("preset", "balanced"))
@@ -1182,6 +1184,12 @@ class ActiveCompanionWindow:
                 label=label, variable=self.edition_var, value=label,
                 command=lambda f=flavor: self.set_edition(f),
             )
+        self.ai_level_menu_settings = themed_menu(self.options_menu)
+        for lvl in AI_LEVELS:
+            self.ai_level_menu_settings.add_radiobutton(
+                label=f"{AI_LEVEL_LABELS[lvl]} AI", variable=self.ai_level_var, value=lvl,
+                command=lambda k=lvl: self.set_ai_level(k),
+            )
         self.waypoint_menu = themed_menu(self.options_menu)
         for mode_key, mode_label in WAYPOINT_MODE_LABELS.items():
             self.waypoint_menu.add_radiobutton(
@@ -1334,12 +1342,22 @@ class ActiveCompanionWindow:
         ttk.Button(self._find_bar, text="×", style="Window.TButton", command=self.hide_find).pack(side="right", padx=(4, 0))
 
         # Status footer & composer packed side="bottom" first so Send is ALWAYS visible at minimum window size!
+        self._status_bar = tk.Frame(self.chat_host, bg=colors.PANEL)
+        self._status_bar.pack(side="bottom", fill="x", pady=(0, 2))
+        self.ai_level_menu = themed_menu(self._status_bar)
+        self.ai_level_button = ttk.Menubutton(
+            self._status_bar, text="AI: Balanced ▾", style="Settings.TMenubutton", menu=self.ai_level_menu,
+        )
+        self.ai_level_button.pack(side="right", padx=(6, 0))
+        attach_tooltip(self.ai_level_button, self._ai_level_tooltip)
         self.status = tk.StringVar(master=self.root, value=self._ready_status_text())
         self.status_label = tk.Label(
-            self.chat_host, textvariable=self.status, bg=colors.PANEL, fg=colors.MUTED,
-            font=ui_font(8), anchor="w", justify="left", wraplength=scaled_px(540),
+            self._status_bar, textvariable=self.status, bg=colors.PANEL, fg=colors.MUTED,
+            font=ui_font(8), anchor="w", justify="left", wraplength=scaled_px(360),
         )
-        self.status_label.pack(side="bottom", fill="x", pady=(0, 2))
+        self.status_label.pack(side="left", fill="x", expand=True)
+        self._status_bar.bind("<Configure>", self._on_status_bar_configure, add="+")
+        self._sync_ai_level_ui()
 
         comp = self._composer = tk.Frame(self.chat_host, bg=colors.PANEL, pady=4)
         comp.pack(side="bottom", fill="x")
@@ -1657,14 +1675,63 @@ class ActiveCompanionWindow:
         summary = self.engine.api_status_summary()
         if self.engine.simple_mode:
             lvl = SIMPLE_THINKING_LABELS.get(self.engine.simple_thinking, "Medium")
-            if self.engine.is_api_mode:
-                return f"Ready · Simple chat · {lvl} · {summary}"
-            return f"Ready · Simple chat · {lvl} · Enter sends"
+            return f"Ready · Simple chat · {lvl} · {summary}"
         if self.engine.advanced_mode:
             return f"Ready · {summary} · Enter sends · Shift+Enter newline"
-        if self.engine.is_api_mode:
-            return f"Ready · {summary} · Ask anything"
-        return "Ready · Ask anything (Enter sends, Shift+Enter new line)"
+        return f"Ready · {summary} · Ask anything"
+
+    def _on_status_bar_configure(self, event=None):
+        if self.closed or not self._status_bar.winfo_exists():
+            return
+        total = event.width if event is not None else self._status_bar.winfo_width()
+        btn_w = self.ai_level_button.winfo_reqwidth() + 12
+        self.status_label.configure(wraplength=max(100, total - btn_w))
+
+    def _ai_level_tooltip(self):
+        dest = self.engine.destination_snapshot()
+        cur = self.engine.current_ai_level()
+        label = AI_LEVEL_LABELS.get(cur, "Custom")
+        eff = str(self.engine.config.get("main_effort") or "medium")
+        research = f"\nResearch: {dest.researcher_label}" if dest.researcher_label else ""
+        return (
+            f"AI level: {label} · {dest.label} ({eff} effort){research}\n"
+            "Click to switch Fast / Balanced / Smart or choose a custom model."
+        )
+
+    def _sync_ai_level_ui(self):
+        if self.closed or not hasattr(self, "ai_level_button"):
+            return
+        cur = self.engine.current_ai_level()
+        self.ai_level_var.set(cur)
+        label = AI_LEVEL_LABELS.get(cur, "Custom")
+        self.ai_level_button.configure(text=f"AI: {label} ▾")
+        self.ai_level_menu.delete(0, "end")
+        mode = self.engine.access_mode
+        prov = str(self.engine.config.get("provider") or "claude")
+        api_cfg = self.engine.api_config
+        for lvl in AI_LEVELS:
+            spec = ai_level_spec(lvl, access_mode=mode, provider=prov, api_config=api_cfg)
+            m_name = spec["main_model"] if mode in ("sponsored", "byok") else (spec["model"] or "CLI default")
+            self.ai_level_menu.add_radiobutton(
+                label=f"{AI_LEVEL_LABELS[lvl]}  ({m_name} · {spec['main_effort']})",
+                variable=self.ai_level_var,
+                value=lvl,
+                command=lambda k=lvl: self.set_ai_level(k),
+            )
+        self.ai_level_menu.add_separator()
+        self.ai_level_menu.add_command(
+            label="Choose model / AI access…",
+            command=self.show_api_access,
+        )
+
+    def set_ai_level(self, level):
+        key, _spec = self.engine.set_ai_level(level)
+        self._sync_ai_level_ui()
+        self._sync_observer_chrome()
+        self._sync_snap_strip()
+        if not self._main_busy:
+            self.status.set(f"AI level: {AI_LEVEL_LABELS[key]} · {self.engine.api_status_summary()}")
+        return key
 
     def _settings_catalog(self):
         """Single-source Settings menu specification driving both Tk options_menu and voice gating."""
@@ -1673,9 +1740,13 @@ class ActiveCompanionWindow:
             {"kind": "command", "label": "WoW setup & addon health…",
              "command": lambda: self.manager.show_setup_health(self), "advanced_only": False},
             {"kind": "command", "label": "AI access & API key…",
-             "command": self.show_api_access, "advanced_only": False, "simple_visible": True},
+             "command": self.show_api_access, "advanced_only": False, "simple_visible": True,
+             "voice_aliases": ("ai model", "change model", "model", "model settings", "switch model", "better model", "ai level", "api key")},
             {"kind": "command", "label": "Addons…",
              "command": lambda: self.manager.show_addons(self), "advanced_only": False, "simple_visible": True},
+            {"kind": "cascade", "label": "AI level", "menu": self.ai_level_menu_settings,
+             "advanced_only": False, "simple_visible": True,
+             "voice_aliases": ("ai level", "ai quality", "model level", "fast ai", "balanced ai", "smart ai")},
             {"kind": "command", "label": "Command library…",
              "command": lambda: self.manager.show_command_library(self), "advanced_only": False, "simple_visible": True},
             {"kind": "command", "label": "Saved notes…",
@@ -1919,6 +1990,7 @@ class ActiveCompanionWindow:
 
         if rebuild_menu:
             self._rebuild_options_menu(refresh=True)
+        self._sync_ai_level_ui()
         if not self._main_busy:
             self.status.set(self._ready_status_text())
         hf_dialog = getattr(self.manager, "_handsfree_dialog", None)
@@ -2145,6 +2217,8 @@ class ActiveCompanionWindow:
         self.retry_bar.configure(bg=colors.PANEL)
         self._retry_btn_row.configure(bg=colors.PANEL)
         self._retry_confirm_label.configure(bg=colors.PANEL, fg=colors.ACCENT)
+        self._status_bar.configure(bg=colors.PANEL)
+        self.status_label.configure(bg=colors.PANEL, fg=colors.MUTED)
         self.transcript.configure(highlightbackground=colors.EDGE)
         self.editor.configure(highlightbackground=colors.EDGE)
         self._apply_appearance()
@@ -4883,6 +4957,8 @@ class ActiveCompanionWindow:
             self.manager.show_dungeon_journal(self, query=evt.get("query", ""))
         elif kind == "open_updates":
             self.manager.show_updates(self)
+        elif kind == "open_api_access":
+            self.show_api_access()
         elif kind == "open_live_voice":
             self.show_live_voice()
         elif kind in ("voice_state_changed", "voice_transcript_updated"):
@@ -4932,6 +5008,7 @@ class ActiveCompanionWindow:
         elif kind in ("access_changed", "api_usage_updated"):
             if kind == "access_changed" and not self.engine.needs_ai_setup():
                 self._ai_setup_dismissed = False
+            self._sync_ai_level_ui()
             self._sync_observer_chrome()
             self._sync_snap_strip()
             self._sync_starters()
@@ -4990,7 +5067,7 @@ class ActiveCompanionWindow:
             self.ribbon_detail_label.configure(wraplength=inner_wrap)
             self._coach_title_label.configure(wraplength=inner_wrap)
             self._coach_body_label.configure(wraplength=inner_wrap)
-            self.status_label.configure(wraplength=wrap)
+            self._on_status_bar_configure()
             self.notice_label.configure(wraplength=wrap)
             self.snap_dest_label.configure(wraplength=wrap)
             self.voice_dest_label.configure(wraplength=wrap)

@@ -1150,3 +1150,228 @@ def test_a_boss_question_without_a_usable_journal_or_tool_is_still_looked_up_on_
                                     allowed_tools=(FEEDBACK_TOOL_NAME,))
     assert _first_round_tool_choice(tmp_path, no_tool, question) == forced
     assert _force_web_lookup_first(f"PLAYER MESSAGE:\n{question}", None) is True
+
+
+def test_leveling_progression_questions_check_quest_context_first_and_keep_snap_safe(tmp_path, monkeypatch):
+    from wow_helper.api_client import WEB_LOOKUP_TOOL_NAME, _force_web_lookup_first
+    from wow_helper.active_tools import FEEDBACK_TOOL_NAME
+
+    forced = {"type": "function", "function": {"name": WEB_LOOKUP_TOOL_NAME}}
+    tool_rt = _journal_tool_runtime(tmp_path, monkeypatch, QUESTS_FIXTURE)
+    for question in (
+        "ok where should i go to level now",
+        "where should i level next?",
+        "what zone should i go to next?",
+        "which quests should i do now?",
+    ):
+        assert _force_web_lookup_first(f"PLAYER MESSAGE:\n{question}", tool_rt) is False, question
+        # Image/Snap turns preserve Gate D1 forced typed lookup and never depend on free-form quest text.
+        assert _force_web_lookup_first(f"PLAYER MESSAGE:\n{question}", tool_rt, has_image=True) is True, question
+    assert _first_round_tool_choice(tmp_path, tool_rt, "ok where should i go to level now") == "auto"
+
+    # Without get_quest_plan (e.g. Simple chat), leveling questions still trigger forced Round-0 web_lookup.
+    no_quest_rt = _journal_tool_runtime(tmp_path / "simple", monkeypatch, QUESTS_FIXTURE,
+                                        allowed_tools=(FEEDBACK_TOOL_NAME,))
+    assert _first_round_tool_choice(tmp_path, no_quest_rt, "ok where should i go to level now") == forced
+
+
+def test_openai_reasoning_effort_and_upgraded_web_lookup_defaults(tmp_path):
+    assert default_api_config("gateway")["scout_model"] == "gpt-5.4-mini"
+    assert default_api_config("openai")["scout_model"] == "gpt-5.4-mini"
+    assert default_api_config("openrouter")["scout_model"] == "openai/gpt-5.4-mini"
+
+    seen = []
+
+    def fake_transport(method, url, headers, body, timeout):
+        payload = json.loads(body.decode("utf-8"))
+        seen.append((url, payload))
+        if len(seen) == 1:
+            return 200, {}, json.dumps({
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "call_wl_effort",
+                            "type": "function",
+                            "function": {"name": "web_lookup", "arguments": json.dumps({"query": "Classic Forever level 24 zones"})},
+                        }],
+                    },
+                }],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 20},
+            }).encode("utf-8")
+        if len(seen) == 2:
+            return 200, {}, json.dumps({
+                "id": "resp_wl_effort",
+                "status": "completed",
+                "output": [{
+                    "id": "msg_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Synthetic 20-30 zone guide."}],
+                }],
+                "usage": {"input_tokens": 200, "output_tokens": 40},
+            }).encode("utf-8")
+        return 200, {}, json.dumps({
+            "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "Go to Example Zone next."}}],
+            "usage": {"prompt_tokens": 180, "completion_tokens": 25},
+        }).encode("utf-8")
+
+    cfg = default_api_config("gateway")
+    cfg["base_url"] = SYNTH_GW_URL
+    runner = DirectAPIRunner(credential_store=CredentialStore(tmp_path / "creds.json"), transport=fake_transport)
+    out = runner.run_api_turn(
+        api_config=cfg,
+        api_key=SYNTH_GW_KEY,
+        access_mode="sponsored",
+        tier="main",
+        model_override="gpt-6.1-terra",
+        effort="high",
+        prompt="PLAYER MESSAGE:\nWhere is the weapon trainer in Stormwind?",
+        web_research=True,
+    )
+    assert "Example Zone" in out["text"]
+    assert seen[0][1]["reasoning_effort"] == "high"
+    assert seen[1][0].endswith("/v1/responses")
+    assert seen[1][1]["model"] == "gpt-5.4-mini"
+    assert seen[1][1]["max_output_tokens"] == 1100
+
+    # Non-reasoning model (gpt-4.1-mini) and kickoff tier do NOT emit reasoning_effort.
+    seen.clear()
+    def simple_ok(method, url, headers, body, timeout):
+        seen.append(json.loads(body.decode("utf-8")))
+        return 200, {}, json.dumps({
+            "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "OK"}}],
+            "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+        }).encode("utf-8")
+
+    runner2 = DirectAPIRunner(credential_store=CredentialStore(tmp_path / "creds.json"), transport=simple_ok)
+    runner2.run_api_turn(api_config=cfg, api_key=SYNTH_GW_KEY, access_mode="sponsored", tier="main",
+                         model_override="gpt-4.1-mini", effort="high", prompt="Hi", web_research=False)
+    runner2.run_api_turn(api_config=cfg, api_key=SYNTH_GW_KEY, access_mode="sponsored", tier="kickoff",
+                         effort="low", prompt="Hi", web_research=False)
+    assert "reasoning_effort" not in seen[0]
+    assert "reasoning_effort" not in seen[1]
+
+
+def test_ai_level_presets_meta_commands_and_byos_model_persistence(tmp_path):
+    from wow_helper.api_client import ai_level_spec, detect_ai_level, model_choices_for
+
+    # Gateway / OpenAI / BYOS preset specs are consistent and round-trip through detect_ai_level.
+    for mode, prov, api_cfg in (
+        ("sponsored", "api", default_api_config("gateway")),
+        ("byok", "api", default_api_config("openai")),
+        ("byok", "api", default_api_config("openrouter")),
+        ("byok", "api", default_api_config("gemini")),
+        ("byok", "api", default_api_config("anthropic")),
+        ("byos", "claude", None),
+        ("byos", "codex", None),
+        ("byos", "agy", None),
+    ):
+        for lvl in ("fast", "balanced", "smart"):
+            spec = ai_level_spec(lvl, access_mode=mode, provider=prov, api_config=api_cfg)
+            if mode == "byos":
+                assert detect_ai_level(access_mode="byos", provider=prov, model=spec["model"], main_effort=spec["main_effort"]) == lvl
+                assert model_choices_for(access_mode="byos", provider=prov)
+            else:
+                merged = {**api_cfg, "main_model": spec["main_model"], "scout_model": spec["scout_model"]}
+                assert detect_ai_level(access_mode=mode, main_effort=spec["main_effort"], api_config=merged) == lvl
+                assert model_choices_for(access_mode=mode, api_config=merged)
+
+    engine = ActiveCompanionEngine(
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        credential_path=tmp_path / "creds.json",
+        roots_fn=lambda _c=None: [],
+    )
+    try:
+        # BYOS Claude: switch to Smart via /model smart meta-command -> opus + high effort.
+        assert engine.current_ai_level() == "balanced"
+        assert engine.send_user_message("/model smart") is True
+        assert engine.config["model"] == "opus"
+        assert engine.config["main_effort"] == "high"
+        assert engine.current_ai_level() == "smart"
+        assert "Opus" in engine.api_status_summary()
+
+        # Bare /model emits open_api_access locally with zero AI turn.
+        assert engine.send_user_message("/model") is True
+        evts = _drain(engine, expect_kinds={"open_api_access"})
+        assert any(e.get("kind") == "open_api_access" for e in evts)
+
+        # Sponsored API: set_ai_level("smart") switches to gpt-6.1-terra + gpt-5.4-mini scout + high effort.
+        api_cfg = default_api_config("gateway")
+        api_cfg["base_url"] = SYNTH_GW_URL
+        api_cfg["privacy_acknowledged"] = True
+        engine.set_access_settings(access_mode="sponsored", api_config=api_cfg, api_key=SYNTH_GW_KEY)
+        engine.set_ai_level("smart")
+        assert engine.api_config["main_model"] == "gpt-6.1-terra"
+        assert engine.api_config["scout_model"] == "gpt-5.4-mini"
+        assert engine.config["main_effort"] == "high"
+        assert engine.current_ai_level() == "smart"
+        assert "gpt-6.1-terra" in engine.api_status_summary()
+    finally:
+        engine.close()
+
+
+def test_footer_ai_level_button_quick_actions_and_byos_model_picker_ui(desktop, tmp_path):
+    from wow_helper.palette import filter_rows, window_rows
+
+    tk, parent = desktop
+    root = tk.Toplevel(parent)
+    root.withdraw()
+    manager = ActiveCompanionManager(
+        root,
+        session_root=tmp_path / "sessions",
+        config_path=tmp_path / "active-companion.json",
+        settings_path=tmp_path / "companion.json",
+        journal_storage=tmp_path / "chat",
+        credential_path=tmp_path / "creds.json",
+        roots_fn=lambda _c=None: [],
+        lock_path=tmp_path / "ai-level-ui.lock",
+        run_kickoff=False,
+    )
+    win = manager.window
+    try:
+        _pump(win, steps=6)
+        assert win.ai_level_button.winfo_manager()
+        assert "Balanced" in str(win.ai_level_button.cget("text"))
+
+        # Clicking Smart via the footer AI level menu switches live and updates the button + status bar.
+        win.set_ai_level("smart")
+        _pump(win, steps=6)
+        assert win.engine.config["model"] == "opus"
+        assert win.engine.config["main_effort"] == "high"
+        assert "Smart" in str(win.ai_level_button.cget("text"))
+        assert "Opus" in win.status.get()
+
+        # Ctrl+K Quick actions finds both AI access and AI level when searching for "model" or "better model".
+        rows = window_rows(win)
+        model_labels = [r["label"] for r in filter_rows(rows, "model")]
+        assert "AI access & API key…" in model_labels
+        assert any("Smart AI" in lbl for lbl in model_labels)
+        better_labels = [r["label"] for r in filter_rows(rows, "better model")]
+        assert "AI access & API key…" in better_labels
+
+        # AI Access dialog lets BYOS users pick provider + model + effort directly (including Codex!).
+        win.show_api_access()
+        dlg = win._api_access_dialog
+        assert dlg is not None
+        dlg.mode_var.set("byos")
+        dlg._on_mode_changed()
+        dlg.byos_provider_var.set("codex")
+        dlg._on_byos_provider_changed()
+        dlg.apply_ai_level("smart")
+        assert dlg.byos_model_var.get() == "gpt-5.4"
+        assert dlg.byos_effort_var.get() == "high"
+        dlg.save_settings()
+        _pump(win, steps=6)
+        assert win.engine.config["provider"] == "codex"
+        assert win.engine.config["model"] == "gpt-5.4"
+        assert win.engine.config["main_effort"] == "high"
+        assert "Smart" in str(win.ai_level_button.cget("text"))
+        dlg.close()
+    finally:
+        manager.close()

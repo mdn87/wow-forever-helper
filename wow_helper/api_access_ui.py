@@ -5,10 +5,16 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 from .api_client import (
+    AI_LEVELS,
+    AI_LEVEL_DESCRIPTIONS,
+    AI_LEVEL_LABELS,
     API_PRESETS,
     API_PROTOCOLS,
+    ai_level_spec,
     default_api_config,
+    detect_ai_level,
     gateway_models_for_protocol,
+    model_choices_for,
     normalize_api_config,
 )
 from .api_keys import detect_key_input, redact_secrets, validate_base_url, validate_label
@@ -35,11 +41,10 @@ class AIAccessDialog(JournalDialog):
         self._show_secret = False
         self._parsed_invite = None
 
-        super().__init__(window.view, "AI access & API key", size=(640, 640), minimum=(480, 520))
+        super().__init__(window.view, "AI access & API key", size=(660, 700), minimum=(500, 560))
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.notice.set(
-            "Choose how the companion connects to AI: paste a Tester / Sponsored invite key, "
-            "bring your own API key (BYOK), or use a local Claude/Codex/Agy subscription CLI (BYOS)."
+            "Choose your AI access, quality level (Fast / Balanced / Smart), or specific model IDs."
         )
 
         colors = palette(self.root)
@@ -64,6 +69,14 @@ class AIAccessDialog(JournalDialog):
         self.kickoff_model_var = self.tk.StringVar(master=self.root, value=api_cfg["kickoff_model"])
         self.vision_model_var = self.tk.StringVar(master=self.root, value=api_cfg["vision_model"])
         self.scout_model_var = self.tk.StringVar(master=self.root, value=api_cfg["scout_model"])
+        cur_effort = str(cfg.get("main_effort") or "medium")
+        if cur_effort not in ("low", "medium", "high"):
+            cur_effort = "medium"
+        self.api_effort_var = self.tk.StringVar(master=self.root, value=cur_effort)
+        self.byos_model_var = self.tk.StringVar(master=self.root, value=str(cfg.get("model") or ""))
+        self.byos_effort_var = self.tk.StringVar(master=self.root, value=cur_effort)
+        self.byos_scout_model_var = self.tk.StringVar(master=self.root, value=str(cfg.get("subagent_model") or ""))
+        self.ai_level_hint_var = self.tk.StringVar(master=self.root, value="")
         self.privacy_ack_var = self.tk.BooleanVar(master=self.root, value=bool(api_cfg.get("privacy_acknowledged")))
         self.stored_status_var = self.tk.StringVar(master=self.root)
         self.usage_status_var = self.tk.StringVar(master=self.root)
@@ -146,26 +159,52 @@ class AIAccessDialog(JournalDialog):
             meta_row, textvariable=self.protocol_var, values=list(API_PROTOCOLS), state="readonly", width=12,
         )
         self.protocol_combo.pack(side="left", padx=(6, 12))
+        self.protocol_combo.bind("<<ComboboxSelected>>", lambda _e: self._refresh_model_choices())
         self.label(meta_row, "Label:").pack(side="left")
         self.label_entry = self.ttk.Entry(meta_row, textvariable=self.label_var, width=22)
         self.label_entry.pack(side="left", padx=(6, 0))
 
-        # Tiered models (low-cost OpenAI defaults: mini for chat/vision/scouts, nano for kickoff)
+        # Quick AI quality level + editable tiered model pickers
         models_box = self.frame(self.api_frame)
         models_box.pack(fill="x", pady=(6, 4))
-        self.label(models_box, "Tiered models (low-cost OpenAI defaults for Chat, Kickoff, Vision & Scouts):").pack(anchor="w")
+        level_row = self.frame(models_box)
+        level_row.pack(fill="x", pady=(0, 4))
+        self.label(level_row, "AI level:").pack(side="left", padx=(0, 6))
+        self._api_level_buttons = {}
+        for lvl in AI_LEVELS:
+            btn = self.ttk.Button(
+                level_row,
+                text=AI_LEVEL_LABELS[lvl],
+                style="Agent.TButton",
+                command=lambda k=lvl: self.apply_ai_level(k),
+            )
+            btn.pack(side="left", padx=(0, 4))
+            self._api_level_buttons[lvl] = btn
+        self.label(level_row, "Effort:").pack(side="left", padx=(8, 4))
+        self.api_effort_combo = self.ttk.Combobox(
+            level_row, textvariable=self.api_effort_var, values=("low", "medium", "high"), state="readonly", width=9,
+        )
+        self.api_effort_combo.pack(side="left")
+        self.api_effort_combo.bind("<<ComboboxSelected>>", lambda _e: self._sync_level_buttons())
+
         grid = self.frame(models_box)
-        grid.pack(fill="x", pady=(3, 0))
+        grid.pack(fill="x", pady=(2, 0))
         grid.columnconfigure(1, weight=1)
         grid.columnconfigure(3, weight=1)
-        for row_i, (lbl1, var1, lbl2, var2) in enumerate((
-            ("Main chat:", self.main_model_var, "Kickoff:", self.kickoff_model_var),
-            ("30s Vision:", self.vision_model_var, "Scouts:", self.scout_model_var),
+        self.main_model_combo = self.ttk.Combobox(grid, textvariable=self.main_model_var)
+        self.kickoff_model_combo = self.ttk.Combobox(grid, textvariable=self.kickoff_model_var)
+        self.vision_model_combo = self.ttk.Combobox(grid, textvariable=self.vision_model_var)
+        self.scout_model_combo = self.ttk.Combobox(grid, textvariable=self.scout_model_var)
+        for row_i, (lbl1, w1, lbl2, w2) in enumerate((
+            ("Main chat:", self.main_model_combo, "Kickoff:", self.kickoff_model_combo),
+            ("30s Vision:", self.vision_model_combo, "Research / Scouts:", self.scout_model_combo),
         )):
             self.label(grid, lbl1).grid(row=row_i, column=0, sticky="w", padx=(0, 4), pady=2)
-            self.ttk.Entry(grid, textvariable=var1).grid(row=row_i, column=1, sticky="ew", padx=(0, 10), pady=2)
+            w1.grid(row=row_i, column=1, sticky="ew", padx=(0, 10), pady=2)
             self.label(grid, lbl2).grid(row=row_i, column=2, sticky="w", padx=(0, 4), pady=2)
-            self.ttk.Entry(grid, textvariable=var2).grid(row=row_i, column=3, sticky="ew", pady=2)
+            w2.grid(row=row_i, column=3, sticky="ew", pady=2)
+        for var in (self.main_model_var, self.scout_model_var):
+            var.trace_add("write", lambda *_a: self._sync_level_buttons())
 
         # Privacy consent + 1-click chat mask
         priv_box = self.frame(self.api_frame)
@@ -193,18 +232,60 @@ class AIAccessDialog(JournalDialog):
         cli_row.pack(fill="x", pady=(0, 8))
         self.ttk.Radiobutton(
             cli_row, text="Claude Code CLI (claude)", value="claude", variable=self.byos_provider_var,
+            command=self._on_byos_provider_changed,
         ).pack(side="left", padx=(0, 12))
         self.ttk.Radiobutton(
             cli_row, text="Codex CLI (codex)", value="codex", variable=self.byos_provider_var,
+            command=self._on_byos_provider_changed,
         ).pack(side="left", padx=(0, 12))
         self.ttk.Radiobutton(
             cli_row, text="Antigravity CLI (agy)", value="agy", variable=self.byos_provider_var,
+            command=self._on_byos_provider_changed,
         ).pack(side="left")
+
+        byos_level_row = self.frame(self.byos_frame)
+        byos_level_row.pack(fill="x", pady=(0, 6))
+        self.label(byos_level_row, "AI level:").pack(side="left", padx=(0, 6))
+        self._byos_level_buttons = {}
+        for lvl in AI_LEVELS:
+            btn = self.ttk.Button(
+                byos_level_row,
+                text=AI_LEVEL_LABELS[lvl],
+                style="Agent.TButton",
+                command=lambda k=lvl: self.apply_ai_level(k),
+            )
+            btn.pack(side="left", padx=(0, 4))
+            self._byos_level_buttons[lvl] = btn
+
+        byos_grid = self.frame(self.byos_frame)
+        byos_grid.pack(fill="x", pady=(0, 6))
+        byos_grid.columnconfigure(1, weight=1)
+        byos_grid.columnconfigure(3, weight=1)
+        self.byos_model_combo = self.ttk.Combobox(byos_grid, textvariable=self.byos_model_var)
+        self.byos_effort_combo = self.ttk.Combobox(
+            byos_grid, textvariable=self.byos_effort_var, values=("low", "medium", "high"), state="readonly", width=10,
+        )
+        self.byos_scout_combo = self.ttk.Combobox(byos_grid, textvariable=self.byos_scout_model_var)
+        self.label(byos_grid, "Main model:").grid(row=0, column=0, sticky="w", padx=(0, 4), pady=2)
+        self.byos_model_combo.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=2)
+        self.label(byos_grid, "Effort:").grid(row=0, column=2, sticky="w", padx=(0, 4), pady=2)
+        self.byos_effort_combo.grid(row=0, column=3, sticky="ew", pady=2)
+        self.label(byos_grid, "Scout model:").grid(row=1, column=0, sticky="w", padx=(0, 4), pady=2)
+        self.byos_scout_combo.grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=2)
+        for var in (self.byos_model_var, self.byos_effort_var):
+            var.trace_add("write", lambda *_a: self._sync_level_buttons())
+
         self.cli_lbl = self.tk.Label(
             self.byos_frame, textvariable=self.cli_status_var, bg=colors.PANEL, fg=colors.TEXT,
             anchor="w", justify="left", wraplength=scaled_px(540, self.root),
         )
         self.cli_lbl.pack(fill="x", pady=(4, 0))
+
+        self.level_hint_lbl = self.tk.Label(
+            self.surface, textvariable=self.ai_level_hint_var, bg=colors.PANEL, fg=colors.MUTED,
+            anchor="w", justify="left", wraplength=scaled_px(560, self.root),
+        )
+        self.level_hint_lbl.pack(fill="x", padx=12, pady=(2, 0))
 
         # 3. Live credit / session usage bar
         usage_box = self.frame(self.surface, padding=6)
@@ -254,13 +335,105 @@ class AIAccessDialog(JournalDialog):
         self.vision_model_var.set(defaults["vision_model"])
         self.scout_model_var.set(defaults["scout_model"])
 
+    def _draft_api_config(self) -> dict:
+        return normalize_api_config({
+            "preset": self._current_preset_key(),
+            "protocol": self.protocol_var.get().strip().lower() or "openai",
+            "base_url": self.base_url_var.get().strip(),
+            "main_model": self.main_model_var.get().strip(),
+            "kickoff_model": self.kickoff_model_var.get().strip(),
+            "vision_model": self.vision_model_var.get().strip(),
+            "scout_model": self.scout_model_var.get().strip(),
+        })
+
+    def _on_byos_provider_changed(self):
+        prov = self.byos_provider_var.get()
+        cur = self.byos_model_var.get().strip()
+        if prov == "codex" and cur in ("sonnet", "haiku", "opus", "flash", "flash_lite", "pro"):
+            spec = ai_level_spec("balanced", access_mode="byos", provider="codex")
+            self.byos_model_var.set(spec["model"])
+            self.byos_scout_model_var.set(spec["subagent_model"])
+        elif prov == "claude" and cur not in ("sonnet", "haiku", "opus"):
+            spec = ai_level_spec("balanced", access_mode="byos", provider="claude")
+            self.byos_model_var.set(spec["model"])
+            self.byos_scout_model_var.set(spec["subagent_model"])
+        elif prov == "agy" and cur not in ("pro", "flash", "flash_lite"):
+            spec = ai_level_spec("balanced", access_mode="byos", provider="agy")
+            self.byos_model_var.set(spec["model"])
+            self.byos_scout_model_var.set(spec["subagent_model"])
+        self._refresh_model_choices()
+
+    def apply_ai_level(self, level: str):
+        mode = self.mode_var.get()
+        if mode == "byos":
+            prov = self.byos_provider_var.get()
+            spec = ai_level_spec(level, access_mode="byos", provider=prov)
+            self.byos_model_var.set(spec["model"])
+            self.byos_scout_model_var.set(spec["subagent_model"])
+            self.byos_effort_var.set(spec["main_effort"])
+            self.notice.set(
+                f"Prepared {AI_LEVEL_LABELS[level]} for {prov.title()} CLI ({spec['model']}, {spec['main_effort']} effort). "
+                "Click Save & Activate to apply."
+            )
+        else:
+            spec = ai_level_spec(level, access_mode=mode, api_config=self._draft_api_config())
+            self.main_model_var.set(spec["main_model"])
+            self.scout_model_var.set(spec["scout_model"])
+            self.api_effort_var.set(spec["main_effort"])
+            self.notice.set(
+                f"Prepared {AI_LEVEL_LABELS[level]} ({spec['main_model']}, {spec['main_effort']} effort). "
+                "Click Save & Activate to apply."
+            )
+        self._sync_level_buttons()
+
+    def _refresh_model_choices(self):
+        mode = self.mode_var.get()
+        api_cfg = self._draft_api_config()
+        self.main_model_combo.configure(values=model_choices_for(access_mode=mode if mode != "byos" else "byok", api_config=api_cfg, tier="main"))
+        self.kickoff_model_combo.configure(values=model_choices_for(access_mode=mode if mode != "byos" else "byok", api_config=api_cfg, tier="kickoff"))
+        self.vision_model_combo.configure(values=model_choices_for(access_mode=mode if mode != "byos" else "byok", api_config=api_cfg, tier="vision"))
+        self.scout_model_combo.configure(values=model_choices_for(access_mode=mode if mode != "byos" else "byok", api_config=api_cfg, tier="scout"))
+        prov = self.byos_provider_var.get()
+        byos_vals = model_choices_for(access_mode="byos", provider=prov)
+        self.byos_model_combo.configure(values=byos_vals)
+        self.byos_scout_combo.configure(values=byos_vals)
+        self._sync_level_buttons()
+
+    def _sync_level_buttons(self):
+        if self.closed:
+            return
+        mode = self.mode_var.get()
+        if mode == "byos":
+            cur = detect_ai_level(
+                access_mode="byos",
+                provider=self.byos_provider_var.get(),
+                model=self.byos_model_var.get().strip(),
+                main_effort=self.byos_effort_var.get(),
+            )
+            for lvl, btn in self._byos_level_buttons.items():
+                btn.configure(style="Primary.TButton" if lvl == cur else "Agent.TButton")
+            desc = AI_LEVEL_DESCRIPTIONS.get(cur, "Custom model / effort selection")
+            self.ai_level_hint_var.set(f"{AI_LEVEL_LABELS.get(cur, 'Custom')}: {desc}")
+        else:
+            cur = detect_ai_level(
+                access_mode=mode,
+                main_effort=self.api_effort_var.get(),
+                api_config=self._draft_api_config(),
+            )
+            for lvl, btn in self._api_level_buttons.items():
+                btn.configure(style="Primary.TButton" if lvl == cur else "Agent.TButton")
+            desc = AI_LEVEL_DESCRIPTIONS.get(cur, "Custom model / effort selection")
+            self.ai_level_hint_var.set(f"{AI_LEVEL_LABELS.get(cur, 'Custom')}: {desc}")
+
     def _reset_models_for_current(self):
         defaults = default_api_config(self._current_preset_key())
         self.main_model_var.set(defaults["main_model"])
         self.kickoff_model_var.set(defaults["kickoff_model"])
         self.vision_model_var.set(defaults["vision_model"])
         self.scout_model_var.set(defaults["scout_model"])
-        self.notice.set("Reset tier models to cost-saving defaults for this provider.")
+        self.api_effort_var.set("medium")
+        self._sync_level_buttons()
+        self.notice.set("Reset tier models to Balanced defaults for this provider.")
 
     def _toggle_show_secret(self):
         self._show_secret = not self._show_secret
@@ -391,14 +564,18 @@ class AIAccessDialog(JournalDialog):
                 self.engine.set_access_settings(
                     access_mode="byos",
                     provider=self.byos_provider_var.get(),
+                    model=self.byos_model_var.get().strip(),
+                    main_effort=self.byos_effort_var.get().strip() or "medium",
+                    subagent_model=self.byos_scout_model_var.get().strip(),
                 )
             except ChatError as err:
                 self.notice.set(str(err))
                 return
+            self.window._sync_ai_level_ui()
             self.window._sync_observer_chrome()
             self.window._sync_mode_ui(rebuild_menu=False)
             self.window._render_coach()
-            self.notice.set(f"Switched to Local Subscription CLI ({self.byos_provider_var.get().title()}).")
+            self.notice.set(f"Switched to {self.engine.api_status_summary()}.")
             self._refresh_views()
             return
 
@@ -419,6 +596,7 @@ class AIAccessDialog(JournalDialog):
                 access_mode=mode,
                 api_config=api_cfg,
                 api_key=api_key,
+                main_effort=self.api_effort_var.get().strip() or "medium",
             )
         except ChatError as err:
             self.notice.set(redact_secrets(str(err)))
@@ -554,6 +732,7 @@ class AIAccessDialog(JournalDialog):
         if not parts:
             parts.append(f"Current route: {self.engine.api_status_summary()}")
         self.usage_status_var.set(" · ".join(parts))
+        self._refresh_model_choices()
 
     def close(self):
         if self.closed:

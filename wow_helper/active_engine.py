@@ -78,13 +78,17 @@ from .audio_worker import AudioLoopbackClient
 from .agy_chat import agy_command
 from .api_client import (
     ACCESS_MODES,
+    AI_LEVELS,
+    AI_LEVEL_LABELS,
     API_PRESETS,
     APIBudgetError,
     APITurnCancelledError,
     DirectAPIRunner,
     _companion_sensitive_query,
     _force_web_lookup_first,
+    ai_level_spec,
     check_api_access,
+    detect_ai_level,
     normalize_api_config,
     supports_api_vision,
     supports_api_web_research,
@@ -905,6 +909,7 @@ class ActiveTurnRunner:
                 access_mode=access_mode if access_mode in ("sponsored", "byok") else "byok",
                 tier=tier,
                 model_override=model_override,
+                effort=effort,
                 prompt=prompt,
                 system_prompt=system_prompt,
                 question=question,
@@ -2546,25 +2551,70 @@ class ActiveCompanionEngine:
         mode = self.access_mode
         if mode == "byos":
             prov = self.config.get("provider", "claude")
+            eff = str(self.config.get("main_effort") or "").strip()
+            eff_tag = f" · {eff}" if eff else ""
             if prov == "codex":
-                return f"Codex {self.config.get('model') or 'CLI'} (BYOS)"
+                model = _cli_model("codex", str(self.config.get("model") or ""))
+                return f"Codex {model or 'CLI'}{eff_tag} (BYOS)"
             if prov == "agy":
-                return "Agy CLI (BYOS)"
-            return f"Claude {str(self.config.get('model') or 'sonnet').title()}"
+                raw_m = str(self.config.get("model") or "")
+                model = raw_m if (raw_m and raw_m not in ("sonnet", "haiku", "opus")) else "flash"
+                return f"Agy {model}{eff_tag} (BYOS)"
+            return f"Claude {str(self.config.get('model') or 'sonnet').title()}{eff_tag}"
         cfg = self.api_config
+        model = cfg["kickoff_model"] if (self.simple_mode and self.simple_thinking == "quick") else cfg["main_model"]
         bal = dict(self._gateway_balance)
         rem = bal.get("remaining_usd")
         label = bal.get("label") or cfg.get("label")
         if mode == "sponsored":
             tag = f"API · {label}" if label else "Sponsored API"
             if isinstance(rem, (int, float)):
-                return f"{tag} · ${rem:.2f} left"
-            return tag
+                return f"{tag} · {model} · ${rem:.2f} left"
+            return f"{tag} · {model}"
         preset_name = API_PRESETS.get(cfg["preset"], {}).get("label", cfg["preset"].title())
         short = preset_name.split("(")[0].strip()
         if isinstance(rem, (int, float)):
-            return f"BYOK · {short} · ${rem:.2f} left"
-        return f"BYOK · {short}"
+            return f"BYOK · {short} · {model} · ${rem:.2f} left"
+        return f"BYOK · {short} · {model}"
+
+    def current_ai_level(self):
+        return detect_ai_level(
+            access_mode=self.access_mode,
+            provider=str(self.config.get("provider") or "claude"),
+            model=str(self.config.get("model") or ""),
+            main_effort=str(self.config.get("main_effort") or "medium"),
+            api_config=self.api_config,
+        )
+
+    def set_ai_level(self, level):
+        key = str(level or "").strip().casefold()
+        if key not in AI_LEVELS:
+            raise ChatError("Choose Fast, Balanced, or Smart.")
+        mode = self.access_mode
+        if mode in ("sponsored", "byok"):
+            cfg = self.api_config
+            spec = ai_level_spec(key, access_mode=mode, api_config=cfg)
+            updated = dict(cfg)
+            updated["main_model"] = spec["main_model"]
+            updated["scout_model"] = spec["scout_model"]
+            self.set_access_settings(
+                access_mode=mode,
+                api_config=updated,
+                main_effort=spec["main_effort"],
+            )
+        else:
+            prov = str(self.config.get("provider") or "claude")
+            spec = ai_level_spec(key, access_mode="byos", provider=prov)
+            self.set_access_settings(
+                access_mode="byos",
+                provider=prov,
+                model=spec["model"],
+                subagent_model=spec["subagent_model"],
+                main_effort=spec["main_effort"],
+            )
+        if self.meta is not None:
+            self.store.append_trace(self.meta["id"], "ai_level_changed", level=key)
+        return key, spec
 
     def session_usage_snapshot(self):
         with self._lock:
@@ -2602,9 +2652,30 @@ class ActiveCompanionEngine:
         avail = self.check_cli_availability()
         return not any(avail.values())
 
-    def set_access_settings(self, *, access_mode, provider=None, api_config=None, api_key=None, clear_key=False):
+    def set_access_settings(
+        self,
+        *,
+        access_mode,
+        provider=None,
+        api_config=None,
+        api_key=None,
+        clear_key=False,
+        model=None,
+        main_effort=None,
+        subagent_model=None,
+    ):
         if access_mode not in ACCESS_MODES:
             raise ChatError("Choose Tester/Sponsored Key, BYOK, or Local Subscription CLI.")
+        if main_effort is not None and main_effort not in ("", "low", "medium", "high"):
+            raise ChatError("Choose low, medium, or high reasoning effort.")
+        if model is not None:
+            clean_model = str(model).strip()
+            if clean_model:
+                validate_model(clean_model, "", 180)
+        if subagent_model is not None:
+            clean_scout = str(subagent_model).strip()
+            if clean_scout:
+                validate_model(clean_scout, "", 180)
         prev_dest = self.destination_snapshot()
         if clear_key:
             self.credentials.clear()
@@ -2615,11 +2686,17 @@ class ActiveCompanionEngine:
         self.config["access_mode"] = access_mode
         if api_config is not None:
             self.config["api"] = normalize_api_config(api_config)
+        if main_effort is not None:
+            self.config["main_effort"] = main_effort
         if access_mode == "byos":
             if provider in ("claude", "codex", "agy"):
                 self.config["provider"] = provider
             elif self.config.get("provider") not in ("claude", "codex", "agy"):
                 self.config["provider"] = "claude"
+            if model is not None:
+                self.config["model"] = str(model).strip()
+            if subagent_model is not None:
+                self.config["subagent_model"] = str(subagent_model).strip()
         else:
             self.config["provider"] = "api"
         self._save_config()
@@ -3492,6 +3569,7 @@ class ActiveCompanionEngine:
                 "- `/commands [search]` (or `⚙ → Command library…`) — open the WoW `/console` & slash command library\n"
                 "- `/instructions` (or `⚙ → Instructions & Memory…`) — edit `INSTRUCTIONS.md`, Undo backups, and pointer sync\n"
                 "- `/memory [search]` — browse, search, or edit the persistent on-disk memory library\n"
+                "- `/model [fast|balanced|smart]` (or the `AI:` button in the footer) — switch AI level or open model settings\n"
                 + "".join(line + "\n" for line in local_commands.help_lines()) +
                 "- `/help` — show this list\n"
                 "- `start observing` / `pause observing` / `clear scouts`\n"
@@ -3514,6 +3592,18 @@ class ActiveCompanionEngine:
         if re.fullmatch(r"(?:/instructions|open\s+(?:companion\s+|agent\s+)?instructions(?:\s+editor)?)", low):
             self._emit("open_agent_memory", tab="instructions", query="")
             return "Opened Instructions & Memory editor (also available in ⚙ → Instructions & Memory…)."
+        m_model = re.fullmatch(
+            r"(?:/model(?:\s+(fast|balanced|smart))?|(?:set\s+|use\s+|switch\s+to\s+)?(?:ai\s+level|model\s+level)\s+(fast|balanced|smart)|"
+            r"(?:use|switch\s+to)\s+(fast|balanced|smart)\s+(?:ai|model))",
+            low,
+        )
+        if m_model:
+            lvl = next((g for g in m_model.groups() if g), None)
+            if lvl:
+                key, _spec = self.set_ai_level(lvl)
+                return f"Switched AI level to {AI_LEVEL_LABELS[key]} ({self.api_status_summary()})."
+            self._emit("open_api_access")
+            return "Opened AI access & model settings (also on the AI button at the bottom right)."
         m_mem = re.fullmatch(r"(?:/memory|open\s+(?:agent\s+)?memory(?:\s+library)?)(?:\s+(.+))?", low)
         if m_mem:
             raw_q = text.strip()[-len(m_mem.group(1)):].strip() if m_mem.group(1) else ""
@@ -3685,6 +3775,12 @@ class ActiveCompanionEngine:
         if re.fullmatch(r"(?:/bug|report\s+(?:a\s+)?bug|open\s+bug\s+report)", low):
             return True
         if re.fullmatch(r"(?:/instructions|open\s+(?:companion\s+|agent\s+)?instructions(?:\s+editor)?)", low):
+            return True
+        if re.fullmatch(
+            r"(?:/model(?:\s+(fast|balanced|smart))?|(?:set\s+|use\s+|switch\s+to\s+)?(?:ai\s+level|model\s+level)\s+(fast|balanced|smart)|"
+            r"(?:use|switch\s+to)\s+(fast|balanced|smart)\s+(?:ai|model))",
+            low,
+        ):
             return True
         if re.fullmatch(r"(?:/memory|open\s+(?:agent\s+)?memory(?:\s+library)?)(?:\s+(.+))?", low):
             return True
@@ -4412,6 +4508,8 @@ class ActiveCompanionEngine:
         else:
             if api_mode:
                 turn_system_prompt = ACTIVE_MAIN_SYSTEM_PROMPT
+                if turn_effort == "high":
+                    max_tokens = 2400
             prompt = build_main_companion_prompt(
                 prompt_text,
                 self.narrative.prompt_summary(),
