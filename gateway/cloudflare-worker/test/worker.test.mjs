@@ -959,3 +959,63 @@ test("tester feedback: submit, secret scrubbing, zero-budget allowance, rate lim
   );
   assert.equal(revokedResp.status, 403);
 });
+
+test("OpenAI allowlist permits gpt-5.4 and forwards reasoning_effort with distinct pricing", async () => {
+  const db = createMockD1();
+  const env = {
+    DB: db,
+    ADMIN_TOKEN: SYNTH_ADMIN,
+    OPENAI_API_KEY: SYNTH_OPENAI,
+    OPENAI_UPSTREAM_BASE: "https://api.openai.com/v1",
+    ENABLE_ANTHROPIC: "false",
+    ALLOWED_MODELS: "",
+  };
+  const upstreamCalls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    upstreamCalls.push({ url: String(url), body: JSON.parse(init.body) });
+    return new Response(
+      JSON.stringify({
+        choices: [{ message: { role: "assistant", content: "Smart model reply" } }],
+        usage: { prompt_tokens: 1000, completion_tokens: 100 },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+  try {
+    const mintResp = await worker.fetch(
+      new Request("https://gw.example.workers.dev/admin/keys", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${SYNTH_ADMIN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "smart-tester", budget_usd: 5.0, rpm_limit: 20 }),
+      }),
+      env
+    );
+    const minted = await mintResp.json();
+    const turnResp = await worker.fetch(
+      new Request("https://gw.example.workers.dev/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${minted.key}`,
+          "Content-Type": "application/json",
+          "X-WFH-Tier": "main",
+        },
+        body: JSON.stringify({
+          model: "gpt-5.4",
+          reasoning_effort: "high",
+          max_completion_tokens: 1200,
+          messages: [{ role: "user", content: "Where should I level next?" }],
+        }),
+      }),
+      env
+    );
+    assert.equal(turnResp.status, 200);
+    assert.equal(upstreamCalls.length, 1);
+    assert.equal(upstreamCalls[0].body.model, "gpt-5.4");
+    assert.equal(upstreamCalls[0].body.reasoning_effort, "high");
+    // 1000 input @ $2.50/M ($0.0025) + 100 output @ $15.00/M ($0.0015) = $0.0040
+    assert.equal(Number(turnResp.headers.get("X-WFH-Turn-Cost-USD")), 0.004);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

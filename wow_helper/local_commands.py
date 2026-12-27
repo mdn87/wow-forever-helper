@@ -15,7 +15,7 @@ from . import character, dungeon_journal, quests, savedvars, wtf
 
 NAMES = ("quests", "char", "character", "status", "addons", "notes", "copy", "dungeon", "boss", "update", "updates", "snap", "voice")
 # Commands the engine already answers; listed so a near miss can be pointed at them.
-KNOWN_ELSEWHERE = ("help", "feedback", "bug", "commands", "instructions", "memory", "wowcompanion")
+KNOWN_ELSEWHERE = ("help", "feedback", "bug", "commands", "instructions", "memory", "model", "wowcompanion")
 # Real game and addon chat commands that sit within the cutoff of a name above. Typed
 # alone they are a question about the game, so they go to the AI and are never "corrected".
 GAME_COMMANDS = frozenset({"bg", "chat", "questie"})

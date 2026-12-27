@@ -11,7 +11,10 @@ _CLASSES = frozenset((
     "warlock", "druid", "monk", "death knight", "demon hunter", "evoker",
 ))
 _LOCAL = re.compile(r"\b(here|nearby|near me|this (?:zone|area|map)|around me|where i am)\b", re.I)
-_PERSONAL = re.compile(r"\b(my (?:level|class|spec|build|gear)|for me|should i|can i|what next|what do i do)\b", re.I)
+_PERSONAL = re.compile(
+    r"\b(my (?:level|class|spec|build|gear)|for me|should i|can i|what next|what do i do|where (?:to|do i|can i) level)\b",
+    re.I,
+)
 _QUEST = re.compile(r"\b(?:my|this|that|the current) quest\b", re.I)
 
 # Search vocabulary for Classic's outdoor zones and capitals. These constants, never
